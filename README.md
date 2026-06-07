@@ -1,3 +1,7 @@
+## WARNING
+I am too lazy to recreate everything that python has, all packages here is AI generated, THERE might be bugs in them, 
+This is only created as a demo to check if Lumen install works, and venv.
+
 # Lumen packages
 
 A package registry for the [Lumen](https://github.com/JamesKnight0001/Lumen)
