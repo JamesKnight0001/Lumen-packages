@@ -1,0 +1,18 @@
+import csv
+
+@test
+fn test_parse_quoted_and_crlf():
+    let raw = "name,note\r\nAda,\"hello, \"\"world\"\"\"\r\nBob,plain"
+    let rows = csv.parse(raw)
+    assert(rows.len() == 3)
+    assert(rows[1][0] == "Ada")
+    assert(rows[1][1] == "hello, \"world\"")
+    assert(rows[2][0] == "Bob")
+
+@test
+fn test_records_and_stringify():
+    let recs = csv.parse_records("lang,speed\nLumen,fast\nC,fast")
+    assert(recs.len() == 2)
+    assert(recs[0]["lang"] == "Lumen")
+    let out = csv.stringify([["a", "b,c"], ["1", "x\"y"]])
+    assert(out == "a,\"b,c\"\n1,\"x\"\"y\"")

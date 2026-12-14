@@ -1,0 +1,152 @@
+# url — RFC-3986 style URL parser, builder, and percent-encoding codec
+
+fn hex_chars() -> str:
+    return "0123456789ABCDEF"
+
+fn hex_val(ch: str) -> int:
+    let c = ch.upper()
+    let hx = hex_chars()
+    return hx.find(c)
+
+fn is_unreserved(ch: str) -> bool:
+    let code = ord(ch)
+    let is_up = code >= ord("A") and code <= ord("Z")
+    let is_lo = code >= ord("a") and code <= ord("z")
+    let is_dg = code >= ord("0") and code <= ord("9")
+    return is_up or is_lo or is_dg or ch == "-" or ch == "_" or ch == "." or ch == "~"
+
+pub fn encode(s: str) -> str:
+    let hx = hex_chars()
+    let out = ""
+    for i in 0..s.len():
+        let ch = s[i]
+        if is_unreserved(ch):
+            out = out + ch
+        else:
+            let b = ord(ch)
+            let hi = (b / 16) % 16
+            let lo = b % 16
+            out = out + "%" + hx[hi] + hx[lo]
+    return out
+
+pub fn decode(s: str) -> str:
+    let out = ""
+    let i = 0
+    while i < s.len():
+        let ch = s[i]
+        if ch == "+":
+            out = out + " "
+            i += 1
+        elif ch == "%" and i + 2 < s.len():
+            let h1 = hex_val(s[i + 1])
+            let h2 = hex_val(s[i + 2])
+            if h1 >= 0 and h2 >= 0:
+                out = out + chr(h1 * 16 + h2)
+                i += 3
+            else:
+                out = out + ch
+                i += 1
+        else:
+            out = out + ch
+            i += 1
+    return out
+
+pub fn parse_query(q: str) -> map:
+    let clean = q
+    if clean.starts_with("?"):
+        clean = clean[1:clean.len()]
+    let out = {}
+    if clean.len() == 0:
+        return out
+    for part in clean.split("&"):
+        if part.len() == 0:
+            continue
+        let eq = part.find("=")
+        if eq >= 0:
+            let k = decode(part[0:eq])
+            let v = decode(part[eq + 1:part.len()])
+            out[k] = v
+        else:
+            out[decode(part)] = ""
+    return out
+
+pub fn parse(raw: str) -> map:
+    let rest = raw.trim()
+    let scheme = ""
+    let host = ""
+    let port = ""
+    let path = "/"
+    let query = ""
+    let fragment = ""
+
+    let frag_idx = rest.find("#")
+    if frag_idx >= 0:
+        fragment = rest[frag_idx + 1:rest.len()]
+        rest = rest[0:frag_idx]
+
+    let q_idx = rest.find("?")
+    if q_idx >= 0:
+        query = rest[q_idx + 1:rest.len()]
+        rest = rest[0:q_idx]
+
+    let sc_idx = rest.find("://")
+    if sc_idx >= 0:
+        scheme = rest[0:sc_idx].lower()
+        rest = rest[sc_idx + 3:rest.len()]
+        let slash = rest.find("/")
+        let auth = rest
+        if slash >= 0:
+            auth = rest[0:slash]
+            path = rest[slash:rest.len()]
+        else:
+            path = "/"
+        let colon = auth.rfind(":")
+        if colon >= 0:
+            host = auth[0:colon]
+            port = auth[colon + 1:auth.len()]
+        else:
+            host = auth
+    else:
+        path = rest
+
+    return {
+        "scheme": scheme,
+        "host": host,
+        "port": port,
+        "path": path,
+        "query": query,
+        "fragment": fragment,
+        "params": parse_query(query),
+    }
+
+pub fn build(parts: map) -> str:
+    let out = ""
+    let scheme = ""
+    let host = ""
+    let port = ""
+    let path = "/"
+    let query = ""
+    let fragment = ""
+    if parts.has("scheme"):
+        scheme = parts["scheme"]
+    if parts.has("host"):
+        host = parts["host"]
+    if parts.has("port"):
+        port = parts["port"]
+    if parts.has("path"):
+        path = parts["path"]
+    if parts.has("query"):
+        query = parts["query"]
+    if parts.has("fragment"):
+        fragment = parts["fragment"]
+
+    if scheme.len() > 0:
+        out = scheme + "://" + host
+        if port.len() > 0:
+            out = out + ":" + port
+    out = out + path
+    if query.len() > 0:
+        out = out + "?" + query
+    if fragment.len() > 0:
+        out = out + "#" + fragment
+    return out

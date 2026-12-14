@@ -1,0 +1,6 @@
+import testkit
+
+fn main():
+    testkit.eq(6 * 7, 42, "answer")
+    testkit.near(1.0 / 3.0, 0.333333, 0.00001)
+    print("All assertions passed!")

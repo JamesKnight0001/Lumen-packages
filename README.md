@@ -1,43 +1,45 @@
-# Lumen packages
+# Lumen Packages (`Lumen-packages`)
 
-A package registry for the [Lumen](https://github.com/JamesKnight0001/Lumen)
-language. Each package is a single `.lm` module living at `<name>/<name>.lm` —
-the exact layout `lumen install <name>` expects.
+Official starter package registry for [Lumen](https://github.com/JamesKnight0001/Lumen) (`0.81.0+`).
 
-## Install a package
+With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages can share clean function names (`url.parse`, `csv.parse`) with zero global collisions.
 
-By name (after pointing `LUMEN_REGISTRY` at this repo's raw URL):
+## Available Packages
 
-```sh
-export LUMEN_REGISTRY=https://raw.githubusercontent.com/JamesKnight0001/Lumen-packages/main
-lumen install requests
+| Package | Version | Description | Install |
+| --- | --- | --- | --- |
+| `strutil` | `0.1.0` | Lines, words, slugs, truncation, padding, HTML escaping | `lumen add strutil` |
+| `testkit` | `0.1.0` | Ergonomic assertions (`eq`, `ne`, `near`, `contains`, `ok`) | `lumen add testkit` |
+| `url` | `0.1.0` | URL parser (`url.parse`), builder, query codec, percent encoding | `lumen add url` |
+| `csv` | `0.1.0` | RFC 4180 CSV parser (`csv.parse`), record mapper, writer | `lumen add csv` |
+
+## Search & Install
+
+```powershell
+lumen search            # lists packages from index.json
+lumen add url csv       # adds to lumen.toml + installs into lumen_modules/ + updates lumen.lock
+lumen test              # runs @test suites
 ```
 
-Or by direct URL, with no registry configured:
+By default `lumen` resolves bare package names against:
 
-```sh
-lumen install https://raw.githubusercontent.com/JamesKnight0001/Lumen-packages/main/requests/requests.lm
+```text
+https://raw.githubusercontent.com/JamesKnight0001/Lumen-packages/main
 ```
 
-Either way the module lands in `lumen_modules/` and the dependency is recorded
-in your project's `lumen.pkg`, so a later bare `lumen install` is reproducible.
-Then just `import requests` from your program.
+Override per-project in `lumen.toml` under `[registry] url = "..."` or via `$env:LUMEN_REGISTRY`.
 
-## Packages
+## Authoring a New Package
 
-| Package | What it does |
-|---------|--------------|
-| [`requests`](requests/) | HTTP client modeled on Python's `requests` (built on `net`) |
-
-## Layout
-
-```
-<name>/
-  <name>.lm     the module (this is what gets installed)
-  README.md     docs
-  example.lm    runnable demo (optional)
+```powershell
+lumen new --lib mypkg
+cd mypkg
+lumen pkg check
+lumen test --all-backends
 ```
 
-A package may declare transitive package dependencies with a
-`#!dep <name> <source>` comment line near its top; `lumen install` follows them.
-Packages that only use built-in modules (`net`, `json`, `math`, ...) need none.
+## Verify Locally
+
+```powershell
+.\packages\verify.ps1
+```

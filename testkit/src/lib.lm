@@ -1,0 +1,27 @@
+# testkit — ergonomic assertions for Lumen tests
+
+fn fail(msg: str):
+    raise msg
+
+pub fn ok(cond: bool, msg: str = "assertion failed"):
+    if not cond:
+        fail(msg)
+
+pub fn eq(actual, expected, label: str = "eq"):
+    if actual != expected:
+        fail(f"{label}: expected {expected}, got {actual}")
+
+pub fn ne(actual, unexpected, label: str = "ne"):
+    if actual == unexpected:
+        fail(f"{label}: expected value != {unexpected}")
+
+pub fn near(actual: float, expected: float, eps: float = 0.000001, label: str = "near"):
+    let diff = actual - expected
+    if diff < 0.0:
+        diff = -diff
+    if diff > eps:
+        fail(f"{label}: {actual} not within {eps} of {expected}")
+
+pub fn contains(haystack: str, needle: str, label: str = "contains"):
+    if not haystack.contains(needle):
+        fail(f"{label}: '{haystack}' does not contain '{needle}'")

@@ -1,0 +1,7 @@
+import url
+
+fn main():
+    let u = url.parse("https://github.com/JamesKnight0001/Lumen?tab=code#readme")
+    print(u["host"])
+    print(u["path"])
+    print(url.encode("hello world!"))

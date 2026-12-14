@@ -1,0 +1,72 @@
+# strutil — clean string helpers for Lumen 0.81+
+
+fn is_ws(ch: str) -> bool:
+    return ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+
+fn is_slug_char(ch: str) -> bool:
+    let c = ch.lower()
+    let code = ord(c)
+    let is_az = code >= ord("a") and code <= ord("z")
+    let is_09 = code >= ord("0") and code <= ord("9")
+    return is_az or is_09
+
+pub fn is_blank(s: str) -> bool:
+    return s.trim().len() == 0
+
+pub fn lines(s: str) -> list:
+    if s.len() == 0:
+        return []
+    let norm = s.replace("\r\n", "\n").replace("\r", "\n")
+    return norm.split("\n")
+
+pub fn words(s: str) -> list:
+    let out = []
+    let cur = ""
+    for i in 0..s.len():
+        let ch = s[i]
+        if is_ws(ch):
+            if cur.len() > 0:
+                out.push(cur)
+                cur = ""
+        else:
+            cur = cur + ch
+    if cur.len() > 0:
+        out.push(cur)
+    return out
+
+pub fn slug(s: str) -> str:
+    let lower = s.lower()
+    let out = ""
+    let prev_dash = true
+    for i in 0..lower.len():
+        let ch = lower[i]
+        if is_slug_char(ch):
+            out = out + ch
+            prev_dash = false
+        else:
+            if not prev_dash:
+                out = out + "-"
+                prev_dash = true
+    while out.ends_with("-"):
+        out = out[0:out.len() - 1]
+    return out
+
+pub fn truncate(s: str, max_len: int, suffix: str = "...") -> str:
+    if s.len() <= max_len:
+        return s
+    if max_len <= suffix.len():
+        return s[0:max_len]
+    return s[0:max_len - suffix.len()] + suffix
+
+pub fn escape_html(s: str) -> str:
+    let r = s.replace("&", "&amp;")
+    r = r.replace("<", "&lt;")
+    r = r.replace(">", "&gt;")
+    r = r.replace("\"", "&quot;")
+    return r
+
+pub fn pad_left(s: str, width: int, ch: str = " ") -> str:
+    if s.len() >= width:
+        return s
+    let fill = ch[0] if ch.len() > 0 else " "
+    return fill.repeat(width - s.len()) + s

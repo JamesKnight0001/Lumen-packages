@@ -1,0 +1,11 @@
+[package]
+name = "strutil"
+version = "0.1.0"
+description = "Clean string manipulation utilities for Lumen: lines, words, slugs, truncation, padding, and HTML escaping"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["strings", "text", "slug", "html"]
+files = ["src/lib.lm"]
+
+[dependencies]

@@ -1,0 +1,6 @@
+import csv
+
+fn main():
+    let rows = csv.parse("name,role\nLumen,compiler\nLumenlance,lsp")
+    print(rows[1][0] + ": " + rows[1][1])
+    print(csv.stringify(rows))

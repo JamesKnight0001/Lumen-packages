@@ -1,0 +1,23 @@
+import strutil
+
+@test
+fn test_blank_and_lines():
+    assert(strutil.is_blank("   \t\n "))
+    assert(not strutil.is_blank("hi"))
+    let ls = strutil.lines("a\r\nb\nc")
+    assert(ls.len() == 3)
+    assert(ls[0] == "a" and ls[1] == "b" and ls[2] == "c")
+
+@test
+fn test_words_and_slug():
+    let ws = strutil.words("  hello   lumen \t world  ")
+    assert(ws.len() == 3)
+    assert(ws[0] == "hello" and ws[2] == "world")
+    assert(strutil.slug("Hello, Lumen 0.81!") == "hello-lumen-0-81")
+
+@test
+fn test_truncate_html_and_pad():
+    assert(strutil.truncate("abcdefghij", 7) == "abcd...")
+    assert(strutil.truncate("abc", 7) == "abc")
+    assert(strutil.escape_html("<a href=\"x\">&</a>") == "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;")
+    assert(strutil.pad_left("42", 5, "0") == "00042")

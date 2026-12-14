@@ -1,0 +1,11 @@
+[package]
+name = "testkit"
+version = "0.1.0"
+description = "Ergonomic assertions and tolerance checks for Lumen @test suites"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["test", "assert", "testing"]
+files = ["src/lib.lm"]
+
+[dependencies]

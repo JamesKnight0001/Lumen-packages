@@ -1,0 +1,9 @@
+# Local build and test artifacts
+*.exe
+*.ll
+*.o
+*.obj
+*.pdb
+lumen_modules/
+interp.txt
+native.txt

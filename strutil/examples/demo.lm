@@ -1,0 +1,6 @@
+import strutil
+
+fn main():
+    print(strutil.slug("Hello, Lumen Packages!"))
+    print(strutil.truncate("Programming in Lumen", 14))
+    print(strutil.escape_html("<b>OK & Fast</b>"))

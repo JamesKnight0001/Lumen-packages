@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "name": "strutil",
+      "version": "0.1.0",
+      "description": "Clean string manipulation utilities for Lumen: lines, words, slugs, truncation, padding, and HTML escaping",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm"],
+      "sha256": "914e39b62976b9b97e4c57b2db9e0d4a4cf64bb0241dd133e6e634330b7df844",
+      "keywords": ["strings", "text", "slug", "html"]
+    },
+    {
+      "name": "testkit",
+      "version": "0.1.0",
+      "description": "Ergonomic assertions and tolerance checks for Lumen @test suites",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm"],
+      "sha256": "c496571bcf685b96a6b85a23c269baaf1d56f811f138de9bf84f3206d2249001",
+      "keywords": ["test", "assert", "testing"]
+    },
+    {
+      "name": "url",
+      "version": "0.1.0",
+      "description": "URL parser, builder, query-string codec, and percent encoding for Lumen",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm"],
+      "sha256": "add623d2a442cb5a4b0abac4a18f56190db836750cfe2129bbe61c1895e7f8ba",
+      "keywords": ["url", "http", "query", "web"]
+    },
+    {
+      "name": "csv",
+      "version": "0.1.0",
+      "description": "RFC 4180 CSV parser, writer, and header-record mapper for Lumen",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm"],
+      "sha256": "65acffd978e537e3f0c3fa68c16f658c3029fd1dd08d5308dcb45f99f3b93acc",
+      "keywords": ["csv", "data", "parser", "table"]
+    }
+  ]
+}

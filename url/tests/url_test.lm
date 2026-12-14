@@ -1,0 +1,28 @@
+import url
+
+@test
+fn test_parse_and_build():
+    let u = url.parse("https://api.example.com:8443/v1/items?q=hello%20world&page=2#top")
+    assert(u["scheme"] == "https")
+    assert(u["host"] == "api.example.com")
+    assert(u["port"] == "8443")
+    assert(u["path"] == "/v1/items")
+    assert(u["fragment"] == "top")
+    let ps = u["params"]
+    assert(ps["q"] == "hello world")
+    assert(ps["page"] == "2")
+
+    let rebuilt = url.build({
+        "scheme": "https",
+        "host": "lumen.dev",
+        "path": "/docs",
+        "query": "v=0.81",
+    })
+    assert(rebuilt == "https://lumen.dev/docs?v=0.81")
+
+@test
+fn test_encode_decode():
+    let enc = url.encode("hi there!")
+    assert(enc == "hi%20there%21")
+    assert(url.decode(enc) == "hi there!")
+    assert(url.decode("a+b%2B") == "a b+")

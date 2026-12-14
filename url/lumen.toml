@@ -1,0 +1,11 @@
+[package]
+name = "url"
+version = "0.1.0"
+description = "URL parser, builder, query-string codec, and percent encoding for Lumen"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["url", "http", "query", "web"]
+files = ["src/lib.lm"]
+
+[dependencies]

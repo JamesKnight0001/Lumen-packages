@@ -1,0 +1,9 @@
+import testkit
+
+@test
+fn test_assertions():
+    testkit.ok(2 + 2 == 4)
+    testkit.eq(10 * 3, 30, "mul")
+    testkit.ne("abc", "def")
+    testkit.near(3.14159, 3.1415, 0.001)
+    testkit.contains("hello lumen", "lumen")

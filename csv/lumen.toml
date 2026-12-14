@@ -1,0 +1,11 @@
+[package]
+name = "csv"
+version = "0.1.0"
+description = "RFC 4180 compliant CSV parser, writer, and header-record mapper for Lumen"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["csv", "data", "parser", "table"]
+files = ["src/lib.lm"]
+
+[dependencies]
