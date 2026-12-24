@@ -1,0 +1,219 @@
+# unpacker.lm — Pure Lumen MessagePack decoder ported from msgpack-python v1.2.4
+# Upstream commit: a284599c6e2ddb71459f3457a846022d3774ac30 (Apache-2.0).
+
+import bytes
+import bits
+import .packer
+
+const MAX_DEPTH = 128
+const MAX_NODES = 200000
+
+fn bump_node(st: map):
+    let n = st["nodes"] + 1
+    if n > MAX_NODES:
+        raise f"msgpack: maximum decoded node limit ({MAX_NODES}) exceeded"
+    st["nodes"] = n
+
+fn ensure(st: map, count: i64):
+    if count < 0 or st["pos"] + count > st["len"]:
+        raise f"msgpack: truncated input (need {count} bytes at offset {st['pos']}, have {st['len'] - st['pos']})"
+
+fn read_u8(st: map) -> i64:
+    ensure(st, 1)
+    let p = st["pos"]
+    st["pos"] = p + 1
+    return st["data"][p] & 255
+
+fn read_i8(st: map) -> i64:
+    let b = read_u8(st)
+    if b >= 128:
+        return b - 256
+    return b
+
+fn read_u16_be(st: map) -> i64:
+    ensure(st, 2)
+    let p = st["pos"]
+    let d = st["data"]
+    st["pos"] = p + 2
+    return ((d[p] & 255) << 8) | (d[p + 1] & 255)
+
+fn read_i16_be(st: map) -> i64:
+    let u = read_u16_be(st)
+    if u >= 32768:
+        return u - 65536
+    return u
+
+fn read_u32_be(st: map) -> i64:
+    ensure(st, 4)
+    let p = st["pos"]
+    let d = st["data"]
+    st["pos"] = p + 4
+    return ((d[p] & 255) << 24) | ((d[p + 1] & 255) << 16) | ((d[p + 2] & 255) << 8) | (d[p + 3] & 255)
+
+fn read_i32_be(st: map) -> i64:
+    let u = read_u32_be(st)
+    if u >= 2147483648:
+        return u - 4294967296
+    return u
+
+fn read_u64_be(st: map) -> i64:
+    ensure(st, 8)
+    let p = st["pos"]
+    let d = st["data"]
+    st["pos"] = p + 8
+    let b0 = d[p] & 255
+    let b1 = d[p + 1] & 255
+    let b2 = d[p + 2] & 255
+    let b3 = d[p + 3] & 255
+    let b4 = d[p + 4] & 255
+    let b5 = d[p + 5] & 255
+    let b6 = d[p + 6] & 255
+    let b7 = d[p + 7] & 255
+    return (b0 << 56) | (b1 << 48) | (b2 << 40) | (b3 << 32) | (b4 << 24) | (b5 << 16) | (b6 << 8) | b7
+
+fn read_bytes_slice(st: map, count: i64) -> list:
+    ensure(st, count)
+    let p = st["pos"]
+    st["pos"] = p + count
+    return st["data"][p:(p + count)]
+
+fn read_str_bytes(st: map, count: i64) -> str:
+    let raw = read_bytes_slice(st, count)
+    return bytes.to_str(raw)
+
+fn read_array(st: map, count: i64, depth: i64) -> list:
+    let remaining = st["len"] - st["pos"]
+    if count > remaining:
+        raise f"msgpack: truncated array (header claims {count} items, only {remaining} bytes remain)"
+    let out = []
+    for i in 0..count:
+        out.push(read_value(st, depth + 1))
+    return out
+
+fn read_map(st: map, count: i64, depth: i64) -> map:
+    let remaining = st["len"] - st["pos"]
+    if count * 2 > remaining:
+        raise f"msgpack: truncated map (header claims {count} entries, only {remaining} bytes remain)"
+    let out = {}
+    for i in 0..count:
+        let k = read_value(st, depth + 1)
+        let tk = type(k)
+        if tk == "list" or tk == "map":
+            raise f"msgpack: non-scalar map key of type '{tk}' is not supported"
+        let v = read_value(st, depth + 1)
+        out[k] = v
+    return out
+
+fn read_ext(st: map, count: i64) -> map:
+    let code = read_i8(st)
+    let payload = read_bytes_slice(st, count)
+    return packer.make_ext(code, payload)
+
+fn read_value(st: map, depth: i64):
+    if depth > MAX_DEPTH:
+        raise f"msgpack: maximum nesting depth ({MAX_DEPTH}) exceeded"
+    bump_node(st)
+    let b = read_u8(st)
+
+    # Positive fixint: 0x00..0x7f
+    if b <= 127:
+        return b
+    # Fixmap: 0x80..0x8f
+    if b <= 143:
+        return read_map(st, b - 128, depth)
+    # Fixarray: 0x90..0x9f
+    if b <= 159:
+        return read_array(st, b - 144, depth)
+    # Fixstr: 0xa0..0xbf
+    if b <= 191:
+        return read_str_bytes(st, b - 160)
+    # Negative fixint: 0xe0..0xff
+    if b >= 224:
+        return b - 256
+
+    if b == 192:
+        return nil
+    if b == 193:
+        raise "msgpack: reserved format byte 0xc1 is invalid"
+    if b == 194:
+        return false
+    if b == 195:
+        return true
+    if b == 196:
+        return read_bytes_slice(st, read_u8(st))
+    if b == 197:
+        return read_bytes_slice(st, read_u16_be(st))
+    if b == 198:
+        return read_bytes_slice(st, read_u32_be(st))
+    if b == 199:
+        return read_ext(st, read_u8(st))
+    if b == 200:
+        return read_ext(st, read_u16_be(st))
+    if b == 201:
+        return read_ext(st, read_u32_be(st))
+    if b == 202:
+        return bits.u32_to_f32(read_u32_be(st))
+    if b == 203:
+        return bits.u64_to_f64(read_u64_be(st))
+    if b == 204:
+        return read_u8(st)
+    if b == 205:
+        return read_u16_be(st)
+    if b == 206:
+        return read_u32_be(st)
+    if b == 207:
+        let u = read_u64_be(st)
+        if u < 0:
+            raise "msgpack: uint64 value exceeds signed i64 range"
+        return u
+    if b == 208:
+        return read_i8(st)
+    if b == 209:
+        return read_i16_be(st)
+    if b == 210:
+        return read_i32_be(st)
+    if b == 211:
+        return read_u64_be(st)
+    if b == 212:
+        return read_ext(st, 1)
+    if b == 213:
+        return read_ext(st, 2)
+    if b == 214:
+        return read_ext(st, 4)
+    if b == 215:
+        return read_ext(st, 8)
+    if b == 216:
+        return read_ext(st, 16)
+    if b == 217:
+        return read_str_bytes(st, read_u8(st))
+    if b == 218:
+        return read_str_bytes(st, read_u16_be(st))
+    if b == 219:
+        return read_str_bytes(st, read_u32_be(st))
+    if b == 220:
+        return read_array(st, read_u16_be(st), depth)
+    if b == 221:
+        return read_array(st, read_u32_be(st), depth)
+    if b == 222:
+        return read_map(st, read_u16_be(st), depth)
+    if b == 223:
+        return read_map(st, read_u32_be(st), depth)
+    raise f"msgpack: unhandled format byte {b}"
+
+pub fn unpack_bytes(data: list):
+    if len(data) == 0:
+        raise "msgpack: empty input"
+    let st = {"data": data, "len": len(data), "pos": 0, "nodes": 0}
+    let val = read_value(st, 0)
+    if st["pos"] < st["len"]:
+        raise f"msgpack: trailing bytes after message ({st['len'] - st['pos']} byte(s) left)"
+    return val
+
+pub fn unpack_all_bytes(data: list) -> list:
+    if len(data) == 0:
+        return []
+    let st = {"data": data, "len": len(data), "pos": 0, "nodes": 0}
+    let out = []
+    while st["pos"] < st["len"]:
+        out.push(read_value(st, 0))
+    return out

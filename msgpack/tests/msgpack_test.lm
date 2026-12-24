@@ -1,0 +1,175 @@
+import msgpack
+import bytes
+import math
+
+fn deep_eq(a, b) -> bool:
+    let ta = type(a)
+    let tb = type(b)
+    if ta != tb:
+        return false
+    if ta == "f64":
+        if math.isnan(a) and math.isnan(b):
+            return true
+        return a == b
+    if ta == "list":
+        if len(a) != len(b):
+            return false
+        for i in 0..len(a):
+            if not deep_eq(a[i], b[i]):
+                return false
+        return true
+    if ta == "map":
+        if len(a) != len(b):
+            return false
+        for k in a:
+            if not b.has(k):
+                return false
+            if not deep_eq(a[k], b[k]):
+                return false
+        return true
+    return a == b
+
+fn must_fail_hex(hex: str, label: str):
+    let failed = false
+    try:
+        msgpack.unpack_hex(hex)
+    catch e:
+        failed = true
+    if not failed:
+        raise f"expected unpack failure for: {label}"
+
+# Expected hex vectors below were generated directly by upstream msgpack-python v1.2.4
+# (msgpack.fallback, commit a284599c6e2ddb71459f3457a846022d3774ac30).
+
+@test
+fn test_scalars_and_int_boundaries():
+    assert(msgpack.pack_hex(nil) == "c0")
+    assert(msgpack.unpack_hex("c0") == nil)
+    assert(msgpack.pack_hex(false) == "c2")
+    assert(msgpack.pack_hex(true) == "c3")
+    assert(msgpack.unpack_hex("c2") == false)
+    assert(msgpack.unpack_hex("c3") == true)
+
+    let pairs = [
+        [0, "00"],
+        [127, "7f"],
+        [-1, "ff"],
+        [-32, "e0"],
+        [-33, "d0df"],
+        [-128, "d080"],
+        [-129, "d1ff7f"],
+        [-32768, "d18000"],
+        [-32769, "d2ffff7fff"],
+        [-2147483648, "d280000000"],
+        [-2147483649, "d3ffffffff7fffffff"],
+        [128, "cc80"],
+        [255, "ccff"],
+        [256, "cd0100"],
+        [65535, "cdffff"],
+        [65536, "ce00010000"],
+        [4294967295, "ceffffffff"],
+        [4294967296, "cf0000000100000000"],
+        [9223372036854775807, "cf7fffffffffffffff"],
+        [-9223372036854775807 - 1, "d38000000000000000"],
+    ]
+    for p in pairs:
+        assert(msgpack.pack_hex(p[0]) == p[1])
+        assert(msgpack.unpack_hex(p[1]) == p[0])
+
+@test
+fn test_floats():
+    assert(msgpack.pack_hex(0.0) == "cb0000000000000000")
+    assert(msgpack.pack_hex(-1.5) == "cbbff8000000000000")
+    assert(msgpack.pack_hex(3.141592653589793) == "cb400921fb54442d18")
+    assert(msgpack.pack_hex(math.inf()) == "cb7ff0000000000000")
+    assert(msgpack.pack_hex(0.0 - math.inf()) == "cbfff0000000000000")
+    assert(msgpack.unpack_hex("ca40600000") == 3.5)
+    assert(msgpack.unpack_hex("cbbff8000000000000") == -1.5)
+    assert(math.isinf(msgpack.unpack_hex("cb7ff0000000000000")))
+    assert(msgpack.unpack_hex("cbfff0000000000000") < 0.0)
+    assert(math.isnan(msgpack.unpack_hex("cb7ff8000000000000")))
+    assert(math.isnan(msgpack.unpack_hex(msgpack.pack_hex(0.0 / 0.0))))
+
+@test
+fn test_strings_bins_and_containers():
+    assert(msgpack.pack_hex("") == "a0")
+    assert(msgpack.unpack_hex("a0") == "")
+    assert(msgpack.pack_hex("hi") == "a26869")
+    assert(msgpack.pack_hex("café 😀") == "aa636166c3a920f09f9880")
+    assert(msgpack.unpack_hex("aa636166c3a920f09f9880") == "café 😀")
+
+    let s32 = "a".repeat(32)
+    assert(msgpack.pack_hex(s32).starts_with("d920"))
+    assert(msgpack.unpack_hex(msgpack.pack_hex(s32)) == s32)
+
+    let s256 = "b".repeat(256)
+    assert(msgpack.pack_hex(s256).starts_with("da0100"))
+    assert(msgpack.unpack_hex(msgpack.pack_hex(s256)) == s256)
+
+    assert(msgpack.pack_hex(msgpack.bin([])) == "c400")
+    assert(deep_eq(msgpack.unpack_hex("c400"), []))
+    assert(msgpack.pack_hex(msgpack.bin(bytes.from_hex("010203"))) == "c403010203")
+    assert(deep_eq(msgpack.unpack_hex("c403010203"), [1, 2, 3]))
+
+    assert(msgpack.pack_hex([]) == "90")
+    assert(msgpack.pack_hex([1, "a", true, nil]) == "9401a161c3c0")
+    assert(deep_eq(msgpack.unpack_hex("9401a161c3c0"), [1, "a", true, nil]))
+
+    let a16 = range(16)
+    assert(msgpack.pack_hex(a16) == "dc0010000102030405060708090a0b0c0d0e0f")
+    assert(deep_eq(msgpack.unpack_hex("dc0010000102030405060708090a0b0c0d0e0f"), a16))
+
+    assert(msgpack.pack_hex({}) == "80")
+    assert(msgpack.pack_hex({"a": 1, "b": [2, 3]}) == "82a16101a162920203")
+    assert(deep_eq(msgpack.unpack_hex("82a16101a162920203"), {"a": 1, "b": [2, 3]}))
+
+@test
+fn test_ext_and_streaming():
+    assert(msgpack.pack_hex(msgpack.ext(7, bytes.from_str("x"))) == "d40778")
+    assert(msgpack.pack_hex(msgpack.ext(7, bytes.from_str("xy"))) == "d5077879")
+    assert(msgpack.pack_hex(msgpack.ext(7, bytes.from_str("abcd"))) == "d60761626364")
+    assert(msgpack.pack_hex(msgpack.ext(7, bytes.from_str("12345678"))) == "d7073132333435363738")
+    assert(msgpack.pack_hex(msgpack.ext(7, bytes.from_str("0123456789abcdef"))) == "d80730313233343536373839616263646566")
+    assert(msgpack.pack_hex(msgpack.ext(42, bytes.from_str("abc"))) == "c7032a616263")
+    assert(msgpack.pack_hex(msgpack.ext(-1, bytes.from_hex("6553f100"))) == "d6ff6553f100")
+
+    let ts = msgpack.unpack_hex("d6ff6553f100")
+    assert(msgpack.is_ext(ts))
+    assert(ts["code"] == -1)
+    assert(bytes.to_hex(ts["data"]) == "6553f100")
+
+    let stream = bytes.from_hex("01a26869c390")
+    let vals = msgpack.unpack_all(stream)
+    assert(deep_eq(vals, [1, "hi", true, []]))
+    assert(deep_eq(msgpack.unpack_all([]), []))
+
+@test
+fn test_large_payload():
+    let items = []
+    for i in 0..1000:
+        items.push({"id": i, "label": f"row_{i}", "ok": (i % 2 == 0)})
+    let packed = msgpack.packb(items)
+    let unpacked = msgpack.unpackb(packed)
+    assert(len(unpacked) == 1000)
+    assert(unpacked[0]["id"] == 0)
+    assert(unpacked[999]["label"] == "row_999")
+    assert(unpacked[998]["ok"] == true)
+
+@test
+fn test_broken_and_hostile_inputs():
+    must_fail_hex("", "empty input")
+    must_fail_hex("c1", "reserved byte 0xc1")
+    must_fail_hex("cc", "truncated uint8")
+    must_fail_hex("cd01", "truncated uint16")
+    must_fail_hex("ce010203", "truncated uint32")
+    must_fail_hex("cf010203", "truncated uint64")
+    must_fail_hex("ca0102", "truncated float32")
+    must_fail_hex("cb01020304", "truncated float64")
+    must_fail_hex("a56162", "truncated fixstr")
+    must_fail_hex("c4050102", "truncated bin8")
+    must_fail_hex("0102", "trailing bytes")
+    must_fail_hex("dd7fffffff01", "hostile array32 length bomb")
+    must_fail_hex("db7fffffff01", "hostile str32 length bomb")
+    must_fail_hex("df7fffffff01", "hostile map32 length bomb")
+    must_fail_hex("cfffffffffffffffff", "uint64 exceeds signed i64")
+    must_fail_hex("91".repeat(200) + "00", "deep nesting bomb")

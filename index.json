@@ -63,6 +63,15 @@
       "files": ["src/lib.lm", "src/util.lm", "src/blocks.lm", "src/inlines.lm", "src/html.lm"],
       "sha256": "ab5437789783ca7571dbaeb13cb15f8a6c77193e42943276979894d676f1f6d9",
       "keywords": ["markdown", "commonmark", "cmark", "html", "parser"]
+    },
+    {
+      "name": "msgpack",
+      "version": "0.1.0",
+      "description": "Pure Lumen MessagePack binary serializer and deserializer ported from msgpack-python v1.2.4",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/packer.lm", "src/unpacker.lm"],
+      "sha256": "3101f20a65103df5ddd7422dacffb1b15ab2c0d516f796c12099690edaa9ed3a",
+      "keywords": ["msgpack", "binary", "serialization", "rpc"]
     }
   ]
 }
