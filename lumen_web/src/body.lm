@@ -1,9 +1,37 @@
 # Request body parsers (JSON, URL-encoded form, multipart/form-data)
 # and FastAPI-style schema validation.
 
+import encoding
+import fs
 import json
+import path
 import regex
 import .http_proto
+
+pub fn parse_xml_body(req: map):
+    if len(req["body"].trim()) == 0:
+        return nil
+    return encoding.xml_parse(req["body"])
+
+pub fn sanitize_filename(name: str) -> str:
+    let base = path.basename(name.replace("\\", "/"))
+    let out = ""
+    for i in 0..len(base):
+        let ch = base[i:i + 1]
+        if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "." or ch == "_" or ch == "-":
+            out = out + ch
+        else:
+            out = out + "_"
+    if len(out) == 0 or out == "." or out == "..":
+        return "upload.bin"
+    return out
+
+pub fn save_uploaded_file(file_obj: map, dest_dir: str) -> str:
+    fs.mkdir_all(dest_dir)
+    let safe_name = sanitize_filename(str(file_obj["filename"]))
+    let target = path.join(dest_dir, safe_name)
+    fs.write_text(target, str(file_obj["content"]))
+    return target
 
 pub fn parse_json_body(req: map):
     if len(req["body"].trim()) == 0:
@@ -36,7 +64,7 @@ fn extract_disposition_attr(hdr: str, attr: str) -> str:
         return ""
     return hdr[start:start + end_i]
 
-pub fn parse_multipart(req: map) -> map:
+pub fn parse_multipart_ex(req: map, max_files: i64, max_file_bytes: i64) -> map:
     let ct = ""
     if req["headers"].has("content-type"):
         ct = req["headers"]["content-type"]
@@ -77,6 +105,10 @@ pub fn parse_multipart(req: map) -> map:
         let fname = extract_disposition_attr(disp, "name")
         let filename = extract_disposition_attr(disp, "filename")
         if len(filename) > 0:
+            if max_files > 0 and len(files) >= max_files:
+                raise "lumen_web: multipart file count limit exceeded"
+            if max_file_bytes > 0 and len(p_body) > max_file_bytes:
+                raise "lumen_web: multipart uploaded file exceeds size limit"
             files.push({
                 "field": fname,
                 "filename": filename,
@@ -86,6 +118,9 @@ pub fn parse_multipart(req: map) -> map:
         elif len(fname) > 0:
             fields[fname] = p_body
     return {"fields": fields, "files": files}
+
+pub fn parse_multipart(req: map) -> map:
+    return parse_multipart_ex(req, 32, 10485760)
 
 fn check_type(val, expected: str) -> bool:
     let tv = type(val)
@@ -111,6 +146,9 @@ pub fn validate_schema(data, schema: map) -> map:
         let rule = schema[field]
         let present = data.has(field) and data[field] != nil
         if not present:
+            if rule.has("default"):
+                data[field] = rule["default"]
+                continue
             if rule.has("required") and rule["required"]:
                 errors.push(field + ": required field missing")
             continue
@@ -119,10 +157,10 @@ pub fn validate_schema(data, schema: map) -> map:
             errors.push(field + ": expected " + str(rule["type"]) + ", got " + type(val))
             continue
         if rule.has("min") and (type(val) == "i64" or type(val) == "f64"):
-            if float(val) < float(rule["min"]):
+            if http_proto.to_f64(val) < http_proto.to_f64(rule["min"]):
                 errors.push(field + ": must be >= " + str(rule["min"]))
         if rule.has("max") and (type(val) == "i64" or type(val) == "f64"):
-            if float(val) > float(rule["max"]):
+            if http_proto.to_f64(val) > http_proto.to_f64(rule["max"]):
                 errors.push(field + ": must be <= " + str(rule["max"]))
         if rule.has("min_len") and (type(val) == "str" or type(val) == "list"):
             if len(val) < int(rule["min_len"]):
@@ -145,4 +183,43 @@ pub fn validate_schema(data, schema: map) -> map:
             if not sub["ok"]:
                 for se in sub["errors"]:
                     errors.push(field + "." + se)
+        if rule.has("items") and type(val) == "list":
+            let item_rule = rule["items"]
+            for ii in 0..len(val):
+                let elem = val[ii]
+                let iprefix = field + "[" + str(ii) + "]"
+                if item_rule.has("type") and not check_type(elem, str(item_rule["type"])):
+                    errors.push(iprefix + ": expected " + str(item_rule["type"]))
+                    continue
+                if item_rule.has("min") and (type(elem) == "i64" or type(elem) == "f64"):
+                    if http_proto.to_f64(elem) < http_proto.to_f64(item_rule["min"]):
+                        errors.push(iprefix + ": must be >= " + str(item_rule["min"]))
+                if item_rule.has("max") and (type(elem) == "i64" or type(elem) == "f64"):
+                    if http_proto.to_f64(elem) > http_proto.to_f64(item_rule["max"]):
+                        errors.push(iprefix + ": must be <= " + str(item_rule["max"]))
+                if item_rule.has("min_len") and (type(elem) == "str" or type(elem) == "list"):
+                    if len(elem) < int(item_rule["min_len"]):
+                        errors.push(iprefix + ": length must be >= " + str(item_rule["min_len"]))
+                if item_rule.has("max_len") and (type(elem) == "str" or type(elem) == "list"):
+                    if len(elem) > int(item_rule["max_len"]):
+                        errors.push(iprefix + ": length must be <= " + str(item_rule["max_len"]))
+                if item_rule.has("pattern") and type(elem) == "str":
+                    if not regex.is_match(str(item_rule["pattern"]), elem):
+                        errors.push(iprefix + ": does not match pattern " + str(item_rule["pattern"]))
+                if item_rule.has("enum"):
+                    let ematched = false
+                    for ev in item_rule["enum"]:
+                        if str(elem) == str(ev):
+                            ematched = true
+                    if not ematched:
+                        errors.push(iprefix + ": value not in allowed enum")
+                if item_rule.has("properties") and type(elem) == "map":
+                    let sub_i = validate_schema(elem, item_rule["properties"])
+                    if not sub_i["ok"]:
+                        for se in sub_i["errors"]:
+                            errors.push(iprefix + "." + se)
     return {"ok": len(errors) == 0, "errors": errors, "value": data}
+
+pub fn validate_response_schema(res: map, schema: map) -> map:
+    let parsed = json.parse(res["body"])
+    return validate_schema(parsed, schema)

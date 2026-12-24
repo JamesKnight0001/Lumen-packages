@@ -1,37 +1,58 @@
-# Lumen Web application container, DI services, lifecycle hooks, health & OpenAPI endpoints,
-# in-process test client, live TCP HTTP/1.1 server (net.poll_many), and reverse proxy helper.
+# Lumen Web application container, DI services, plugins, full lifecycle event bus,
+# replaceable subsystems, custom error pages, health & OpenAPI endpoints, cookie-jar
+# test client, benchmarking, concurrent multi-client Keep-Alive TCP HTTP/1.1 server
+# (net.poll_many), multithreaded server (thread.spawn), and reverse proxy delegation.
 
-import http
+import bytes
+import datetime
 import net
+import thread
 import .http_proto
 import .router
 import .middleware
 import .template
+import .config
+import .logging
+import .client
+import .ws
 
 pub fn app_new(config_opt: map?) -> map:
-    let cfg = {
-        "name": "Lumen Web App",
-        "env": "development",
-        "limits": http_proto.default_limits(),
-        "max_connections": 128,
-        "recv_timeout_ms": 5000,
-        "template_dir": "",
-        "hot_reload": false,
-    }
+    let env_name = "development"
+    if config_opt != nil and config_opt.has("env"):
+        env_name = str(config_opt["env"])
+    let cfg = config.config_new(env_name)
     if config_opt != nil:
+        let over = {}
         for k in config_opt.keys():
-            cfg[k] = config_opt[k]
+            over[k] = config_opt[k]
+        cfg = config.config_merge(cfg, over)
+    if not cfg.has("recv_buf_bytes"):
+        cfg["recv_buf_bytes"] = 65536
+    if not cfg.has("max_requests_per_conn"):
+        cfg["max_requests_per_conn"] = 100
     return {
         "config": cfg,
         "router": router.router_new(),
         "middleware": [],
         "services": {},
-        "templates": template.template_engine_new(cfg["template_dir"], cfg["hot_reload"]),
+        "templates": template.template_engine_new(str(cfg["template_dir"]), cfg["hot_reload"]),
+        "parser": nil,
+        "error_handler": nil,
+        "error_pages": {},
+        "metrics": nil,
         "hooks": {
+            "server_init": [],
             "startup": [],
             "shutdown": [],
+            "connect": [],
             "request": [],
+            "request_raw": [],
+            "request_parsed": [],
+            "route_matched": [],
             "response": [],
+            "response_ready": [],
+            "response_sent": [],
+            "disconnect": [],
             "error": [],
         },
         "running": false,
@@ -42,6 +63,8 @@ pub fn app_use(app: map, mw):
 
 pub fn app_provide(app: map, name: str, service):
     app["services"][name] = service
+    if name == "metrics":
+        app["metrics"] = service
 
 pub fn app_service(app: map, name: str):
     if not app["services"].has(name):
@@ -50,8 +73,35 @@ pub fn app_service(app: map, name: str):
 
 pub fn app_on(app: map, event: str, hook):
     if not app["hooks"].has(event):
-        raise "lumen_web: unknown lifecycle event: " + event
+        app["hooks"][event] = []
     app["hooks"][event].push(hook)
+
+pub fn app_emit(app: map, event: str, arg):
+    if not app["hooks"].has(event):
+        return
+    for h in app["hooks"][event]:
+        h(arg)
+
+pub fn app_plugin(app: map, plugin_fn, opts: map?):
+    plugin_fn(app, opts)
+
+pub fn app_error_page(app: map, status: i64, handler):
+    app["error_pages"][str(status)] = handler
+
+pub fn app_set_router(app: map, r: map):
+    app["router"] = r
+
+pub fn app_set_parser(app: map, parser_fn):
+    app["parser"] = parser_fn
+
+pub fn app_set_template_engine(app: map, eng: map):
+    app["templates"] = eng
+
+pub fn app_set_error_handler(app: map, handler):
+    app["error_handler"] = handler
+
+pub fn app_stop(app: map):
+    app["running"] = false
 
 pub fn app_route(app: map, method: str, pattern: str, handler, opts: map?) -> map:
     return router.add_route(app["router"], method, pattern, handler, opts)
@@ -80,15 +130,25 @@ pub fn enable_openapi(app: map, title: str, version: str):
     router.add_route(app["router"], "GET", "/openapi.json", h_spec, {"summary": "OpenAPI 3.0 specification"})
     router.add_route(app["router"], "GET", "/docs", h_docs, {"summary": "Interactive API documentation"})
 
+fn apply_error_page(app: map, req: map, res: map) -> map:
+    let sc = str(res["status"])
+    if res["status"] >= 400 and app["error_pages"].has(sc):
+        return app["error_pages"][sc](req, res)
+    return res
+
 pub fn handle_request(app: map, req: map) -> map:
     req["state"]["app"] = app
     for h in app["hooks"]["request"]:
         h(req)
-    let matched = router.match_route(app["router"], req["method"], req["path"], req["host"])
+    for h in app["hooks"]["request_parsed"]:
+        h(req)
+    let matched = router.match_route_ex(app["router"], req["method"], req["path"], req["host"], req)
     let res = http_proto.resp_error(500, "unhandled request")
     if matched["status"] == 200:
         let route = matched["route"]
         req["params"] = matched["params"]
+        for h in app["hooks"]["route_matched"]:
+            h(req, route)
         let chain = []
         for mw in app["middleware"]:
             chain.push(mw)
@@ -99,7 +159,10 @@ pub fn handle_request(app: map, req: map) -> map:
         catch e:
             for eh in app["hooks"]["error"]:
                 eh(req, e)
-            res = http_proto.resp_error(500, str(e))
+            if app["error_handler"] != nil:
+                res = app["error_handler"](req, str(e))
+            else:
+                res = http_proto.resp_error(500, str(e))
     elif matched["status"] == 405:
         let allow_str = ""
         for i in 0..len(matched["allowed"]):
@@ -119,21 +182,64 @@ pub fn handle_request(app: map, req: map) -> map:
                 return fb(r)
             return http_proto.resp_error(404, "not found")
         res = middleware.run_pipeline(app["middleware"], req, h_fb)
+    res = apply_error_page(app, req, res)
+    for h in app["hooks"]["response_ready"]:
+        h(req, res)
     for h in app["hooks"]["response"]:
         h(req, res)
     return res
 
-# Test client for fast in-process simulation
+# Cookie-jar test client for fast in-process simulation & integration testing
 pub fn test_client(app: map) -> map:
-    return {"app": app}
+    return {"app": app, "cookies": {}}
+
+pub fn tc_clear_cookies(tc: map):
+    tc["cookies"] = {}
+
+fn merge_jar_cookies(hdrs: map, jar: map):
+    if len(jar.keys()) == 0:
+        return
+    let existing = ""
+    if hdrs.has("cookie"):
+        existing = str(hdrs["cookie"])
+    let built = existing
+    for k in jar.keys():
+        if len(built) > 0:
+            built = built + "; "
+        built = built + k + "=" + str(jar[k])
+    hdrs["cookie"] = built
+
+fn save_jar_cookies(tc: map, set_cookies: list):
+    let jar = tc["cookies"]
+    for sc in set_cookies:
+        let semi = sc.find(";")
+        let pair = sc
+        if semi >= 0:
+            pair = sc[0:semi]
+        let eq = pair.find("=")
+        if eq > 0:
+            let ck = pair[0:eq].trim()
+            let cv = pair[eq + 1:len(pair)].trim()
+            if len(cv) == 0:
+                let next_jar = {}
+                for ek in jar.keys():
+                    if ek != ck:
+                        next_jar[ek] = jar[ek]
+                jar = next_jar
+                tc["cookies"] = jar
+            else:
+                jar[ck] = cv
 
 pub fn tc_request(tc: map, method: str, target: str, headers: map?, body: str) -> map:
     let h = {"host": "test.local"}
     if headers != nil:
         for k in headers.keys():
-            h[k] = headers[k]
+            h[k.lower()] = str(headers[k])
+    merge_jar_cookies(h, tc["cookies"])
     let req = http_proto.request_new(method, target, h, body)
-    return handle_request(tc["app"], req)
+    let res = handle_request(tc["app"], req)
+    save_jar_cookies(tc, res["set_cookies"])
+    return res
 
 pub fn tc_get(tc: map, target: str, headers: map?) -> map:
     return tc_request(tc, "GET", target, headers, "")
@@ -141,62 +247,315 @@ pub fn tc_get(tc: map, target: str, headers: map?) -> map:
 pub fn tc_post(tc: map, target: str, body: str, headers: map?) -> map:
     return tc_request(tc, "POST", target, headers, body)
 
-# Live TCP HTTP/1.1 server using Lumen's net module (supports serve_n for deterministic tests)
+pub fn tc_put(tc: map, target: str, body: str, headers: map?) -> map:
+    return tc_request(tc, "PUT", target, headers, body)
+
+pub fn tc_patch(tc: map, target: str, body: str, headers: map?) -> map:
+    return tc_request(tc, "PATCH", target, headers, body)
+
+pub fn tc_delete(tc: map, target: str, headers: map?) -> map:
+    return tc_request(tc, "DELETE", target, headers, "")
+
+pub fn tc_options(tc: map, target: str, headers: map?) -> map:
+    return tc_request(tc, "OPTIONS", target, headers, "")
+
+pub fn tc_head(tc: map, target: str, headers: map?) -> map:
+    return tc_request(tc, "HEAD", target, headers, "")
+
+# Route micro-benchmark helper
+pub fn bench_route(app: map, req: map, iterations: i64) -> map:
+    let n = iterations
+    if n < 1:
+        n = 1
+    let t0 = datetime.monotonic_ns()
+    for i in 0..n:
+        let _ = handle_request(app, req)
+    let elapsed_ns = datetime.monotonic_ns() - t0
+    if elapsed_ns < 1:
+        elapsed_ns = 1
+    let total_ms = elapsed_ns * 1.0 / 1000000.0
+    let avg_us = elapsed_ns * 1.0 / (n * 1.0) / 1000.0
+    let rps = (n * 1.0) * 1000000000.0 / (elapsed_ns * 1.0)
+    return {
+        "iterations": n,
+        "total_ms": total_ms,
+        "avg_us": avg_us,
+        "req_per_sec": rps,
+    }
+
+# --- Multi-client HTTP/1.1 Keep-Alive framing ---
+fn extract_one_request(buf: str, limits: map):
+    let sep = buf.find("\r\n\r\n")
+    let sep_len = 4
+    if sep < 0:
+        sep = buf.find("\n\n")
+        sep_len = 2
+    if sep < 0:
+        if len(buf) > limits["max_header_bytes"]:
+            raise "lumen_web: HTTP headers exceed max_header_bytes"
+        return nil
+    if sep > limits["max_header_bytes"]:
+        raise "lumen_web: HTTP headers exceed max_header_bytes"
+    let head = buf[0:sep]
+    let after_head = sep + sep_len
+    let lines = head.replace("\r\n", "\n").split("\n")
+    let is_chunked = false
+    let cl_val = -1
+    for i in 1..len(lines):
+        let line = lines[i]
+        let colon = line.find(":")
+        if colon > 0:
+            let hk = line[0:colon].lower().trim()
+            let hv = line[colon + 1:len(line)].trim()
+            if hk == "transfer-encoding" and hv.lower().contains("chunked"):
+                is_chunked = true
+            elif hk == "content-length":
+                cl_val = http_proto.parse_int_strict(hv)
+                if cl_val > limits["max_body_bytes"]:
+                    raise "lumen_web: Content-Length exceeds max_body_bytes"
+    if is_chunked:
+        let end_mark = buf.find("\r\n0\r\n\r\n")
+        if end_mark < 0:
+            if len(buf) - after_head > limits["max_body_bytes"]:
+                raise "lumen_web: chunked body exceeds max_body_bytes"
+            return nil
+        let total_len = end_mark + 7
+        return {"raw": buf[0:total_len], "rest": buf[total_len:len(buf)]}
+    if cl_val > 0:
+        if len(buf) - after_head < cl_val:
+            return nil
+        let total_len = after_head + cl_val
+        return {"raw": buf[0:total_len], "rest": buf[total_len:len(buf)]}
+    return {"raw": buf[0:after_head], "rest": buf[after_head:len(buf)]}
+
+fn send_http_response(conn: i64, res: map, keep_alive: bool):
+    if res.has("is_stream") and res["is_stream"] and res.has("chunks"):
+        net.send(conn, http_proto.format_chunked_response(res, res["chunks"]))
+        return
+    let body = res["body"]
+    if res["is_binary"] and res["body_bytes"] != nil:
+        body = bytes.to_str(res["body_bytes"])
+    let wire = http_proto.format_response_head(res, len(body), keep_alive) + body
+    net.send(conn, wire)
+
+fn close_client_entry(app: map, entry: map):
+    let sock = entry["sock"]
+    net.close(sock)
+    if app["metrics"] != nil:
+        logging.metrics_conn_close(app["metrics"])
+    for h in app["hooks"]["disconnect"]:
+        h(sock)
+
+fn process_client_buf(app: map, entry: map, limits: map, max_per_conn: i64, max_requests: i64, handled: i64) -> map:
+    let keep = true
+    let upgraded = false
+    let sock = entry["sock"]
+    while keep and len(entry["buf"]) > 0:
+        let ext = {"raw": "", "rest": ""}
+        let has_ext = false
+        try:
+            let got = extract_one_request(entry["buf"], limits)
+            if got != nil:
+                ext = got
+                has_ext = true
+        catch e:
+            let err_res = http_proto.resp_error(400, str(e))
+            send_http_response(sock, err_res, false)
+            handled = handled + 1
+            entry["buf"] = ""
+            keep = false
+            break
+        if not has_ext:
+            break
+        entry["buf"] = ext["rest"]
+        let raw_req = ext["raw"]
+        for h in app["hooks"]["request_raw"]:
+            h(sock, raw_req)
+        let req = http_proto.request_new("GET", "/", {}, "")
+        let parsed_ok = false
+        let res = http_proto.resp_error(400, "bad request")
+        try:
+            if app["parser"] != nil:
+                req = app["parser"](raw_req, limits)
+            else:
+                req = http_proto.parse_request(raw_req, limits)
+            req["remote_addr"] = "tcp:" + str(sock)
+            parsed_ok = true
+            res = handle_request(app, req)
+        catch e:
+            res = http_proto.resp_error(400, str(e))
+        entry["reqs"] = entry["reqs"] + 1
+        handled = handled + 1
+        if parsed_ok and req["state"].has("ws_upgrade"):
+            let up = req["state"]["ws_upgrade"]
+            ws.ws_serve_conn(sock, req, up["handlers"], up["opts"])
+            upgraded = true
+            keep = false
+            break
+        let want_ka = false
+        if parsed_ok:
+            want_ka = http_proto.should_keep_alive(req, res)
+        if max_per_conn > 0 and entry["reqs"] >= max_per_conn:
+            want_ka = false
+        if max_requests > 0 and handled >= max_requests:
+            want_ka = false
+        send_http_response(sock, res, want_ka)
+        for h in app["hooks"]["response_sent"]:
+            h(req, res)
+        if not want_ka:
+            keep = false
+        if max_requests > 0 and handled >= max_requests:
+            break
+    return {"keep": keep, "upgraded": upgraded, "handled": handled}
+
+pub fn server_bind(host: str, port: i64) -> map:
+    let srv = net.listen(host, port)
+    if srv < 0:
+        raise "lumen_web: failed to bind " + host + ":" + str(port)
+    net.set_opt(srv, "reuseaddr", 1)
+    return {"sock": srv, "host": host, "port": net.local_port(srv)}
+
+# Concurrent multi-client Keep-Alive HTTP/1.1 event loop using net.poll_many
 pub fn serve_socket_n(app: map, srv: i64, max_requests: i64) -> i64:
+    for h in app["hooks"]["server_init"]:
+        h(app)
     for h in app["hooks"]["startup"]:
         h(app)
     app["running"] = true
     let handled = 0
-    let timeout_ms = app["config"]["recv_timeout_ms"]
-    let limits = app["config"]["limits"]
+    let cfg = app["config"]
+    let limits = cfg["limits"]
+    let max_conns = int(cfg["max_connections"])
+    let recv_timeout_ms = int(cfg["recv_timeout_ms"])
+    let idle_timeout_ms = int(cfg["keep_alive_timeout_ms"])
+    if idle_timeout_ms <= 0:
+        idle_timeout_ms = recv_timeout_ms
+    let recv_buf = int(cfg["recv_buf_bytes"])
+    let max_per_conn = int(cfg["max_requests_per_conn"])
+    let conns = []
+
     while app["running"] and (max_requests <= 0 or handled < max_requests):
-        let ready = net.poll_many([srv], 200)
+        let poll_socks = [srv]
+        for c in conns:
+            poll_socks.push(c["sock"])
+        let ready = net.poll_many(poll_socks, 50)
+        let now_ms = datetime.now_ms()
+
         if len(ready) == 0:
+            let kept = []
+            for c in conns:
+                if idle_timeout_ms > 0 and now_ms - c["last_active_ms"] > idle_timeout_ms:
+                    close_client_entry(app, c)
+                else:
+                    kept.push(c)
+            conns = kept
             continue
-        let conn = net.accept(srv)
-        if conn < 0:
-            continue
-        net.set_timeout(conn, timeout_ms)
-        let raw = net.recv(conn, limits["max_header_bytes"] + 65536)
-        if raw != nil and len(raw) > 0:
-            let res = http_proto.resp_error(400, "bad request")
-            try:
-                let req = http_proto.parse_request(raw, limits)
-                res = handle_request(app, req)
-            catch e:
-                res = http_proto.resp_error(400, str(e))
-            net.send(conn, http_proto.format_response(res))
-            handled = handled + 1
-        net.close(conn)
+
+        let ready_map = {}
+        for rs in ready:
+            ready_map[str(rs)] = true
+
+        if ready_map.has(str(srv)):
+            let conn = net.accept(srv)
+            if conn >= 0:
+                if max_conns > 0 and len(conns) >= max_conns:
+                    send_http_response(conn, http_proto.resp_error(503, "server overloaded"), false)
+                    net.close(conn)
+                else:
+                    net.set_timeout(conn, recv_timeout_ms)
+                    conns.push({"sock": conn, "buf": "", "last_active_ms": now_ms, "reqs": 0})
+                    if app["metrics"] != nil:
+                        logging.metrics_conn_open(app["metrics"])
+                    for h in app["hooks"]["connect"]:
+                        h(conn)
+
+        let next_conns = []
+        for c in conns:
+            let sk = str(c["sock"])
+            if not ready_map.has(sk):
+                if idle_timeout_ms > 0 and now_ms - c["last_active_ms"] > idle_timeout_ms:
+                    close_client_entry(app, c)
+                else:
+                    next_conns.push(c)
+                continue
+            let chunk = net.recv(c["sock"], recv_buf)
+            if chunk == nil or len(chunk) == 0:
+                close_client_entry(app, c)
+                continue
+            c["buf"] = c["buf"] + chunk
+            c["last_active_ms"] = now_ms
+            let out = process_client_buf(app, c, limits, max_per_conn, max_requests, handled)
+            handled = out["handled"]
+            if out["keep"] and not out["upgraded"]:
+                next_conns.push(c)
+            else:
+                close_client_entry(app, c)
+        conns = next_conns
+
+    for c in conns:
+        close_client_entry(app, c)
     app["running"] = false
     for h in app["hooks"]["shutdown"]:
         h(app)
     return handled
 
 pub fn serve(app: map, host: str, port: i64):
-    let srv = net.listen(host, port)
-    if srv < 0:
-        raise "lumen_web: failed to bind " + host + ":" + str(port)
-    net.set_opt(srv, "reuseaddr", 1)
-    serve_socket_n(app, srv, 0)
-    net.close(srv)
+    let bound = server_bind(host, port)
+    serve_socket_n(app, bound["sock"], 0)
+    net.close(bound["sock"])
 
-# Reverse proxy helper forwarding request to upstream HTTP URL via Lumen stdlib http
+# Multithreaded TCP server: spawns a dedicated OS thread per accepted connection
+pub fn serve_threaded_socket(app: map, srv: i64, max_requests: i64) -> i64:
+    for h in app["hooks"]["server_init"]:
+        h(app)
+    for h in app["hooks"]["startup"]:
+        h(app)
+    app["running"] = true
+    let accepted = 0
+    let limits = app["config"]["limits"]
+    let timeout_ms = int(app["config"]["recv_timeout_ms"])
+    let recv_buf = int(app["config"]["recv_buf_bytes"])
+    let max_per_conn = int(app["config"]["max_requests_per_conn"])
+    let workers = []
+    while app["running"] and (max_requests <= 0 or accepted < max_requests):
+        let ready = net.poll_many([srv], 50)
+        if len(ready) == 0:
+            continue
+        let conn = net.accept(srv)
+        if conn < 0:
+            continue
+        net.set_timeout(conn, timeout_ms)
+        accepted = accepted + 1
+        fn worker(c: i64):
+            let entry = {"sock": c, "buf": "", "last_active_ms": datetime.now_ms(), "reqs": 0}
+            let alive = true
+            while alive:
+                let chunk = net.recv(c, recv_buf)
+                if chunk == nil or len(chunk) == 0:
+                    break
+                entry["buf"] = entry["buf"] + chunk
+                let out = process_client_buf(app, entry, limits, max_per_conn, 0, 0)
+                if not out["keep"] or out["upgraded"]:
+                    alive = false
+            close_client_entry(app, entry)
+        let t = thread.spawn(worker, conn)
+        if max_requests > 0:
+            workers.push(t)
+        else:
+            thread.detach(t)
+    for t in workers:
+        thread.join(t)
+    app["running"] = false
+    for h in app["hooks"]["shutdown"]:
+        h(app)
+    return accepted
+
+pub fn serve_threaded(app: map, host: str, port: i64, max_requests: i64) -> i64:
+    let bound = server_bind(host, port)
+    let accepted = serve_threaded_socket(app, bound["sock"], max_requests)
+    net.close(bound["sock"])
+    return accepted
+
+# Reverse proxy helper delegating to client.proxy_pass_ex
 pub fn proxy_pass(upstream_base: str, req: map) -> map:
-    let target = upstream_base
-    if target.ends_with("/"):
-        target = target[0:len(target) - 1]
-    target = target + req["target"]
-    let resp = http.request_ex(req["method"], target, req["headers"], req["body"], 5000)
-    if resp == nil:
-        return http_proto.resp_error(502, "upstream unreachable")
-    let status = 200
-    if resp.has("status"):
-        status = int(resp["status"])
-    let body = ""
-    if resp.has("body"):
-        body = str(resp["body"])
-    let ct = "application/octet-stream"
-    if resp.has("headers") and resp["headers"].has("content-type"):
-        ct = str(resp["headers"]["content-type"])
-    return http_proto.response_new(status, body, ct)
+    return client.proxy_pass_ex(upstream_base, req, nil)

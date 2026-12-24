@@ -1,0 +1,43 @@
+# Load-balanced reverse proxy & API gateway example using Lumen Web.
+# Supports weighted / round-robin / least-connections upstream selection,
+# X-Forwarded-* headers, rate limiting, W3C tracing, and /health + /metrics.
+
+import lumen_web as web
+
+fn main():
+    let app = web.app_new({
+        "name": "Lumen API Gateway",
+        "env": "production",
+        "host": "127.0.0.1",
+        "port": 8090,
+        "trusted_proxies": ["127.0.0.1"],
+    })
+    let metrics = web.metrics_new()
+    let tracer = web.tracer_new("lumen-gateway")
+    web.app_provide(app, "metrics", metrics)
+
+    web.app_use(app, web.mw_error_handler())
+    web.app_use(app, web.mw_request_id())
+    web.app_use(app, web.mw_trace(tracer))
+    web.app_use(app, web.mw_rate_limit_ex(100, 60000, ["127.0.0.1"]))
+    web.app_use(app, web.mw_metrics(metrics))
+    web.add_health_endpoints(app)
+
+    let lb = web.lb_new("least_connections", [
+        {"url": "http://127.0.0.1:9001", "weight": 2},
+        {"url": "http://127.0.0.1:9002", "weight": 1},
+    ])
+    let proxy = web.lb_proxy_handler(lb, {"strip_prefix": "/api"})
+
+    fn h_metrics(req: map) -> map:
+        let _ = req
+        return web.response_new(200, web.prometheus_export(metrics), "text/plain; version=0.0.4")
+
+    web.get(app, "/metrics", h_metrics)
+    web.get(app, "/api/*rest", proxy)
+    web.post(app, "/api/*rest", proxy)
+    web.put(app, "/api/*rest", proxy)
+    web.delete(app, "/api/*rest", proxy)
+
+    print("Reverse proxy listening on http://127.0.0.1:8090 -> :9001, :9002")
+    web.serve(app, "127.0.0.1", 8090)

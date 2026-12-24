@@ -1,6 +1,7 @@
 # Middleware pipeline & built-in middlewares:
-# logger, request_id, CORS, security headers (HSTS/CSP/XFO/nosniff), rate limiter,
-# gzip compression, CSRF (HMAC-SHA256 + constant-time verify), error handler, and Prometheus metrics.
+# logger, request_id, tracing, CORS, security headers, rate limiter,
+# zstd/gzip/deflate compression, cache, schema validation, CSRF, error handler,
+# conditional/composed middleware, and Prometheus metrics delegation.
 
 import bytes
 import compress
@@ -8,6 +9,9 @@ import crypto
 import time
 import uuid
 import .http_proto
+import .logging
+import .cache
+import .body
 
 fn invoke_chain(mws: list, idx: i64, req: map, final_handler) -> map:
     if idx >= len(mws):
@@ -19,6 +23,18 @@ fn invoke_chain(mws: list, idx: i64, req: map, final_handler) -> map:
 
 pub fn run_pipeline(mws: list, req: map, final_handler) -> map:
     return invoke_chain(mws, 0, req, final_handler)
+
+pub fn mw_when(pred_fn, mw):
+    fn handle(req: map, next) -> map:
+        if pred_fn(req):
+            return mw(req, next)
+        return next(req)
+    return handle
+
+pub fn mw_compose(mws: list):
+    fn handle(req: map, next) -> map:
+        return invoke_chain(mws, 0, req, next)
+    return handle
 
 pub fn mw_request_id():
     fn handle(req: map, next) -> map:
@@ -47,10 +63,30 @@ pub fn mw_logger(sink: list):
         return res
     return handle
 
+pub fn mw_trace(tracer: map):
+    fn handle(req: map, next) -> map:
+        let parent = ""
+        if req["headers"].has("traceparent"):
+            parent = req["headers"]["traceparent"]
+        let span = logging.trace_start_span(tracer, req["method"] + " " + req["path"], parent)
+        req["state"]["span"] = span
+        req["state"]["traceparent"] = logging.trace_header(span)
+        let res = next(req)
+        logging.trace_set_attr(span, "http.method", req["method"])
+        logging.trace_set_attr(span, "http.path", req["path"])
+        logging.trace_set_attr(span, "http.status_code", res["status"])
+        logging.trace_end_span(span)
+        res["headers"]["traceparent"] = logging.trace_header(span)
+        return res
+    return handle
+
 pub fn mw_cors(opts: map?):
     let origin = "*"
     let methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-    let allow_headers = "Content-Type, Authorization, X-API-Key, X-CSRF-Token"
+    let allow_headers = "Content-Type, Authorization, X-API-Key, X-CSRF-Token, Traceparent"
+    let expose_headers = ""
+    let credentials = false
+    let max_age = 0
     if opts != nil:
         if opts.has("origin"):
             origin = str(opts["origin"])
@@ -58,17 +94,29 @@ pub fn mw_cors(opts: map?):
             methods = str(opts["methods"])
         if opts.has("headers"):
             allow_headers = str(opts["headers"])
+        if opts.has("expose_headers"):
+            expose_headers = str(opts["expose_headers"])
+        if opts.has("credentials"):
+            credentials = opts["credentials"]
+        if opts.has("max_age"):
+            max_age = int(opts["max_age"])
+    fn apply_hdrs(r: map):
+        r["headers"]["access-control-allow-origin"] = origin
+        r["headers"]["access-control-allow-methods"] = methods
+        r["headers"]["access-control-allow-headers"] = allow_headers
+        if len(expose_headers) > 0:
+            r["headers"]["access-control-expose-headers"] = expose_headers
+        if credentials:
+            r["headers"]["access-control-allow-credentials"] = "true"
+        if max_age > 0:
+            r["headers"]["access-control-max-age"] = str(max_age)
     fn handle(req: map, next) -> map:
         if req["method"] == "OPTIONS":
             let r = http_proto.response_new(204, "", "")
-            r["headers"]["access-control-allow-origin"] = origin
-            r["headers"]["access-control-allow-methods"] = methods
-            r["headers"]["access-control-allow-headers"] = allow_headers
+            apply_hdrs(r)
             return r
         let res = next(req)
-        res["headers"]["access-control-allow-origin"] = origin
-        res["headers"]["access-control-allow-methods"] = methods
-        res["headers"]["access-control-allow-headers"] = allow_headers
+        apply_hdrs(res)
         return res
     return handle
 
@@ -96,15 +144,12 @@ pub fn mw_security_headers(opts: map?):
         return res
     return handle
 
-pub fn mw_rate_limit(max_reqs: i64, window_ms: i64):
+pub fn mw_rate_limit_ex(max_reqs: i64, window_ms: i64, trusted_proxies: list):
     let buckets = {}
     fn handle(req: map, next) -> map:
-        let key = req["remote_addr"]
+        let key = http_proto.resolve_client_ip(req, trusted_proxies)
         if len(key) == 0:
-            if req["headers"].has("x-forwarded-for"):
-                key = req["headers"]["x-forwarded-for"]
-            else:
-                key = "default"
+            key = "default"
         let now = time.now()
         if not buckets.has(key):
             buckets[key] = {"count": 0, "reset_at": now + window_ms}
@@ -123,29 +168,104 @@ pub fn mw_rate_limit(max_reqs: i64, window_ms: i64):
         return res
     return handle
 
-pub fn mw_compress(min_bytes: i64):
+pub fn mw_rate_limit(max_reqs: i64, window_ms: i64):
+    return mw_rate_limit_ex(max_reqs, window_ms, [])
+
+pub fn mw_compress_ex(opts: map?):
+    let min_bytes = 256
+    let prefer_zstd = true
+    if opts != nil:
+        if opts.has("min_bytes"):
+            min_bytes = int(opts["min_bytes"])
+        if opts.has("prefer_zstd"):
+            prefer_zstd = opts["prefer_zstd"]
     fn handle(req: map, next) -> map:
         let res = next(req)
-        if res["is_binary"]:
-            return res
-        if res["headers"].has("content-encoding"):
-            return res
-        let acc = ""
-        if req["headers"].has("accept-encoding"):
-            acc = req["headers"]["accept-encoding"].lower()
-        if not acc.contains("gzip"):
+        if res["is_binary"] or res["headers"].has("content-encoding"):
             return res
         let body = res["body"]
         if len(body) < min_bytes:
             return res
-        let gz = compress.gzip(bytes.from_str(body))
-        if len(gz) < len(body):
-            res["body_bytes"] = gz
-            res["body"] = ""
-            res["is_binary"] = true
-            res["headers"]["content-encoding"] = "gzip"
-            res["headers"]["vary"] = "Accept-Encoding"
+        let acc = ""
+        if req["headers"].has("accept-encoding"):
+            acc = req["headers"]["accept-encoding"].lower()
+        let raw = bytes.from_str(body)
+        if prefer_zstd and acc.contains("zstd") and compress.zstd_available():
+            let z = compress.zstd_compress(raw, 3)
+            if len(z) < len(raw):
+                res["body_bytes"] = z
+                res["body"] = ""
+                res["is_binary"] = true
+                res["headers"]["content-encoding"] = "zstd"
+                res["headers"]["vary"] = "Accept-Encoding"
+                return res
+        if acc.contains("gzip"):
+            let gz = compress.gzip(raw)
+            if len(gz) < len(raw):
+                res["body_bytes"] = gz
+                res["body"] = ""
+                res["is_binary"] = true
+                res["headers"]["content-encoding"] = "gzip"
+                res["headers"]["vary"] = "Accept-Encoding"
+                return res
+        if acc.contains("deflate"):
+            let df = compress.deflate(raw)
+            if len(df) < len(raw):
+                res["body_bytes"] = df
+                res["body"] = ""
+                res["is_binary"] = true
+                res["headers"]["content-encoding"] = "deflate"
+                res["headers"]["vary"] = "Accept-Encoding"
+                return res
         return res
+    return handle
+
+pub fn mw_compress(min_bytes: i64):
+    return mw_compress_ex({"min_bytes": min_bytes, "prefer_zstd": true})
+
+fn clone_response(res: map) -> map:
+    let h = {}
+    for k in res["headers"].keys():
+        h[k] = res["headers"][k]
+    let sc = []
+    for c in res["set_cookies"]:
+        sc.push(c)
+    return {
+        "status": res["status"],
+        "reason": res["reason"],
+        "headers": h,
+        "set_cookies": sc,
+        "body": res["body"],
+        "body_bytes": res["body_bytes"],
+        "is_binary": res["is_binary"],
+    }
+
+pub fn mw_cache(cache_store: map, ttl_sec: i64):
+    fn handle(req: map, next) -> map:
+        if req["method"] != "GET":
+            return next(req)
+        let key = req["method"] + ":" + req["host"] + ":" + req["target"]
+        let now_s = time.now() / 1000
+        let hit = cache.cache_get(cache_store, key, now_s)
+        if hit != nil:
+            let cloned = clone_response(hit)
+            cloned["headers"]["x-cache"] = "HIT"
+            return cloned
+        let res = next(req)
+        if res["status"] == 200 and not res["is_binary"]:
+            cache.cache_set(cache_store, key, clone_response(res), ttl_sec, now_s)
+            res["headers"]["x-cache"] = "MISS"
+        return res
+    return handle
+
+pub fn mw_validate(schema: map):
+    fn handle(req: map, next) -> map:
+        let parsed = body.parse_json_body(req)
+        let vr = body.validate_schema(parsed, schema)
+        if not vr["ok"]:
+            return http_proto.resp_json(422, {"error": "validation failed", "details": vr["errors"]})
+        req["state"]["validated"] = vr["value"]
+        return next(req)
     return handle
 
 pub fn csrf_token_for(session_id: str, secret: str) -> str:
@@ -178,41 +298,14 @@ pub fn mw_error_handler():
             return http_proto.resp_error(500, str(e))
     return handle
 
-pub fn metrics_new() -> map:
-    return {
-        "requests_total": 0,
-        "errors_total": 0,
-        "by_status": {},
-        "latency_ms_sum": 0,
-    }
-
 pub fn mw_metrics(m: map):
     fn handle(req: map, next) -> map:
         let t0 = time.now()
         let res = next(req)
         let dt = time.now() - t0
-        m["requests_total"] = m["requests_total"] + 1
-        m["latency_ms_sum"] = m["latency_ms_sum"] + dt
-        if res["status"] >= 500:
-            m["errors_total"] = m["errors_total"] + 1
-        let sk = str(res["status"])
-        if m["by_status"].has(sk):
-            m["by_status"][sk] = m["by_status"][sk] + 1
-        else:
-            m["by_status"][sk] = 1
+        let bout = len(res["body"])
+        if res["is_binary"] and res["body_bytes"] != nil:
+            bout = len(res["body_bytes"])
+        logging.metrics_record(m, req["path"], res["status"], dt, len(req["body"]), bout)
         return res
     return handle
-
-pub fn prometheus_export(m: map) -> str:
-    let out = "# HELP lumen_web_requests_total Total HTTP requests handled\n"
-    out = out + "# TYPE lumen_web_requests_total counter\n"
-    out = out + "lumen_web_requests_total " + str(m["requests_total"]) + "\n"
-    out = out + "# HELP lumen_web_errors_total Total HTTP 5xx responses\n"
-    out = out + "# TYPE lumen_web_errors_total counter\n"
-    out = out + "lumen_web_errors_total " + str(m["errors_total"]) + "\n"
-    out = out + "# HELP lumen_web_latency_ms_sum Cumulative request latency in ms\n"
-    out = out + "# TYPE lumen_web_latency_ms_sum counter\n"
-    out = out + "lumen_web_latency_ms_sum " + str(m["latency_ms_sum"]) + "\n"
-    for sk in m["by_status"].keys():
-        out = out + "lumen_web_responses_total{status=\"" + sk + "\"} " + str(m["by_status"][sk]) + "\n"
-    return out

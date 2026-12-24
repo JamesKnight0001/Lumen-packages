@@ -81,6 +81,12 @@ pub fn route_group(parent: map, prefix: str, middleware: list) -> map:
         "fallback": nil,
     }
 
+pub fn version_group(parent: map, ver: str, middleware: list) -> map:
+    let clean = ver
+    if not clean.starts_with("/"):
+        clean = "/" + clean
+    return route_group(parent, "/api" + clean, middleware)
+
 pub fn mount_router(parent: map, prefix: str, child: map):
     for entry in child["routes"]:
         let full_pat = join_prefix(prefix, entry["pattern"])
@@ -133,6 +139,23 @@ fn is_digits(s: str) -> bool:
             return false
     return true
 
+fn is_alpha(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    for i in 0..len(s):
+        let ch = s[i:i + 1]
+        if not ((ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch == "-" or ch == "_"):
+            return false
+    return true
+
+fn is_float_str(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    return regex.is_match("^-?[0-9]+(\\.[0-9]+)?$", s)
+
+fn is_uuid_str(s: str) -> bool:
+    return regex.is_match("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", s)
+
 fn match_pattern(pattern: str, req_path: str):
     if pattern.starts_with("re:"):
         let rx = pattern[3:len(pattern)]
@@ -171,6 +194,18 @@ fn match_pattern(pattern: str, req_path: str):
                     if not is_digits(rs):
                         return nil
                     params[key] = int(rs)
+                elif typ == "float":
+                    if not is_float_str(rs):
+                        return nil
+                    params[key] = http_proto.to_f64(rs)
+                elif typ == "uuid":
+                    if not is_uuid_str(rs):
+                        return nil
+                    params[key] = rs
+                elif typ == "alpha":
+                    if not is_alpha(rs):
+                        return nil
+                    params[key] = rs
                 else:
                     params[key] = rs
             else:
@@ -185,7 +220,7 @@ fn match_pattern(pattern: str, req_path: str):
         return nil
     return {"ok": true, "params": params, "score": score}
 
-pub fn match_route(r: map, method: str, req_path: str, host: str) -> map:
+pub fn match_route_ex(r: map, method: str, req_path: str, host: str, req_opt: map?) -> map:
     let m = method.upper()
     let best = nil
     let best_rank = -1000000
@@ -193,7 +228,15 @@ pub fn match_route(r: map, method: str, req_path: str, host: str) -> map:
     for entry in r["routes"]:
         if not host_matches(entry["host"], host):
             continue
-        let mp = match_pattern(entry["pattern"], req_path)
+        let meta = entry["meta"]
+        if req_opt != nil and meta.has("when"):
+            if not meta["when"](req_opt):
+                continue
+        let mp = nil
+        if req_opt != nil and meta.has("matcher"):
+            mp = meta["matcher"](req_opt)
+        else:
+            mp = match_pattern(entry["pattern"], req_path)
         if mp != nil:
             let rm = entry["method"]
             if rm == m or rm == "ANY" or (m == "HEAD" and rm == "GET"):
@@ -213,6 +256,9 @@ pub fn match_route(r: map, method: str, req_path: str, host: str) -> map:
     if len(allowed) > 0:
         return {"status": 405, "route": nil, "params": {}, "allowed": allowed}
     return {"status": 404, "route": nil, "params": {}, "allowed": []}
+
+pub fn match_route(r: map, method: str, req_path: str, host: str) -> map:
+    return match_route_ex(r, method, req_path, host, nil)
 
 pub fn generate_openapi(r: map, title: str, version: str) -> map:
     let paths = {}
@@ -257,10 +303,28 @@ pub fn generate_openapi(r: map, title: str, version: str) -> map:
         }
         if meta.has("tags"):
             op["tags"] = meta["tags"]
+        if meta.has("description"):
+            op["description"] = str(meta["description"])
+        if meta.has("query_params"):
+            for qp in meta["query_params"]:
+                op["parameters"].push(qp)
+        if meta.has("request_schema"):
+            op["requestBody"] = {
+                "required": true,
+                "content": {"application/json": {"schema": meta["request_schema"]}},
+            }
+        if meta.has("security"):
+            op["security"] = meta["security"]
         paths[oas_path][entry["method"].lower()] = op
     return {
         "openapi": "3.0.3",
         "info": {"title": title, "version": version},
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
+                "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+            },
+        },
         "paths": paths,
     }
 

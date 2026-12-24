@@ -1,0 +1,79 @@
+# Complete live Lumen Web site example:
+# templates, VFS + static files, REST API v1, SQLite sessions, SSE broker,
+# /health, /metrics, /openapi.json, and /docs served concurrently over TCP HTTP/1.1.
+
+import datetime
+import os
+import lumen_web as web
+
+fn main():
+    let cli = web.config_from_cli(os.args())
+    let env_cfg = web.config_from_env("LUMEN_")
+    let cfg = web.config_merge(web.config_new("development"), env_cfg)
+    cfg = web.config_merge(cfg, cli)
+    cfg["port"] = 8080
+    if cli.has("port"):
+        cfg["port"] = cli["port"]
+
+    let app = web.app_new(cfg)
+    let metrics = web.metrics_new()
+    let tracer = web.tracer_new("full-site")
+    let logs = []
+    let sessions = web.sqlite_session_store_new(":memory:")
+    let broker = web.sse_broker_new()
+    web.sse_subscribe(broker, "updates", "demo-client")
+
+    web.app_provide(app, "metrics", metrics)
+    web.app_use(app, web.mw_error_handler())
+    web.app_use(app, web.mw_request_id())
+    web.app_use(app, web.mw_trace(tracer))
+    web.app_use(app, web.mw_security_headers(nil))
+    web.app_use(app, web.mw_compress_ex({"min_bytes": 64, "prefer": ["zstd", "gzip", "deflate"]}))
+    web.app_use(app, web.mw_logger(logs))
+    web.app_use(app, web.mw_metrics(metrics))
+    web.add_health_endpoints(app)
+    web.enable_openapi(app, "Lumen Full Site", "1.0.0")
+
+    let tpl = app["templates"]
+    web.template_register(tpl, "layout.html", "<!doctype html><html><head><title>{{ title }}</title></head><body>{% block body %}{% endblock %}</body></html>")
+    web.template_register(tpl, "index.html", "{% extends \"layout.html\" %}{% block body %}<h1>{{ heading }}</h1><ul>{% for it in items %}<li>{{ loop.index }}. {{ it | capitalize }}</li>{% endfor %}</ul><a href=\"/docs\">API Docs</a> | <a href=\"/metrics\">Metrics</a>{% endblock %}")
+
+    fn h_index(req: map) -> map:
+        let _ = req
+        return web.html(200, web.template_render(tpl, "index.html", {
+            "title": "Lumen Full Site",
+            "heading": "Running on pure Lumen Web",
+            "items": ["templates", "sqlite sessions", "zstd compression", "sse broker"],
+        }))
+
+    fn h_metrics(req: map) -> map:
+        let _ = req
+        return web.response_new(200, web.prometheus_export(metrics), "text/plain; version=0.0.4")
+
+    fn h_login(req: map) -> map:
+        let data = web.parse_json_body(req)
+        let sid = web.sqlite_session_create(sessions, {"user": data["user"]}, 3600, datetime.now_utc())
+        let res = web.json_resp(200, {"ok": true, "user": data["user"]})
+        web.set_cookie(res, "sid", web.cookie_sign(sid, "change-me-secret"), {"path": "/", "http_only": true, "same_site": "Lax"})
+        return res
+
+    fn h_events(req: map) -> map:
+        let _ = req
+        web.sse_publish(broker, "updates", "status", "server healthy")
+        let evs = web.sse_drain(broker, "updates", "demo-client")
+        return web.sse(evs)
+
+    let vfs = web.vfs_new()
+    web.vfs_add(vfs, "/style.css", "body { font-family: system-ui, sans-serif; margin: 2rem; }", "text/css")
+
+    web.get(app, "/", h_index, {"summary": "Landing page"})
+    web.get(app, "/metrics", h_metrics, {"summary": "Prometheus metrics"})
+    web.post(app, "/api/v1/login", h_login, {"summary": "Create signed SQLite session"})
+    web.get(app, "/events", h_events, {"summary": "Drain SSE updates"})
+    web.get(app, "/assets/*path", web.vfs_handler(vfs, nil))
+
+    let host = str(cfg["host"])
+    let port = int(cfg["port"])
+    print("Listening on http://" + host + ":" + str(port))
+    web.serve(app, host, port)
+    web.sqlite_session_close(sessions)

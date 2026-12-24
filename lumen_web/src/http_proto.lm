@@ -1,8 +1,18 @@
 # HTTP/1.0 & HTTP/1.1 request parser, response builders, cookies, SSE, and content negotiation.
 
 import bytes
+import datetime
+import decimal
 import http
 import json
+
+pub fn to_f64(val) -> f64:
+    let t = type(val)
+    if t == "f64":
+        return val
+    if t == "i64":
+        return val * 1.0
+    return decimal.to_float(str(val))
 
 pub const DEFAULT_MAX_HEADER_BYTES = 65536
 pub const DEFAULT_MAX_BODY_BYTES = 10485760
@@ -428,8 +438,169 @@ pub fn negotiate_content_type(accept_hdr: str, supported: list) -> str:
         return ""
     if len(accept_hdr) == 0 or accept_hdr.trim() == "*/*":
         return supported[0]
-    let acc = accept_hdr.lower()
-    for sup in supported:
-        if acc.contains(sup.lower()):
-            return sup
-    return supported[0]
+    let best_type = supported[0]
+    let best_q = -1.0
+    let entries = accept_hdr.split(",")
+    for raw in entries:
+        let parts = raw.trim().split(";")
+        let mtype = parts[0].trim().lower()
+        let q = 1.0
+        for i in 1..len(parts):
+            let prm = parts[i].trim().lower()
+            if prm.starts_with("q="):
+                let qs = prm[2:len(prm)].trim()
+                if len(qs) > 0:
+                    q = to_f64(qs)
+        if q <= 0.0:
+            continue
+        for sup in supported:
+            let sl = sup.lower()
+            if mtype == sl or mtype == "*/*" or (mtype.ends_with("/*") and sl.starts_with(mtype[0:len(mtype) - 1])):
+                let bonus = 0.0
+                if mtype == sl:
+                    bonus = 0.01
+                if q + bonus > best_q:
+                    best_q = q + bonus
+                    best_type = sup
+    return best_type
+
+# --- RFC 7231 HTTP dates ---
+fn pad2(n: i64) -> str:
+    if n < 10:
+        return "0" + str(n)
+    return str(n)
+
+pub fn format_http_date(unix_sec: i64) -> str:
+    let p = datetime.parts(unix_sec)
+    let wdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let wd = p["weekday"]
+    if wd < 0 or wd > 6:
+        wd = 0
+    let mo = p["month"] - 1
+    if mo < 0 or mo > 11:
+        mo = 0
+    return wdays[wd] + ", " + pad2(p["day"]) + " " + months[mo] + " " + str(p["year"]) + " " + pad2(p["hour"]) + ":" + pad2(p["minute"]) + ":" + pad2(p["second"]) + " GMT"
+
+# --- Trusted proxy client IP & proto resolution ---
+pub fn resolve_client_ip(req: map, trusted_proxies: list) -> str:
+    let remote = req["remote_addr"]
+    let is_trusted = false
+    for tp in trusted_proxies:
+        if remote == str(tp) or str(tp) == "*":
+            is_trusted = true
+    if is_trusted and req["headers"].has("x-forwarded-for"):
+        let first = req["headers"]["x-forwarded-for"].split(",")[0].trim()
+        if len(first) > 0:
+            return first
+    if is_trusted and req["headers"].has("x-real-ip"):
+        let rip = req["headers"]["x-real-ip"].trim()
+        if len(rip) > 0:
+            return rip
+    return remote
+
+pub fn should_keep_alive(req: map, res: map) -> bool:
+    if res["headers"].has("connection") and res["headers"]["connection"].lower() == "close":
+        return false
+    let rconn = ""
+    if req["headers"].has("connection"):
+        rconn = req["headers"]["connection"].lower()
+    if req["version"] == "HTTP/1.0":
+        return rconn == "keep-alive"
+    return rconn != "close"
+
+# --- XML serialization & streaming responses ---
+pub fn xml_escape(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+
+pub fn xml_stringify(tag: str, val) -> str:
+    let t = type(val)
+    if val == nil:
+        return "<" + tag + "/>"
+    if t == "map":
+        let inner = ""
+        for k in val.keys():
+            inner = inner + xml_stringify(str(k), val[k])
+        return "<" + tag + ">" + inner + "</" + tag + ">"
+    if t == "list":
+        let inner = ""
+        for it in val:
+            inner = inner + xml_stringify("item", it)
+        return "<" + tag + ">" + inner + "</" + tag + ">"
+    return "<" + tag + ">" + xml_escape(str(val)) + "</" + tag + ">"
+
+pub fn resp_xml(status: i64, xml_body: str) -> map:
+    return response_new(status, xml_body, "application/xml; charset=utf-8")
+
+pub fn resp_stream(status: i64, content_type: str, chunks: list) -> map:
+    let r = response_new(status, "", content_type)
+    r["chunks"] = chunks
+    r["is_stream"] = true
+    return r
+
+# --- Pagination helper (RFC 8288 Link header) ---
+pub fn paginate(items: list, page: i64, per_page: i64, base_url: str) -> map:
+    let pp = per_page
+    if pp < 1:
+        pp = 20
+    let total = len(items)
+    let total_pages = 1
+    if total > 0:
+        total_pages = (total + pp - 1) / pp
+    let pg = page
+    if pg < 1:
+        pg = 1
+    if pg > total_pages:
+        pg = total_pages
+    let start_i = (pg - 1) * pp
+    let end_i = start_i + pp
+    if end_i > total:
+        end_i = total
+    let slice = []
+    if total > 0:
+        for i in start_i..end_i:
+            slice.push(items[i])
+    let links = []
+    if pg < total_pages:
+        links.push("<" + base_url + "?page=" + str(pg + 1) + "&per_page=" + str(pp) + ">; rel=\"next\"")
+    if pg > 1:
+        links.push("<" + base_url + "?page=" + str(pg - 1) + "&per_page=" + str(pp) + ">; rel=\"prev\"")
+    let link_hdr = ""
+    for i in 0..len(links):
+        if i > 0:
+            link_hdr = link_hdr + ", "
+        link_hdr = link_hdr + links[i]
+    return {
+        "items": slice,
+        "page": pg,
+        "per_page": pp,
+        "total": total,
+        "total_pages": total_pages,
+        "link_header": link_hdr,
+    }
+
+# --- Pluggable serializer registry ---
+pub fn serializer_registry_new() -> map:
+    let reg = {"formats": {}}
+    fn ser_json(v) -> str:
+        return json.stringify(v)
+    fn ser_xml(v) -> str:
+        return xml_stringify("response", v)
+    fn ser_text(v) -> str:
+        return str(v)
+    reg["formats"]["application/json"] = ser_json
+    reg["formats"]["application/xml"] = ser_xml
+    reg["formats"]["text/plain"] = ser_text
+    return reg
+
+pub fn serializer_register(reg: map, content_type: str, fn_ser):
+    reg["formats"][content_type.lower()] = fn_ser
+
+pub fn serialize_for_request(reg: map, req: map, status: i64, data) -> map:
+    let supported = reg["formats"].keys()
+    let accept = ""
+    if req["headers"].has("accept"):
+        accept = req["headers"]["accept"]
+    let chosen = negotiate_content_type(accept, supported)
+    let body = reg["formats"][chosen](data)
+    return response_new(status, body, chosen + "; charset=utf-8")

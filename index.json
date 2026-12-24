@@ -174,12 +174,12 @@
     },
     {
       "name": "lumen_web",
-      "version": "0.1.0",
-      "description": "Pure-Lumen web framework: HTTP/1.1 server & parser, router, OpenAPI, middleware, JWT/RBAC/sessions, HTML templates, static/VFS hosting, multipart/schema validation, SSE, and RFC 6455 WebSockets",
+      "version": "0.2.0",
+      "description": "Production pure-Lumen web framework: concurrent Keep-Alive & multithreaded HTTP/1.1 server, router, OpenAPI, middleware, config/logging/tracing/OTel/Prometheus, memory & SQLite cache/sessions, JWT/OAuth2-PKCE/RBAC, templates, hybrid VFS/static, HTTP client/reverse proxy/load balancer, SSE broker, long polling, and RFC 6455 WebSockets (+ deflate)",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/http_proto.lm", "src/router.lm", "src/middleware.lm", "src/auth.lm", "src/template.lm", "src/static_files.lm", "src/body.lm", "src/ws.lm", "src/server.lm"],
-      "sha256": "7a0e12fc340dfb8df1c63006f26c732b62707dddf73663c5bebb102d001f1a2e",
-      "keywords": ["web", "http", "server", "router", "rest", "openapi", "websocket", "templates"]
+      "files": ["src/lib.lm", "src/config.lm", "src/logging.lm", "src/cache.lm", "src/http_proto.lm", "src/router.lm", "src/middleware.lm", "src/auth.lm", "src/template.lm", "src/static_files.lm", "src/body.lm", "src/client.lm", "src/ws.lm", "src/server.lm"],
+      "sha256": "4d1e738914820c730cde06d75b5dd5a78f388a097d4cec8042143fc71c9e15fc",
+      "keywords": ["web", "http", "server", "router", "rest", "openapi", "websocket", "templates", "proxy", "oauth2", "prometheus", "otel"]
     }
   ]
 }

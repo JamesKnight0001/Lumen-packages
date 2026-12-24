@@ -4,6 +4,8 @@
 import fs
 import json
 import path
+import regex
+import .http_proto
 
 pub fn html_escape(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
@@ -14,7 +16,16 @@ pub fn template_engine_new(root_dir: str, hot_reload: bool) -> map:
         "hot_reload": hot_reload,
         "memory": {},
         "cache": {},
+        "mtimes": {},
+        "filters": {},
+        "functions": {},
     }
+
+pub fn template_register_filter(eng: map, name: str, flt_fn):
+    eng["filters"][name] = flt_fn
+
+pub fn template_register_fn(eng: map, name: str, func):
+    eng["functions"][name] = func
 
 pub fn template_register(eng: map, name: str, source: str):
     eng["memory"][name] = source
@@ -26,8 +37,6 @@ fn load_template_source(eng: map?, name: str) -> str:
         raise "lumen_web: template engine required for: " + name
     if eng["memory"].has(name):
         return eng["memory"][name]
-    if not eng["hot_reload"] and eng["cache"].has(name):
-        return eng["cache"][name]
     if len(eng["root_dir"]) == 0:
         raise "lumen_web: template not found: " + name
     if name.contains("..") or name.contains("\\"):
@@ -35,8 +44,15 @@ fn load_template_source(eng: map?, name: str) -> str:
     let full = path.join(eng["root_dir"], name)
     if not fs.exists(full):
         raise "lumen_web: template file not found: " + full
+    if eng["cache"].has(name):
+        if not eng["hot_reload"]:
+            return eng["cache"][name]
+        let st = fs.stat(full)
+        if eng["mtimes"].has(name) and eng["mtimes"][name] == st["mtime"]:
+            return eng["cache"][name]
     let src = fs.read_text(full)
     eng["cache"][name] = src
+    eng["mtimes"][name] = fs.stat(full)["mtime"]
     return src
 
 fn lookup_var(ctx: map, expr: str):
@@ -50,6 +66,10 @@ fn lookup_var(ctx: map, expr: str):
     if (t.starts_with("\"") and t.ends_with("\"")) or (t.starts_with("'") and t.ends_with("'")):
         if len(t) >= 2:
             return t[1:len(t) - 1]
+    if regex.is_match("^-?[0-9]+$", t):
+        return int(t)
+    if regex.is_match("^-?[0-9]+\\.[0-9]+$", t):
+        return http_proto.to_f64(t)
     let parts = t.split(".")
     let cur = ctx
     for p in parts:
@@ -61,8 +81,10 @@ fn lookup_var(ctx: map, expr: str):
             return nil
     return cur
 
-fn apply_filter(val, flt: str):
+fn apply_filter(val, flt: str, eng: map?):
     let f = flt.trim()
+    if eng != nil and eng["filters"].has(f):
+        return eng["filters"][f](val)
     if f == "upper":
         if val == nil:
             return ""
@@ -71,6 +93,11 @@ fn apply_filter(val, flt: str):
         if val == nil:
             return ""
         return str(val).lower()
+    if f == "capitalize":
+        let s = str(val)
+        if len(s) == 0:
+            return ""
+        return s[0:1].upper() + s[1:len(s)].lower()
     if f == "trim":
         if val == nil:
             return ""
@@ -83,6 +110,24 @@ fn apply_filter(val, flt: str):
         return 0
     if f == "json":
         return json.stringify(val)
+    if f.starts_with("join(") and f.ends_with(")"):
+        let sep = f[5:len(f) - 1].trim()
+        if (sep.starts_with("\"") and sep.ends_with("\"")) or (sep.starts_with("'") and sep.ends_with("'")):
+            sep = sep[1:len(sep) - 1]
+        if type(val) != "list":
+            return str(val)
+        let out = ""
+        for i in 0..len(val):
+            if i > 0:
+                out = out + sep
+            out = out + str(val[i])
+        return out
+    if f.starts_with("truncate(") and f.ends_with(")"):
+        let mx = int(f[9:len(f) - 1].trim())
+        let s = str(val)
+        if len(s) <= mx:
+            return s
+        return s[0:mx] + "..."
     if f.starts_with("default(") and f.ends_with(")"):
         let arg = f[8:len(f) - 1].trim()
         if (arg.starts_with("\"") and arg.ends_with("\"")) or (arg.starts_with("'") and arg.ends_with("'")):
@@ -92,16 +137,31 @@ fn apply_filter(val, flt: str):
         return val
     return val
 
-fn eval_expr(ctx: map, raw_expr: str) -> map:
+fn eval_expr(ctx: map, raw_expr: str, eng: map?) -> map:
     let segs = raw_expr.split("|")
-    let val = lookup_var(ctx, segs[0])
+    let head_e = segs[0].trim()
+    let val = nil
+    let lparen = head_e.find("(")
+    if eng != nil and lparen > 0 and head_e.ends_with(")"):
+        let fname = head_e[0:lparen].trim()
+        if eng["functions"].has(fname):
+            let arg_str = head_e[lparen + 1:len(head_e) - 1].trim()
+            let args = []
+            if len(arg_str) > 0:
+                for a in arg_str.split(","):
+                    args.push(lookup_var(ctx, a))
+            val = eng["functions"][fname](args)
+        else:
+            val = lookup_var(ctx, head_e)
+    else:
+        val = lookup_var(ctx, head_e)
     let is_raw = false
     for i in 1..len(segs):
         let f = segs[i].trim()
         if f == "raw" or f == "safe":
             is_raw = true
         else:
-            val = apply_filter(val, f)
+            val = apply_filter(val, f, eng)
     return {"value": val, "raw": is_raw}
 
 fn is_truthy(val) -> bool:
@@ -130,6 +190,18 @@ fn eval_cond(ctx: map, cond_str: str) -> bool:
         let l = lookup_var(ctx, c[0:ne])
         let r = lookup_var(ctx, c[ne + 2:len(c)])
         return str(l) != str(r)
+    let ge = c.find(">=")
+    if ge >= 0:
+        return http_proto.to_f64(lookup_var(ctx, c[0:ge])) >= http_proto.to_f64(lookup_var(ctx, c[ge + 2:len(c)]))
+    let le = c.find("<=")
+    if le >= 0:
+        return http_proto.to_f64(lookup_var(ctx, c[0:le])) <= http_proto.to_f64(lookup_var(ctx, c[le + 2:len(c)]))
+    let gt = c.find(">")
+    if gt >= 0:
+        return http_proto.to_f64(lookup_var(ctx, c[0:gt])) > http_proto.to_f64(lookup_var(ctx, c[gt + 1:len(c)]))
+    let lt = c.find("<")
+    if lt >= 0:
+        return http_proto.to_f64(lookup_var(ctx, c[0:lt])) < http_proto.to_f64(lookup_var(ctx, c[lt + 1:len(c)]))
     return is_truthy(lookup_var(ctx, c))
 
 fn find_matching_tag(src: str, start: i64, open_kw: str, close_kw: str) -> i64:
@@ -206,7 +278,7 @@ fn render_inner(src: str, ctx: map, eng: map?, blocks: map, depth: i64) -> str:
                 if end3 < 0:
                     raise "lumen_web: unclosed raw template expression"
                 let expr = src[pick + 3:pick + 3 + end3]
-                let ev = eval_expr(ctx, expr)
+                let ev = eval_expr(ctx, expr, eng)
                 if ev["value"] != nil:
                     out = out + str(ev["value"])
                 pos = pick + 3 + end3 + 3
@@ -215,7 +287,7 @@ fn render_inner(src: str, ctx: map, eng: map?, blocks: map, depth: i64) -> str:
                 if end2 < 0:
                     raise "lumen_web: unclosed template expression"
                 let expr = src[pick + 2:pick + 2 + end2]
-                let ev = eval_expr(ctx, expr)
+                let ev = eval_expr(ctx, expr, eng)
                 if ev["value"] != nil:
                     let sv = str(ev["value"])
                     if ev["raw"]:
@@ -234,16 +306,37 @@ fn render_inner(src: str, ctx: map, eng: map?, blocks: map, depth: i64) -> str:
                 if end_pos < 0:
                     raise "lumen_web: unclosed {% if %} block"
                 let inner = src[tag_end:end_pos]
-                let else_idx = inner.find("{% else %}")
-                let then_part = inner
-                let else_part = ""
-                if else_idx >= 0:
-                    then_part = inner[0:else_idx]
-                    else_part = inner[else_idx + 10:len(inner)]
-                if eval_cond(ctx, tag[3:len(tag)]):
-                    out = out + render_inner(then_part, ctx, eng, blocks, depth + 1)
-                else:
-                    out = out + render_inner(else_part, ctx, eng, blocks, depth + 1)
+                # Support {% if %} / {% elif %} / {% else %} / {% endif %}
+                let chosen = ""
+                let matched_branch = false
+                let cur_cond = tag[3:len(tag)]
+                let bp = 0
+                while bp <= len(inner):
+                    let next_elif = inner[bp:len(inner)].find("{% elif ")
+                    let next_else = inner[bp:len(inner)].find("{% else %}")
+                    let b_end = len(inner)
+                    let b_kind = "end"
+                    if next_elif >= 0 and (next_else < 0 or next_elif < next_else):
+                        b_end = bp + next_elif
+                        b_kind = "elif"
+                    elif next_else >= 0:
+                        b_end = bp + next_else
+                        b_kind = "else"
+                    let b_body = inner[bp:b_end]
+                    if not matched_branch:
+                        if cur_cond == "__ELSE__" or eval_cond(ctx, cur_cond):
+                            chosen = b_body
+                            matched_branch = true
+                    if b_kind == "end":
+                        break
+                    if b_kind == "else":
+                        cur_cond = "__ELSE__"
+                        bp = b_end + 10
+                    else:
+                        let ce = inner[b_end + 8:len(inner)].find("%}")
+                        cur_cond = inner[b_end + 8:b_end + 8 + ce].trim()
+                        bp = b_end + 8 + ce + 2
+                out = out + render_inner(chosen, ctx, eng, blocks, depth + 1)
                 let end_close = src[end_pos + 2:n].find("%}")
                 pos = end_pos + 2 + end_close + 2
             elif tag.starts_with("for "):
@@ -261,8 +354,16 @@ fn render_inner(src: str, ctx: map, eng: map?, blocks: map, depth: i64) -> str:
                     let sub_ctx = {}
                     for k in ctx.keys():
                         sub_ctx[k] = ctx[k]
-                    for item in items:
-                        sub_ctx[var_name] = item
+                    let total_it = len(items)
+                    for li in 0..total_it:
+                        sub_ctx[var_name] = items[li]
+                        sub_ctx["loop"] = {
+                            "index": li + 1,
+                            "index0": li,
+                            "first": li == 0,
+                            "last": li == total_it - 1,
+                            "length": total_it,
+                        }
                         out = out + render_inner(inner, sub_ctx, eng, blocks, depth + 1)
                 let end_close = src[end_pos + 2:n].find("%}")
                 pos = end_pos + 2 + end_close + 2
@@ -281,7 +382,8 @@ fn render_inner(src: str, ctx: map, eng: map?, blocks: map, depth: i64) -> str:
                     raise "lumen_web: unclosed {% block %} tag"
                 let body = src[tag_end:end_pos]
                 if blocks.has(bname):
-                    body = blocks[bname]
+                    let parent_rendered = render_inner(body, ctx, eng, blocks, depth + 1)
+                    body = blocks[bname].replace("{{ super() }}", parent_rendered)
                 out = out + render_inner(body, ctx, eng, blocks, depth + 1)
                 let end_close = src[end_pos + 2:n].find("%}")
                 pos = end_pos + 2 + end_close + 2

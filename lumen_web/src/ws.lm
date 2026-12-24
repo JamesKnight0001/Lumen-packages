@@ -1,7 +1,10 @@
-# RFC 6455 WebSocket handshake (pure-Lumen SHA-1), frame encoder/decoder,
-# opcodes (text/binary/close/ping/pong), and room/channel broadcast hub.
+# RFC 6455 WebSocket handshake (pure-Lumen SHA-1), subprotocol & permessage-deflate negotiation,
+# RFC 7692 frame compression, fragmentation reassembly, live server/client helpers,
+# room/channel hub, SSE Event Broker, and Long Polling channel.
 
 import bytes
+import compress
+import net
 import .http_proto
 
 pub const WS_CONT = 0
@@ -45,7 +48,6 @@ fn sha1_digest(msg: list) -> list:
             w.push(word & 0xFFFFFFFF)
         for i in 16..80:
             w.push(rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1))
-
         let a = h0
         let b = h1
         let c = h2
@@ -72,7 +74,6 @@ fn sha1_digest(msg: list) -> list:
             c = rotl32(b, 30)
             b = a
             a = temp
-
         h0 = (h0 + a) & 0xFFFFFFFF
         h1 = (h1 + b) & 0xFFFFFFFF
         h2 = (h2 + c) & 0xFFFFFFFF
@@ -81,8 +82,7 @@ fn sha1_digest(msg: list) -> list:
         off = off + 64
 
     let out = []
-    let words = [h0, h1, h2, h3, h4]
-    for wd in words:
+    for wd in [h0, h1, h2, h3, h4]:
         out.push((wd >> 24) & 255)
         out.push((wd >> 16) & 255)
         out.push((wd >> 8) & 255)
@@ -90,11 +90,9 @@ fn sha1_digest(msg: list) -> list:
     return out
 
 pub fn ws_accept_key(sec_websocket_key: str) -> str:
-    let combined = sec_websocket_key.trim() + WS_MAGIC_GUID
-    let digest = sha1_digest(bytes.from_str(combined))
-    return bytes.b64_encode(digest)
+    return bytes.b64_encode(sha1_digest(bytes.from_str(sec_websocket_key.trim() + WS_MAGIC_GUID)))
 
-pub fn ws_handshake_response(req: map) -> map:
+pub fn ws_handshake_response_ex(req: map, opts: map?) -> map:
     if not req["headers"].has("sec-websocket-key"):
         return http_proto.resp_error(400, "missing Sec-WebSocket-Key")
     let accept = ws_accept_key(req["headers"]["sec-websocket-key"])
@@ -102,12 +100,41 @@ pub fn ws_handshake_response(req: map) -> map:
     res["headers"]["upgrade"] = "websocket"
     res["headers"]["connection"] = "Upgrade"
     res["headers"]["sec-websocket-accept"] = accept
+    if opts != nil and req["headers"].has("sec-websocket-protocol"):
+        let supported_protos = nil
+        if opts.has("protocols"):
+            supported_protos = opts["protocols"]
+        elif opts.has("subprotocols"):
+            supported_protos = opts["subprotocols"]
+        if supported_protos != nil:
+            let req_protos = req["headers"]["sec-websocket-protocol"].split(",")
+            for rp in req_protos:
+                let p = rp.trim()
+                for sp in supported_protos:
+                    if p == str(sp):
+                        res["headers"]["sec-websocket-protocol"] = p
+                        break
+                if res["headers"].has("sec-websocket-protocol"):
+                    break
+    if opts != nil and req["headers"].has("sec-websocket-extensions"):
+        let want_compress = (opts.has("compress") and opts["compress"]) or (opts.has("deflate") and opts["deflate"])
+        if want_compress and req["headers"]["sec-websocket-extensions"].lower().contains("permessage-deflate"):
+            res["headers"]["sec-websocket-extensions"] = "permessage-deflate; server_no_context_takeover"
     return res
 
-pub fn ws_encode_frame(opcode: i64, payload: list, masked: bool, mask_key: list) -> list:
-    let frame = []
-    frame.push(0x80 | (opcode & 0x0F))
-    let plen = len(payload)
+pub fn ws_handshake_response(req: map) -> map:
+    return ws_handshake_response_ex(req, nil)
+
+pub fn ws_encode_frame_ex(opcode: i64, payload: list, masked: bool, mask_key: list, compressed: bool, fin: bool) -> list:
+    let data = payload
+    let b0 = opcode & 0x0F
+    if fin:
+        b0 = b0 | 0x80
+    if compressed:
+        data = compress.deflate(payload)
+        b0 = b0 | 0x40 # RSV1
+    let frame = [b0]
+    let plen = len(data)
     let mbit = 0
     if masked:
         mbit = 0x80
@@ -120,25 +147,40 @@ pub fn ws_encode_frame(opcode: i64, payload: list, masked: bool, mask_key: list)
     else:
         frame.push(mbit | 127)
         for i in 0..8:
-            let sh = (7 - i) * 8
-            frame.push((plen >> sh) & 255)
+            frame.push((plen >> ((7 - i) * 8)) & 255)
     if masked:
         for i in 0..4:
             frame.push(mask_key[i] & 255)
         for i in 0..plen:
-            frame.push((payload[i] ^ mask_key[i & 3]) & 255)
+            frame.push((data[i] ^ mask_key[i & 3]) & 255)
     else:
         for i in 0..plen:
-            frame.push(payload[i] & 255)
+            frame.push(data[i] & 255)
     return frame
 
-pub fn ws_decode_frame(raw: list) -> map:
+pub fn ws_encode_frame(opcode: i64, payload: list, masked: bool, mask_key: list) -> list:
+    return ws_encode_frame_ex(opcode, payload, masked, mask_key, false, true)
+
+pub fn ws_ping_frame(payload: list) -> list:
+    return ws_encode_frame(WS_PING, payload, false, [0, 0, 0, 0])
+
+pub fn ws_pong_frame(payload: list) -> list:
+    return ws_encode_frame(WS_PONG, payload, false, [0, 0, 0, 0])
+
+pub fn ws_close_frame(code: i64, reason: str) -> list:
+    let p = [(code >> 8) & 255, code & 255]
+    for b in bytes.from_str(reason):
+        p.push(b)
+    return ws_encode_frame(WS_CLOSE, p, false, [0, 0, 0, 0])
+
+pub fn ws_decode_frame_ex(raw: list, max_payload: i64) -> map:
     let n = len(raw)
     if n < 2:
         raise "lumen_web: truncated WebSocket frame header"
     let b0 = raw[0]
     let b1 = raw[1]
     let fin = (b0 & 0x80) != 0
+    let rsv1 = (b0 & 0x40) != 0
     let opcode = b0 & 0x0F
     let masked = (b1 & 0x80) != 0
     let plen = b1 & 0x7F
@@ -155,7 +197,7 @@ pub fn ws_decode_frame(raw: list) -> map:
         for i in 0..8:
             plen = (plen << 8) | raw[pos + i]
         pos = pos + 8
-    if plen < 0 or plen > 16777216:
+    if plen < 0 or plen > max_payload:
         raise "lumen_web: WebSocket frame exceeds size limit"
     let mask = []
     if masked:
@@ -173,8 +215,11 @@ pub fn ws_decode_frame(raw: list) -> map:
     else:
         for i in 0..plen:
             payload.push(raw[pos + i])
+    if rsv1:
+        payload = compress.inflate(payload)
     return {
         "fin": fin,
+        "compressed": rsv1,
         "opcode": opcode,
         "masked": masked,
         "payload": payload,
@@ -182,18 +227,66 @@ pub fn ws_decode_frame(raw: list) -> map:
         "consumed": pos + plen,
     }
 
-# Room / channel hub for real-time broadcasting
+pub fn ws_decode_frame(raw: list) -> map:
+    return ws_decode_frame_ex(raw, 16777216)
+
+pub fn ws_reassemble_frames(frames: list) -> map:
+    if len(frames) == 0:
+        raise "lumen_web: empty frame list"
+    let opcode = frames[0]["opcode"]
+    let out = []
+    for f in frames:
+        for b in f["payload"]:
+            out.push(b)
+    return {"opcode": opcode, "payload": out, "text": bytes.to_str(out)}
+
+# --- Live WebSocket upgrade session over Lumen net socket ---
+pub fn ws_send_text(sock: i64, text: str, masked: bool) -> i64:
+    let f = ws_encode_frame(WS_TEXT, bytes.from_str(text), masked, [0x12, 0x34, 0x56, 0x78])
+    return net.send(sock, bytes.to_str(f))
+
+pub fn ws_serve_conn(conn: i64, req: map, handlers: map, opts: map?):
+    let hs = ws_handshake_response_ex(req, opts)
+    net.send(conn, http_proto.format_response(hs))
+    if hs["status"] != 101:
+        return
+    if handlers.has("on_open"):
+        handlers["on_open"](conn, req)
+    let max_frame = 1048576
+    if opts != nil and opts.has("max_frame_bytes"):
+        max_frame = int(opts["max_frame_bytes"])
+    let running = true
+    while running:
+        let raw = net.recv(conn, max_frame + 16)
+        if raw == nil or len(raw) == 0:
+            break
+        let frame = ws_decode_frame_ex(bytes.from_str(raw), max_frame)
+        if frame["opcode"] == WS_CLOSE:
+            net.send(conn, bytes.to_str(ws_close_frame(1000, "bye")))
+            running = false
+        elif frame["opcode"] == WS_PING:
+            if handlers.has("on_ping"):
+                handlers["on_ping"](conn, frame["payload"])
+            net.send(conn, bytes.to_str(ws_pong_frame(frame["payload"])))
+        elif frame["opcode"] == WS_PONG:
+            if handlers.has("on_pong"):
+                handlers["on_pong"](conn, frame["payload"])
+        elif handlers.has("on_message"):
+            handlers["on_message"](conn, frame)
+    if handlers.has("on_close"):
+        handlers["on_close"](conn)
+
+# --- Room / Channel Hub ---
 pub fn ws_hub_new() -> map:
     return {"rooms": {}}
 
 pub fn ws_join(hub: map, room: str, conn_id: str):
     if not hub["rooms"].has(room):
         hub["rooms"][room] = []
-    let members = hub["rooms"][room]
-    for m in members:
+    for m in hub["rooms"][room]:
         if m == conn_id:
             return
-    members.push(conn_id)
+    hub["rooms"][room].push(conn_id)
 
 pub fn ws_leave(hub: map, room: str, conn_id: str):
     if not hub["rooms"].has(room):
@@ -210,9 +303,57 @@ pub fn ws_room_members(hub: map, room: str) -> list:
     return hub["rooms"][room]
 
 pub fn ws_broadcast_room(hub: map, room: str, message: str, send_fn) -> i64:
-    let members = ws_room_members(hub, room)
     let sent = 0
-    for cid in members:
+    for cid in ws_room_members(hub, room):
         send_fn(cid, message)
         sent = sent + 1
     return sent
+
+# --- SSE Event Broker ---
+pub fn sse_broker_new() -> map:
+    return {"channels": {}, "next_id": 1}
+
+pub fn sse_subscribe(broker: map, channel: str, sub_id: str):
+    if not broker["channels"].has(channel):
+        broker["channels"][channel] = {}
+    broker["channels"][channel][sub_id] = []
+
+pub fn sse_unsubscribe(broker: map, channel: str, sub_id: str):
+    if broker["channels"].has(channel) and broker["channels"][channel].has(sub_id):
+        broker["channels"][channel].remove(sub_id)
+
+pub fn sse_publish(broker: map, channel: str, event: str, data: str) -> i64:
+    if not broker["channels"].has(channel):
+        return 0
+    let eid = str(broker["next_id"])
+    broker["next_id"] = broker["next_id"] + 1
+    let wire = http_proto.format_sse_event(event, data, eid, 0)
+    let subs = broker["channels"][channel]
+    let n = 0
+    for sid in subs.keys():
+        subs[sid].push(wire)
+        n = n + 1
+    return n
+
+pub fn sse_drain(broker: map, channel: str, sub_id: str) -> list:
+    if not broker["channels"].has(channel) or not broker["channels"][channel].has(sub_id):
+        return []
+    let items = broker["channels"][channel][sub_id]
+    broker["channels"][channel][sub_id] = []
+    return items
+
+# --- Long Polling Channel ---
+pub fn long_poll_new() -> map:
+    return {"queues": {}}
+
+pub fn long_poll_publish(lp: map, topic: str, msg: map):
+    if not lp["queues"].has(topic):
+        lp["queues"][topic] = []
+    lp["queues"][topic].push(msg)
+
+pub fn long_poll_take(lp: map, topic: str) -> list:
+    if not lp["queues"].has(topic):
+        return []
+    let items = lp["queues"][topic]
+    lp["queues"][topic] = []
+    return items

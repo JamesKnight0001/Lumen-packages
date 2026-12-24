@@ -1,44 +1,69 @@
+import datetime
 import lumen_web as web
 
 fn main():
-    let app = web.app_new({"name": "Lumen Web Demo"})
+    let cfg = web.config_merge(web.config_new("production"), {"name": "Lumen Web Production Demo"})
+    let app = web.app_new(cfg)
     let metrics = web.metrics_new()
+    let tracer = web.tracer_new("lumen-web-demo")
     let logs = []
+    let logger = web.logger_new("info", "json", logs)
+    web.app_provide(app, "metrics", metrics)
+    web.app_provide(app, "logger", logger)
+
     web.app_use(app, web.mw_error_handler())
     web.app_use(app, web.mw_request_id())
+    web.app_use(app, web.mw_trace(tracer))
     web.app_use(app, web.mw_security_headers(nil))
-    web.app_use(app, web.mw_cors(nil))
+    web.app_use(app, web.mw_cors({"credentials": true, "max_age": 600}))
+    web.app_use(app, web.mw_compress_ex({"min_bytes": 32, "prefer": ["zstd", "gzip", "deflate"]}))
     web.app_use(app, web.mw_logger(logs))
     web.app_use(app, web.mw_metrics(metrics))
     web.add_health_endpoints(app)
-    web.enable_openapi(app, "Lumen Web Demo", "0.1.0")
+    web.enable_openapi(app, "Lumen Web Demo", "0.2.0")
 
     let tpl = app["templates"]
     web.template_register(tpl, "base.html", "<html><body>{% block body %}Default{% endblock %}</body></html>")
-    web.template_register(tpl, "home.html", "{% extends \"base.html\" %}{% block body %}<h1>Hello {{ name | upper }}!</h1>{% endblock %}")
+    web.template_register(tpl, "home.html", "{% extends \"base.html\" %}{% block body %}<h1>Hello {{ name | capitalize }}!</h1><ul><li>HTTP/1.1 Keep-Alive server</li><li>HTTP/1.1 routing and OpenAPI 3.0</li><li>SQLite sessions and memory cache</li><li>W3C tracing and OpenTelemetry spans</li><li>Prometheus latency histograms</li><li>RFC 6455 WebSockets with deflate</li></ul>{% endblock %}")
 
     fn h_home(req: map) -> map:
         let _ = req
-        return web.html(200, web.template_render(tpl, "home.html", {"name": "Lumen"}))
+        return web.html(200, web.template_render(tpl, "home.html", {"name": "lumen web"}))
 
+    let v1 = web.version_group(app["router"], "v1", [])
     fn h_user(req: map) -> map:
         return web.json_resp(200, {"id": req["params"]["id"], "role": "builder"})
+    web.add_route(v1, "GET", "/users/:id:int", h_user, {"name": "user_detail", "summary": "Fetch user"})
 
     web.get(app, "/", h_home, {"summary": "Render home page"})
-    web.get(app, "/users/:id:int", h_user, {"name": "user_detail", "summary": "Fetch user"})
 
-    let jwt = web.jwt_sign({"sub": "ada", "roles": ["admin"]}, "dev-secret", 3600, 1000)
+    # VFS + SQLite session store + OAuth2 PKCE + Load Balancer
     let vfs = web.vfs_new()
-    web.vfs_add(vfs, "/app.js", "console.log('lumen_web');")
+    web.vfs_add(vfs, "/app.js", "console.log('lumen_web 0.2.0');")
     web.get(app, "/static/*path", web.vfs_handler(vfs, nil))
 
+    let sstore = web.sqlite_session_store_new(":memory:")
+    let now_s = datetime.now_utc()
+    let sid = web.sqlite_session_create(sstore, {"user": "ada"}, 3600, now_s)
+    let pkce = web.oauth2_pkce_challenge("verifier-demo-secret-1234567890")
+    let lb = web.lb_new("weighted", [
+        {"url": "http://127.0.0.1:9001", "weight": 2},
+        {"url": "http://127.0.0.1:9002", "weight": 1},
+    ])
+
     let tc = web.test_client(app)
-    let r_home = web.tc_get(tc, "/")
-    let r_user = web.tc_get(tc, "/users/42")
+    let r_home = web.tc_get(tc, "/", {"accept-encoding": "zstd, gzip"})
+    let r_user = web.tc_get(tc, "/api/v1/users/42")
     let r_oas = web.tc_get(tc, "/openapi.json")
-    print("home=" + str(r_home["status"]) + " " + r_home["body"])
+    let bench = web.bench_route(app, web.request_new("GET", "/api/v1/users/42", {"host": "bench.local"}, ""), 200)
+
+    print("home=" + str(r_home["status"]) + " encoding=" + r_home["headers"]["content-encoding"])
     print("user=" + str(r_user["status"]) + " " + r_user["body"])
-    print("jwt_ok=" + str(web.jwt_verify(jwt, "dev-secret", 1500) != nil))
-    print("ws_accept=" + web.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="))
+    print("sqlite_session_ok=" + str(web.sqlite_session_get(sstore, sid, now_s + 10)["user"] == "ada"))
+    print("pkce_challenge=" + pkce)
+    print("lb_pick=" + str(web.lb_next(lb)))
+    print("otel_spans=" + str(len(web.otel_export_spans(tracer)["resourceSpans"][0]["scopeSpans"][0]["spans"])))
     print("openapi_ok=" + str(r_oas["status"] == 200 and r_oas["body"].contains("3.0.3")))
     print("metrics_requests=" + str(metrics["requests_total"]))
+    print("bench_rps=" + str(int(bench["req_per_sec"])))
+    web.sqlite_session_close(sstore)

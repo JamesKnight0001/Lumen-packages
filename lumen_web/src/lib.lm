@@ -1,8 +1,13 @@
 # Lumen Web — comprehensive pure-Lumen web framework (zero external dependencies).
 # Combines Express/Flask simplicity, FastAPI schema validation & OpenAPI,
-# modular routing, middleware, HS256 JWT/RBAC/sessions, templates, static/VFS hosting,
-# RFC 6455 WebSockets, SSE, Prometheus metrics, and a live TCP HTTP/1.1 server.
+# modular routing, middleware, config/logging/tracing/OTel/Prometheus,
+# memory & SQLite cache/sessions, JWT/OAuth2-PKCE/RBAC, templates, static/VFS hosting,
+# HTTP client/reverse proxy/load balancer, RFC 6455 WebSockets (+ deflate), SSE broker,
+# long polling, and concurrent multi-client Keep-Alive + multithreaded TCP HTTP/1.1 servers.
 
+import .config
+import .logging
+import .cache
 import .http_proto
 import .router
 import .middleware
@@ -10,10 +15,60 @@ import .auth
 import .template
 import .static_files
 import .body
+import .client
 import .ws
 import .server
 
-# --- HTTP protocol & responses ---
+# --- Configuration ---
+pub fn config_new(env_name: str = "development") -> map = config.config_new(env_name)
+pub fn config_merge(base: map, over: map) -> map = config.config_merge(base, over)
+pub fn config_from_file(file_path: str) -> map = config.config_from_file(file_path)
+pub fn config_from_env(prefix: str = "LUMEN_") -> map = config.config_from_env(prefix)
+pub fn config_from_cli(argv: list) -> map = config.config_from_cli(argv)
+pub fn config_validate(cfg: map) -> map = config.config_validate(cfg)
+pub fn config_update(cfg: map, patch: map) -> map = config.config_update(cfg, patch)
+
+# --- Logging, W3C Tracing, OpenTelemetry & Prometheus Metrics ---
+pub const LOG_DEBUG = logging.LOG_DEBUG
+pub const LOG_INFO = logging.LOG_INFO
+pub const LOG_WARN = logging.LOG_WARN
+pub const LOG_ERROR = logging.LOG_ERROR
+pub fn log_level_code(name: str) -> i64 = logging.log_level_code(name)
+pub fn logger_new(level_name_str: str, fmt: str, sink: list) -> map = logging.logger_new(level_name_str, fmt, sink)
+pub fn log_event(logger: map, level: i64, message: str, fields: map? = nil) = logging.log_event(logger, level, message, fields)
+pub fn log_access(logger: map, req: map, res: map, latency_ms: i64) = logging.log_access(logger, req, res, latency_ms)
+pub fn log_error(logger: map, req: map?, err_msg: str) = logging.log_error(logger, req, err_msg)
+pub fn tracer_new(service_name: str) -> map = logging.tracer_new(service_name)
+pub fn trace_parse_parent(traceparent: str) = logging.trace_parse_parent(traceparent)
+pub fn trace_start_span(tracer: map, name: str, parent_hdr: str = "") -> map = logging.trace_start_span(tracer, name, parent_hdr)
+pub fn trace_set_attr(span: map, key: str, val) = logging.trace_set_attr(span, key, val)
+pub fn trace_header(span: map) -> str = logging.trace_header(span)
+pub fn trace_end_span(span: map) = logging.trace_end_span(span)
+pub fn otel_export_spans(tracer: map) -> map = logging.otel_export_spans(tracer)
+pub fn metrics_new() -> map = logging.metrics_new()
+pub fn metrics_conn_open(m: map) = logging.metrics_conn_open(m)
+pub fn metrics_conn_close(m: map) = logging.metrics_conn_close(m)
+pub fn metrics_record(m: map, route: str, status: i64, latency_ms: i64, bytes_in: i64, bytes_out: i64) = logging.metrics_record(m, route, status, latency_ms, bytes_in, bytes_out)
+pub fn prometheus_export(m: map) -> str = logging.prometheus_export(m)
+
+# --- Caching & SQLite Sessions ---
+pub fn memory_cache_new(max_entries: i64 = 1024) -> map = cache.memory_cache_new(max_entries)
+pub fn cache_prune(store: map, now_sec: i64) -> i64 = cache.cache_prune(store, now_sec)
+pub fn cache_get(store: map, key: str, now_sec: i64) = cache.cache_get(store, key, now_sec)
+pub fn cache_set(store: map, key: str, val, ttl_sec: i64, now_sec: i64) = cache.cache_set(store, key, val, ttl_sec, now_sec)
+pub fn cache_del(store: map, key: str) = cache.cache_del(store, key)
+pub fn cache_clear(store: map) = cache.cache_clear(store)
+pub fn sqlite_cache_new(db_path: str) -> map = cache.sqlite_cache_new(db_path)
+pub fn sqlite_cache_close(store: map) = cache.sqlite_cache_close(store)
+pub fn sqlite_session_store_new(db_path: str) -> map = cache.sqlite_session_store_new(db_path)
+pub fn sqlite_session_create(store: map, data: map, ttl_sec: i64, now_sec: i64) -> str = cache.sqlite_session_create(store, data, ttl_sec, now_sec)
+pub fn sqlite_session_get(store: map, sid: str, now_sec: i64) = cache.sqlite_session_get(store, sid, now_sec)
+pub fn sqlite_session_renew(store: map, sid: str, ttl_sec: i64, now_sec: i64) -> bool = cache.sqlite_session_renew(store, sid, ttl_sec, now_sec)
+pub fn sqlite_session_destroy(store: map, sid: str) = cache.sqlite_session_destroy(store, sid)
+pub fn sqlite_session_prune(store: map, now_sec: i64) = cache.sqlite_session_prune(store, now_sec)
+pub fn sqlite_session_close(store: map) = cache.sqlite_session_close(store)
+
+# --- HTTP protocol, XML, streaming, pagination & serializers ---
 pub fn default_limits() -> map = http_proto.default_limits()
 pub fn status_text(code: i64) -> str = http_proto.status_text(code)
 pub fn parse_query(qs: str) -> map = http_proto.parse_query(qs)
@@ -25,79 +80,133 @@ pub fn response_new(status: i64, body: str, content_type: str) -> map = http_pro
 pub fn text(status: i64, body: str) -> map = http_proto.resp_text(status, body)
 pub fn html(status: i64, body: str) -> map = http_proto.resp_html(status, body)
 pub fn json_resp(status: i64, data) -> map = http_proto.resp_json(status, data)
+pub fn xml_resp(status: i64, xml_body: str) -> map = http_proto.resp_xml(status, xml_body)
+pub fn stream_resp(status: i64, content_type: str, chunks: list) -> map = http_proto.resp_stream(status, content_type, chunks)
 pub fn bytes_resp(status: i64, data: list, content_type: str) -> map = http_proto.resp_bytes(status, data, content_type)
 pub fn redirect(location: str, status: i64 = 302) -> map = http_proto.resp_redirect(location, status)
 pub fn error_resp(status: i64, message: str) -> map = http_proto.resp_error(status, message)
 pub fn sse(events: list) -> map = http_proto.resp_sse(events)
 pub fn format_sse_event(event: str, data: str, id: str = "", retry_ms: i64 = 0) -> str = http_proto.format_sse_event(event, data, id, retry_ms)
 pub fn set_cookie(res: map, name: str, value: str, opts: map?) = http_proto.set_cookie(res, name, value, opts)
+pub fn format_response_head(res: map, content_len: i64, keep_alive: bool) -> str = http_proto.format_response_head(res, content_len, keep_alive)
 pub fn format_response(res: map) -> str = http_proto.format_response(res)
 pub fn format_chunked_response(res: map, chunks: list) -> str = http_proto.format_chunked_response(res, chunks)
 pub fn negotiate_content_type(accept_hdr: str, supported: list) -> str = http_proto.negotiate_content_type(accept_hdr, supported)
+pub fn format_http_date(unix_sec: i64) -> str = http_proto.format_http_date(unix_sec)
+pub fn resolve_client_ip(req: map, trusted_proxies: list) -> str = http_proto.resolve_client_ip(req, trusted_proxies)
+pub fn should_keep_alive(req: map, res: map) -> bool = http_proto.should_keep_alive(req, res)
+pub fn xml_escape(s: str) -> str = http_proto.xml_escape(s)
+pub fn xml_stringify(tag: str, val) -> str = http_proto.xml_stringify(tag, val)
+pub fn paginate(items: list, page: i64, per_page: i64, base_url: str) -> map = http_proto.paginate(items, page, per_page, base_url)
+pub fn serializer_registry_new() -> map = http_proto.serializer_registry_new()
+pub fn serializer_register(reg: map, content_type: str, fn_ser) = http_proto.serializer_register(reg, content_type, fn_ser)
+pub fn serialize_for_request(reg: map, req: map, status: i64, data) -> map = http_proto.serialize_for_request(reg, req, status, data)
 
 # --- Router & OpenAPI ---
 pub fn router_new() -> map = router.router_new()
 pub fn add_route(r: map, method: str, pattern: str, handler, opts: map?) -> map = router.add_route(r, method, pattern, handler, opts)
 pub fn route_group(parent: map, prefix: str, mws: list) -> map = router.route_group(parent, prefix, mws)
+pub fn version_group(parent: map, ver: str, mws: list) -> map = router.version_group(parent, ver, mws)
 pub fn mount_router(parent: map, prefix: str, child: map) = router.mount_router(parent, prefix, child)
 pub fn url_for(r: map, name: str, params: map) -> str = router.url_for(r, name, params)
+pub fn match_route_ex(r: map, method: str, req_path: str, host: str, req_opt: map? = nil) -> map = router.match_route_ex(r, method, req_path, host, req_opt)
 pub fn match_route(r: map, method: str, req_path: str, host: str) -> map = router.match_route(r, method, req_path, host)
 pub fn generate_openapi(r: map, title: str, version: str) -> map = router.generate_openapi(r, title, version)
 
-# --- Middleware & Metrics ---
+# --- Middleware ---
 pub fn run_pipeline(mws: list, req: map, final_handler) -> map = middleware.run_pipeline(mws, req, final_handler)
+pub fn mw_when(pred_fn, mw) = middleware.mw_when(pred_fn, mw)
+pub fn mw_compose(mws: list) = middleware.mw_compose(mws)
 pub fn mw_request_id() = middleware.mw_request_id()
 pub fn mw_logger(sink: list) = middleware.mw_logger(sink)
+pub fn mw_trace(tracer: map) = middleware.mw_trace(tracer)
 pub fn mw_cors(opts: map?) = middleware.mw_cors(opts)
 pub fn mw_security_headers(opts: map?) = middleware.mw_security_headers(opts)
+pub fn mw_rate_limit_ex(max_reqs: i64, window_ms: i64, trusted_proxies: list) = middleware.mw_rate_limit_ex(max_reqs, window_ms, trusted_proxies)
 pub fn mw_rate_limit(max_reqs: i64, window_ms: i64) = middleware.mw_rate_limit(max_reqs, window_ms)
+pub fn mw_compress_ex(opts: map? = nil) = middleware.mw_compress_ex(opts)
 pub fn mw_compress(min_bytes: i64) = middleware.mw_compress(min_bytes)
+pub fn mw_cache(cache_store: map, ttl_sec: i64) = middleware.mw_cache(cache_store, ttl_sec)
+pub fn mw_validate(schema: map) = middleware.mw_validate(schema)
 pub fn csrf_token_for(sid: str, secret: str) -> str = middleware.csrf_token_for(sid, secret)
 pub fn mw_csrf(secret: str) = middleware.mw_csrf(secret)
 pub fn mw_error_handler() = middleware.mw_error_handler()
-pub fn metrics_new() -> map = middleware.metrics_new()
 pub fn mw_metrics(m: map) = middleware.mw_metrics(m)
-pub fn prometheus_export(m: map) -> str = middleware.prometheus_export(m)
 
-# --- Auth, JWT, Sessions & RBAC ---
+# --- Auth, JWT, Signed Cookies, OAuth2/PKCE, Sessions & RBAC ---
 pub fn parse_basic_auth(req: map) = auth.parse_basic_auth(req)
 pub fn parse_bearer_token(req: map) -> str = auth.parse_bearer_token(req)
 pub fn mw_api_key(valid_keys: list, header_name: str = "x-api-key") = auth.mw_api_key(valid_keys, header_name)
 pub fn jwt_sign(payload: map, secret: str, exp_sec: i64, now_sec: i64) -> str = auth.jwt_sign(payload, secret, exp_sec, now_sec)
+pub fn jwt_verify_ex(token: str, secret: str, opts: map? = nil, now_sec: i64 = 0) = auth.jwt_verify_ex(token, secret, opts, now_sec)
 pub fn jwt_verify(token: str, secret: str, now_sec: i64) = auth.jwt_verify(token, secret, now_sec)
+pub fn cookie_sign(value: str, secret: str) -> str = auth.cookie_sign(value, secret)
+pub fn cookie_verify(signed: str, secret: str) = auth.cookie_verify(signed, secret)
+pub fn oauth2_pkce_challenge(code_verifier: str) -> str = auth.oauth2_pkce_challenge(code_verifier)
+pub fn oauth2_auth_url(cfg: map, state: str, scopes: str, code_challenge: str) -> str = auth.oauth2_auth_url(cfg, state, scopes, code_challenge)
+pub fn oauth2_exchange_code(cfg: map, code: str, code_verifier: str) = auth.oauth2_exchange_code(cfg, code, code_verifier)
 pub fn mw_jwt_auth(secret: str) = auth.mw_jwt_auth(secret)
 pub fn session_store_new() -> map = auth.session_store_new()
 pub fn session_create(store: map, data: map, ttl_sec: i64, now_sec: i64) -> str = auth.session_create(store, data, ttl_sec, now_sec)
 pub fn session_get(store: map, sid: str, now_sec: i64) = auth.session_get(store, sid, now_sec)
+pub fn session_renew(store: map, sid: str, ttl_sec: i64, now_sec: i64) -> bool = auth.session_renew(store, sid, ttl_sec, now_sec)
+pub fn session_prune(store: map, now_sec: i64) = auth.session_prune(store, now_sec)
 pub fn session_destroy(store: map, sid: str) = auth.session_destroy(store, sid)
+pub fn mw_session_ex(store: map, cookie_name: str = "sid", sign_secret: str = "") = auth.mw_session_ex(store, cookie_name, sign_secret)
 pub fn mw_session(store: map, cookie_name: str = "sid") = auth.mw_session(store, cookie_name)
+pub fn mw_custom_auth(provider_fn, hooks: map? = nil) = auth.mw_custom_auth(provider_fn, hooks)
+pub fn mw_policy(policy_fn) = auth.mw_policy(policy_fn)
 pub fn mw_require_role(role: str) = auth.mw_require_role(role)
 pub fn mw_require_permission(perm: str) = auth.mw_require_permission(perm)
 
 # --- Templates ---
 pub fn html_escape(s: str) -> str = template.html_escape(s)
 pub fn template_engine_new(root_dir: str, hot_reload: bool) -> map = template.template_engine_new(root_dir, hot_reload)
+pub fn template_register_filter(eng: map, name: str, flt_fn) = template.template_register_filter(eng, name, flt_fn)
+pub fn template_register_fn(eng: map, name: str, func) = template.template_register_fn(eng, name, func)
 pub fn template_register(eng: map, name: str, src: str) = template.template_register(eng, name, src)
 pub fn template_render_str(src: str, ctx: map, eng: map?) -> str = template.template_render_str(src, ctx, eng)
 pub fn template_render(eng: map, name: str, ctx: map) -> str = template.template_render(eng, name, ctx)
 
-# --- Static files & VFS ---
+# --- Static files, Hybrid VFS & Virtual Hosting ---
 pub fn mime_for_path(file_path: str, custom_mimes: map?) -> str = static_files.mime_for_path(file_path, custom_mimes)
 pub fn safe_resolve_path(root: str, rel_url_path: str) = static_files.safe_resolve_path(root, rel_url_path)
 pub fn serve_file(file_path: str, req: map, opts: map?) -> map = static_files.serve_file(file_path, req, opts)
+pub fn serve_download(file_path: str, download_name: str, req: map) -> map = static_files.serve_download(file_path, download_name, req)
+pub fn stream_file_chunks(file_path: str, chunk_size: i64 = 65536) -> list = static_files.stream_file_chunks(file_path, chunk_size)
 pub fn static_handler(root_dir: str, opts: map?) = static_files.static_handler(root_dir, opts)
 pub fn vfs_new() -> map = static_files.vfs_new()
 pub fn vfs_add(vfs: map, url_path: str, content: str, content_type: str = "") = static_files.vfs_add(vfs, url_path, content, content_type)
 pub fn vfs_add_bytes(vfs: map, url_path: str, data: list, content_type: str = "") = static_files.vfs_add_bytes(vfs, url_path, data, content_type)
 pub fn vfs_handler(vfs: map, opts: map?) = static_files.vfs_handler(vfs, opts)
+pub fn hybrid_static_handler(vfs: map, disk_root: str, opts: map? = nil) = static_files.hybrid_static_handler(vfs, disk_root, opts)
+pub fn custom_static_handler(provider_fn, opts: map? = nil) = static_files.custom_static_handler(provider_fn, opts)
+pub fn vhost_handler(hosts_map: map, default_handler) = static_files.vhost_handler(hosts_map, default_handler)
 
 # --- Body parsing & Schema validation ---
 pub fn parse_json_body(req: map) = body.parse_json_body(req)
+pub fn parse_xml_body(req: map) = body.parse_xml_body(req)
+pub fn sanitize_filename(name: str) -> str = body.sanitize_filename(name)
+pub fn save_uploaded_file(file_obj: map, dest_dir: str) -> str = body.save_uploaded_file(file_obj, dest_dir)
 pub fn parse_form_body(req: map) -> map = body.parse_form_body(req)
+pub fn parse_multipart_ex(req: map, max_files: i64, max_file_bytes: i64) -> map = body.parse_multipart_ex(req, max_files, max_file_bytes)
 pub fn parse_multipart(req: map) -> map = body.parse_multipart(req)
 pub fn validate_schema(data, schema: map) -> map = body.validate_schema(data, schema)
+pub fn validate_response_schema(res: map, schema: map) -> map = body.validate_response_schema(res, schema)
 
-# --- WebSockets (RFC 6455) ---
+# --- HTTP Client, Reverse Proxy & Load Balancer ---
+pub fn http_client_new(timeout_ms: i64 = 5000, max_idle_per_host: i64 = 8) -> map = client.http_client_new(timeout_ms, max_idle_per_host)
+pub fn http_client_close(cli: map) = client.http_client_close(cli)
+pub fn http_client_request(cli: map, method: str, url_str: str, headers: map? = nil, body: str = "", max_redirects: i64 = 5) -> map = client.http_client_request(cli, method, url_str, headers, body, max_redirects)
+pub fn proxy_pass_ex(upstream_base: str, req: map, opts: map? = nil) -> map = client.proxy_pass_ex(upstream_base, req, opts)
+pub fn lb_new(strategy: str, upstreams: list) -> map = client.lb_new(strategy, upstreams)
+pub fn lb_set_strategy_fn(lb: map, picker_fn) = client.lb_set_strategy_fn(lb, picker_fn)
+pub fn lb_set_health(lb: map, idx: i64, healthy: bool) = client.lb_set_health(lb, idx, healthy)
+pub fn lb_release(lb: map, idx: i64) = client.lb_release(lb, idx)
+pub fn lb_next(lb: map) -> i64 = client.lb_next(lb)
+pub fn lb_proxy_handler(lb: map, opts: map? = nil) = client.lb_proxy_handler(lb, opts)
+
+# --- WebSockets (RFC 6455 + permessage-deflate), SSE Broker & Long Polling ---
 pub const WS_CONT = ws.WS_CONT
 pub const WS_TEXT = ws.WS_TEXT
 pub const WS_BINARY = ws.WS_BINARY
@@ -105,33 +214,69 @@ pub const WS_CLOSE = ws.WS_CLOSE
 pub const WS_PING = ws.WS_PING
 pub const WS_PONG = ws.WS_PONG
 pub fn ws_accept_key(sec_key: str) -> str = ws.ws_accept_key(sec_key)
+pub fn ws_handshake_response_ex(req: map, opts: map? = nil) -> map = ws.ws_handshake_response_ex(req, opts)
 pub fn ws_handshake_response(req: map) -> map = ws.ws_handshake_response(req)
+pub fn ws_encode_frame_ex(opcode: i64, payload: list, masked: bool, mask_key: list, compressed: bool, fin: bool) -> list = ws.ws_encode_frame_ex(opcode, payload, masked, mask_key, compressed, fin)
 pub fn ws_encode_frame(opcode: i64, payload: list, masked: bool, mask_key: list) -> list = ws.ws_encode_frame(opcode, payload, masked, mask_key)
+pub fn ws_ping_frame(payload: list = []) -> list = ws.ws_ping_frame(payload)
+pub fn ws_pong_frame(payload: list = []) -> list = ws.ws_pong_frame(payload)
+pub fn ws_close_frame(code: i64 = 1000, reason: str = "") -> list = ws.ws_close_frame(code, reason)
+pub fn ws_decode_frame_ex(raw: list, max_payload: i64) -> map = ws.ws_decode_frame_ex(raw, max_payload)
 pub fn ws_decode_frame(raw: list) -> map = ws.ws_decode_frame(raw)
+pub fn ws_reassemble_frames(frames: list) -> map = ws.ws_reassemble_frames(frames)
+pub fn ws_send_text(sock: i64, text: str, masked: bool = false) -> i64 = ws.ws_send_text(sock, text, masked)
+pub fn ws_serve_conn(conn: i64, req: map, handlers: map, opts: map? = nil) = ws.ws_serve_conn(conn, req, handlers, opts)
 pub fn ws_hub_new() -> map = ws.ws_hub_new()
 pub fn ws_join(hub: map, room: str, conn_id: str) = ws.ws_join(hub, room, conn_id)
 pub fn ws_leave(hub: map, room: str, conn_id: str) = ws.ws_leave(hub, room, conn_id)
 pub fn ws_room_members(hub: map, room: str) -> list = ws.ws_room_members(hub, room)
 pub fn ws_broadcast_room(hub: map, room: str, msg: str, send_fn) -> i64 = ws.ws_broadcast_room(hub, room, msg, send_fn)
+pub fn sse_broker_new() -> map = ws.sse_broker_new()
+pub fn sse_subscribe(broker: map, channel: str, sub_id: str) = ws.sse_subscribe(broker, channel, sub_id)
+pub fn sse_unsubscribe(broker: map, channel: str, sub_id: str) = ws.sse_unsubscribe(broker, channel, sub_id)
+pub fn sse_publish(broker: map, channel: str, event: str, data: str) -> i64 = ws.sse_publish(broker, channel, event, data)
+pub fn sse_drain(broker: map, channel: str, sub_id: str) -> list = ws.sse_drain(broker, channel, sub_id)
+pub fn long_poll_new() -> map = ws.long_poll_new()
+pub fn long_poll_publish(lp: map, topic: str, msg: map) = ws.long_poll_publish(lp, topic, msg)
+pub fn long_poll_take(lp: map, topic: str) -> list = ws.long_poll_take(lp, topic)
 
-# --- App, Server, Test Client & Reverse Proxy ---
+# --- App, Plugins, Server, Test Client, Benchmark & Reverse Proxy ---
 pub fn app_new(config: map? = nil) -> map = server.app_new(config)
 pub fn app_use(app: map, mw) = server.app_use(app, mw)
 pub fn app_provide(app: map, name: str, service) = server.app_provide(app, name, service)
 pub fn app_service(app: map, name: str) = server.app_service(app, name)
 pub fn app_on(app: map, event: str, hook) = server.app_on(app, event, hook)
+pub fn app_emit(app: map, event: str, arg) = server.app_emit(app, event, arg)
+pub fn app_plugin(app: map, plugin_fn, opts: map? = nil) = server.app_plugin(app, plugin_fn, opts)
+pub fn app_error_page(app: map, status: i64, handler) = server.app_error_page(app, status, handler)
+pub fn app_set_router(app: map, r: map) = server.app_set_router(app, r)
+pub fn app_set_parser(app: map, parser_fn) = server.app_set_parser(app, parser_fn)
+pub fn app_set_template_engine(app: map, eng: map) = server.app_set_template_engine(app, eng)
+pub fn app_set_error_handler(app: map, handler) = server.app_set_error_handler(app, handler)
+pub fn app_stop(app: map) = server.app_stop(app)
 pub fn route(app: map, method: str, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, method, pattern, handler, opts)
 pub fn get(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "GET", pattern, handler, opts)
 pub fn post(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "POST", pattern, handler, opts)
 pub fn put(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "PUT", pattern, handler, opts)
+pub fn patch(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "PATCH", pattern, handler, opts)
 pub fn delete(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "DELETE", pattern, handler, opts)
 pub fn add_health_endpoints(app: map) = server.add_health_endpoints(app)
 pub fn enable_openapi(app: map, title: str, version: str) = server.enable_openapi(app, title, version)
 pub fn handle_request(app: map, req: map) -> map = server.handle_request(app, req)
 pub fn test_client(app: map) -> map = server.test_client(app)
+pub fn tc_clear_cookies(tc: map) = server.tc_clear_cookies(tc)
 pub fn tc_request(tc: map, method: str, target: str, headers: map? = nil, body: str = "") -> map = server.tc_request(tc, method, target, headers, body)
 pub fn tc_get(tc: map, target: str, headers: map? = nil) -> map = server.tc_get(tc, target, headers)
 pub fn tc_post(tc: map, target: str, body: str, headers: map? = nil) -> map = server.tc_post(tc, target, body, headers)
+pub fn tc_put(tc: map, target: str, body: str, headers: map? = nil) -> map = server.tc_put(tc, target, body, headers)
+pub fn tc_patch(tc: map, target: str, body: str, headers: map? = nil) -> map = server.tc_patch(tc, target, body, headers)
+pub fn tc_delete(tc: map, target: str, headers: map? = nil) -> map = server.tc_delete(tc, target, headers)
+pub fn tc_options(tc: map, target: str, headers: map? = nil) -> map = server.tc_options(tc, target, headers)
+pub fn tc_head(tc: map, target: str, headers: map? = nil) -> map = server.tc_head(tc, target, headers)
+pub fn bench_route(app: map, req: map, iterations: i64 = 1000) -> map = server.bench_route(app, req, iterations)
+pub fn server_bind(host: str, port: i64) -> map = server.server_bind(host, port)
 pub fn serve_socket_n(app: map, srv: i64, max_requests: i64) -> i64 = server.serve_socket_n(app, srv, max_requests)
 pub fn serve(app: map, host: str, port: i64) = server.serve(app, host, port)
+pub fn serve_threaded_socket(app: map, srv: i64, max_requests: i64) -> i64 = server.serve_threaded_socket(app, srv, max_requests)
+pub fn serve_threaded(app: map, host: str, port: i64, max_requests: i64 = 0) -> i64 = server.serve_threaded(app, host, port, max_requests)
 pub fn proxy_pass(upstream_base: str, req: map) -> map = server.proxy_pass(upstream_base, req)

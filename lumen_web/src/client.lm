@@ -1,0 +1,284 @@
+# Pure-Lumen HTTP/1.1 client with keep-alive socket pooling, DNS resolution,
+# redirect following, production reverse proxy, and configurable Load Balancer.
+
+import http
+import net
+import .http_proto
+
+# --- HTTP/1.1 Client with Persistent Keep-Alive Connection Pool ---
+pub fn http_client_new(timeout_ms: i64, max_idle_per_host: i64) -> map:
+    let cap = max_idle_per_host
+    if cap < 1:
+        cap = 8
+    return {
+        "timeout_ms": timeout_ms,
+        "max_idle": cap,
+        "pools": {},
+    }
+
+fn pool_take(cli: map, host_key: str) -> i64:
+    if not cli["pools"].has(host_key):
+        return -1
+    let q = cli["pools"][host_key]
+    while len(q) > 0:
+        let s = q.pop()
+        if net.poll(s, 0) >= 0:
+            return s
+        net.close(s)
+    return -1
+
+fn pool_put(cli: map, host_key: str, sock: i64):
+    if sock < 0:
+        return
+    if not cli["pools"].has(host_key):
+        cli["pools"][host_key] = []
+    let q = cli["pools"][host_key]
+    if len(q) >= cli["max_idle"]:
+        net.close(sock)
+        return
+    q.push(sock)
+
+pub fn http_client_close(cli: map):
+    for k in cli["pools"].keys():
+        for s in cli["pools"][k]:
+            net.close(s)
+    cli["pools"] = {}
+
+fn parse_http_url(url_str: str) -> map:
+    let u = url_str
+    let scheme = "http"
+    if u.starts_with("http://"):
+        u = u[7:len(u)]
+    elif u.starts_with("https://"):
+        scheme = "https"
+        u = u[8:len(u)]
+    let slash = u.find("/")
+    let host_port = u
+    let path_str = "/"
+    if slash >= 0:
+        host_port = u[0:slash]
+        path_str = u[slash:len(u)]
+    let port = 80
+    if scheme == "https":
+        port = 443
+    let host = host_port
+    let colon = host_port.find(":")
+    if colon >= 0:
+        host = host_port[0:colon]
+        port = int(host_port[colon + 1:len(host_port)])
+    return {"scheme": scheme, "host": host, "port": port, "path": path_str}
+
+fn parse_http_response(raw: str) -> map:
+    let sep = raw.find("\r\n\r\n")
+    let sep_len = 4
+    if sep < 0:
+        sep = raw.find("\n\n")
+        sep_len = 2
+    if sep < 0:
+        raise "lumen_web: incomplete HTTP response"
+    let head = raw[0:sep]
+    let body = raw[sep + sep_len:len(raw)]
+    let lines = head.replace("\r\n", "\n").split("\n")
+    let sp = lines[0].split(" ")
+    let status = 200
+    if len(sp) >= 2:
+        status = int(sp[1])
+    let hdrs = {}
+    let is_chunked = false
+    for i in 1..len(lines):
+        let colon = lines[i].find(":")
+        if colon > 0:
+            let k = lines[i][0:colon].trim().lower()
+            let v = lines[i][colon + 1:len(lines[i])].trim()
+            hdrs[k] = v
+            if k == "transfer-encoding" and v.lower().contains("chunked"):
+                is_chunked = true
+    if is_chunked:
+        body = http_proto.decode_chunked(body, 67108864)
+    return {"status": status, "headers": hdrs, "body": body, "ok": status >= 200 and status < 300}
+
+pub fn http_client_request(cli: map, method: str, url_str: str, headers: map?, body: str, max_redirects: i64) -> map:
+    let cur_url = url_str
+    let cur_method = method.upper()
+    let redirects = 0
+    while true:
+        let parts = parse_http_url(cur_url)
+        if parts["scheme"] == "https":
+            let resp = http.request_ex(cur_method, cur_url, headers, body, cli["timeout_ms"])
+            if resp == nil:
+                raise "lumen_web: HTTPS client request failed"
+            return resp
+        let ip = net.resolve(parts["host"])
+        if ip == nil:
+            ip = parts["host"]
+        let hkey = parts["host"] + ":" + str(parts["port"])
+        let sock = pool_take(cli, hkey)
+        if sock < 0:
+            sock = net.connect(ip, parts["port"])
+            if sock < 0:
+                raise "lumen_web: failed to connect to " + hkey
+            net.set_timeout(sock, cli["timeout_ms"])
+        let req_wire = cur_method + " " + parts["path"] + " HTTP/1.1\r\nHost: " + hkey + "\r\nConnection: keep-alive\r\n"
+        if headers != nil:
+            for k in headers.keys():
+                let kl = k.lower()
+                if kl != "host" and kl != "connection" and kl != "content-length":
+                    req_wire = req_wire + k + ": " + str(headers[k]) + "\r\n"
+        if len(body) > 0:
+            req_wire = req_wire + "Content-Length: " + str(len(body)) + "\r\n"
+        req_wire = req_wire + "\r\n" + body
+        if net.send(sock, req_wire) < 0:
+            net.close(sock)
+            raise "lumen_web: failed sending HTTP request to " + hkey
+        let raw = net.recv(sock, 131072)
+        if raw == nil or len(raw) == 0:
+            net.close(sock)
+            raise "lumen_web: empty HTTP response from " + hkey
+        let res = parse_http_response(raw)
+        let conn_hdr = ""
+        if res["headers"].has("connection"):
+            conn_hdr = res["headers"]["connection"].lower()
+        if conn_hdr == "close":
+            net.close(sock)
+        else:
+            pool_put(cli, hkey, sock)
+        if (res["status"] == 301 or res["status"] == 302 or res["status"] == 307 or res["status"] == 308) and redirects < max_redirects and res["headers"].has("location"):
+            cur_url = res["headers"]["location"]
+            if res["status"] == 301 or res["status"] == 302:
+                cur_method = "GET"
+            redirects = redirects + 1
+            continue
+        return res
+
+# --- Production Reverse Proxy ---
+fn is_hop_by_hop(hk: str) -> bool:
+    return hk == "connection" or hk == "keep-alive" or hk == "proxy-authenticate" or hk == "proxy-authorization" or hk == "te" or hk == "trailers" or hk == "transfer-encoding" or hk == "upgrade" or hk == "host"
+
+pub fn proxy_pass_ex(upstream_base: str, req: map, opts: map?) -> map:
+    let base = upstream_base
+    if base.ends_with("/"):
+        base = base[0:len(base) - 1]
+    let target = base + req["target"]
+    let fwd_hdrs = {}
+    for k in req["headers"].keys():
+        let kl = k.lower()
+        if not is_hop_by_hop(kl):
+            fwd_hdrs[kl] = req["headers"][k]
+    if len(req["remote_addr"]) > 0:
+        if fwd_hdrs.has("x-forwarded-for"):
+            fwd_hdrs["x-forwarded-for"] = fwd_hdrs["x-forwarded-for"] + ", " + req["remote_addr"]
+        else:
+            fwd_hdrs["x-forwarded-for"] = req["remote_addr"]
+    if len(req["host"]) > 0:
+        fwd_hdrs["x-forwarded-host"] = req["host"]
+    fwd_hdrs["x-forwarded-proto"] = "http"
+    let tmo = 5000
+    if opts != nil and opts.has("timeout_ms"):
+        tmo = int(opts["timeout_ms"])
+    let resp = http.request_ex(req["method"], target, fwd_hdrs, req["body"], tmo)
+    if resp == nil:
+        return http_proto.resp_error(502, "upstream unreachable")
+    let status = 200
+    if resp.has("status"):
+        status = int(resp["status"])
+    let body = ""
+    if resp.has("body"):
+        body = str(resp["body"])
+    let ct = "application/octet-stream"
+    if resp.has("headers") and resp["headers"].has("content-type"):
+        ct = str(resp["headers"]["content-type"])
+    let out = http_proto.response_new(status, body, ct)
+    if resp.has("headers"):
+        for k in resp["headers"].keys():
+            let kl = k.lower()
+            if not is_hop_by_hop(kl) and kl != "content-length" and kl != "content-type":
+                out["headers"][kl] = str(resp["headers"][k])
+        if out["headers"].has("location") and opts != nil and opts.has("rewrite_location") and opts["rewrite_location"]:
+            out["headers"]["location"] = out["headers"]["location"].replace(base, "")
+    return out
+
+# --- Load Balancer (round_robin, weighted, least_connections, custom) ---
+pub fn lb_new(strategy: str, upstreams: list) -> map:
+    let nodes = []
+    for u in upstreams:
+        if type(u) == "str":
+            nodes.push({"url": u, "weight": 1, "active": 0, "healthy": true})
+        else:
+            let w = 1
+            if u.has("weight"):
+                w = int(u["weight"])
+            let ok = true
+            if u.has("healthy"):
+                ok = u["healthy"]
+            nodes.push({"url": str(u["url"]), "weight": w, "active": 0, "healthy": ok})
+    return {
+        "strategy": strategy.lower(),
+        "nodes": nodes,
+        "cursor": 0,
+        "custom_fn": nil,
+    }
+
+pub fn lb_set_strategy_fn(lb: map, picker_fn):
+    lb["strategy"] = "custom"
+    lb["custom_fn"] = picker_fn
+
+pub fn lb_set_health(lb: map, idx: i64, healthy: bool):
+    if idx >= 0 and idx < len(lb["nodes"]):
+        lb["nodes"][idx]["healthy"] = healthy
+
+pub fn lb_release(lb: map, idx: i64):
+    if idx >= 0 and idx < len(lb["nodes"]):
+        let cur = lb["nodes"][idx]["active"]
+        if cur > 0:
+            lb["nodes"][idx]["active"] = cur - 1
+
+pub fn lb_next(lb: map) -> i64:
+    let nodes = lb["nodes"]
+    let n = len(nodes)
+    if n == 0:
+        return -1
+    let healthy_idxs = []
+    for i in 0..n:
+        if nodes[i]["healthy"]:
+            healthy_idxs.push(i)
+    if len(healthy_idxs) == 0:
+        return -1
+    if lb["strategy"] == "custom" and lb["custom_fn"] != nil:
+        return lb["custom_fn"](nodes)
+    if lb["strategy"] == "least_connections":
+        let best = healthy_idxs[0]
+        let best_c = nodes[best]["active"]
+        for hi in healthy_idxs:
+            if nodes[hi]["active"] < best_c:
+                best = hi
+                best_c = nodes[hi]["active"]
+        nodes[best]["active"] = nodes[best]["active"] + 1
+        return best
+    if lb["strategy"] == "weighted":
+        let ring = []
+        for hi in healthy_idxs:
+            let w = nodes[hi]["weight"]
+            if w < 1:
+                w = 1
+            for _ in 0..w:
+                ring.push(hi)
+        let pick = ring[lb["cursor"] % len(ring)]
+        lb["cursor"] = lb["cursor"] + 1
+        nodes[pick]["active"] = nodes[pick]["active"] + 1
+        return pick
+    # Default: round_robin
+    let pick = healthy_idxs[lb["cursor"] % len(healthy_idxs)]
+    lb["cursor"] = lb["cursor"] + 1
+    nodes[pick]["active"] = nodes[pick]["active"] + 1
+    return pick
+
+pub fn lb_proxy_handler(lb: map, opts: map?):
+    fn handle(req: map) -> map:
+        let idx = lb_next(lb)
+        if idx < 0:
+            return http_proto.resp_error(503, "no healthy upstream backends")
+        let url_base = lb["nodes"][idx]["url"]
+        let res = proxy_pass_ex(url_base, req, opts)
+        lb_release(lb, idx)
+        return res
+    return handle
