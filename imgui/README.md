@@ -30,6 +30,13 @@ lumen add stb_rect_pack stb_truetype imgui
 
 ## Examples
 
+| File | Description | Run command |
+| --- | --- | --- |
+| `examples/demo.lm` | Headless software render to BMP & PNG (used by CI / `verify.ps1`) | `lumen run examples\demo.lm` |
+| `examples/notes_app.lm` | Interactive Notes app (sidebar, search, tag/pinned filters, accent color bar, multiline editor with undo/redo/clipboard, delete modal, themes) | `lumen run examples\notes_app.lm` |
+| `examples/dashboard.lm` | Live System Monitor Dashboard (tabbed layout, rolling `PlotLines`/`PlotHistogram`, progress bars, sortable/resizable process table, style editor) | `lumen run examples\dashboard.lm` |
+| `examples/win32_gl_demo.lm` | Live Win32 + OpenGL window running `ShowDemoWindow` | `lumen run examples\win32_gl_demo.lm` |
+
 Headless software render (`examples/demo.lm`):
 
 ```lumen
@@ -49,12 +56,6 @@ fn main():
     let fb = ig.framebuffer_new(320, 200, ig.col32(18, 22, 28, 255))
     ig.render_draw_data(fb, dd, ctx["atlas"], nil)
     print(len(ig.to_png(fb)))
-```
-
-Live interactive Win32 + OpenGL window running `ShowDemoWindow`:
-
-```sh
-lumen run examples\win32_gl_demo.lm
 ```
 
 ## Not supported
