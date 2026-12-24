@@ -1,0 +1,199 @@
+# Data transformation, export/import (JSON, JSONL, CSV, XML, text, SQLite),
+# optional browser provider interface, structured logging, and client metrics.
+
+import encoding
+import fs
+import json
+import sqlite
+import time
+import .html_parser
+
+# --- Record pipeline helpers ---
+pub fn records_filter(records: list, pred_fn) -> list:
+    let out = []
+    for r in records:
+        if pred_fn(r):
+            out.push(r)
+    return out
+
+pub fn records_map(records: list, map_fn) -> list:
+    let out = []
+    for r in records:
+        out.push(map_fn(r))
+    return out
+
+pub fn records_dedupe(records: list, key_field: str) -> list:
+    let out = []
+    let seen = {}
+    for r in records:
+        let kv = str(r.get(key_field, ""))
+        if not seen.has(kv):
+            seen[kv] = true
+            out.push(r)
+    return out
+
+pub fn records_group_by(records: list, key_field: str) -> map:
+    let out = {}
+    for r in records:
+        let kv = str(r.get(key_field, ""))
+        if not out.has(kv):
+            out[kv] = []
+        out[kv].push(r)
+    return out
+
+pub fn records_sort(records: list, key_field: str, desc: bool) -> list:
+    let out = []
+    for r in records:
+        out.push(r)
+    let n = len(out)
+    for i in 0..n:
+        for j in 0..(n - i - 1):
+            let a = str(out[j].get(key_field, ""))
+            let b = str(out[j + 1].get(key_field, ""))
+            let swap = a > b
+            if desc:
+                swap = a < b
+            if swap:
+                let tmp = out[j]
+                out[j] = out[j + 1]
+                out[j + 1] = tmp
+    return out
+
+pub fn records_validate(records: list, required_fields: list) -> map:
+    let valid = []
+    let invalid = []
+    for r in records:
+        let missing = []
+        for f in required_fields:
+            let fn_s = str(f)
+            if not r.has(fn_s) or r[fn_s] == nil or len(str(r[fn_s])) == 0:
+                missing.push(fn_s)
+        if len(missing) == 0:
+            valid.push(r)
+        else:
+            invalid.push({"record": r, "missing": missing})
+    return {"ok": len(invalid) == 0, "valid": valid, "invalid": invalid}
+
+# --- Exporters & Importers ---
+pub fn export_json(records: list, file_path: str):
+    fs.write_text(file_path, json.stringify(records))
+
+pub fn import_json(file_path: str):
+    return json.parse(fs.read_text(file_path))
+
+pub fn export_jsonl(records: list, file_path: str):
+    let out = ""
+    for r in records:
+        out = out + json.stringify(r) + "\n"
+    fs.write_text(file_path, out)
+
+pub fn import_jsonl(file_path: str) -> list:
+    let out = []
+    for line in fs.read_text(file_path).replace("\r\n", "\n").split("\n"):
+        let t = line.trim()
+        if len(t) > 0:
+            out.push(json.parse(t))
+    return out
+
+fn csv_escape_cell(v) -> str:
+    let s = str(v)
+    if s.contains(",") or s.contains("\"") or s.contains("\n") or s.contains("\r"):
+        return "\"" + s.replace("\"", "\"\"") + "\""
+    return s
+
+pub fn export_csv(records: list, fields: list, file_path: str):
+    let cols = fields
+    if len(cols) == 0 and len(records) > 0:
+        cols = records[0].keys()
+    let rows = [cols]
+    for r in records:
+        let row = []
+        for c in cols:
+            row.push(str(r.get(str(c), "")))
+        rows.push(row)
+    let text = ""
+    for row in rows:
+        for i in 0..len(row):
+            if i > 0:
+                text = text + ","
+            text = text + csv_escape_cell(row[i])
+        text = text + "\n"
+    fs.write_text(file_path, text)
+
+pub fn import_csv(file_path: str) -> list:
+    let rows = encoding.csv_parse(fs.read_text(file_path))
+    if len(rows) < 2:
+        return []
+    let hdr = rows[0]
+    let out = []
+    for i in 1..len(rows):
+        let rec = {}
+        for j in 0..len(hdr):
+            let v = ""
+            if j < len(rows[i]):
+                v = str(rows[i][j])
+            rec[str(hdr[j])] = v
+        out.push(rec)
+    return out
+
+pub fn export_xml(records: list, root_tag: str, item_tag: str, file_path: str):
+    let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?><" + root_tag + ">"
+    for r in records:
+        out = out + "<" + item_tag + ">"
+        for k in r.keys():
+            out = out + "<" + str(k) + ">" + html_parser.html_escape(str(r[k])) + "</" + str(k) + ">"
+        out = out + "</" + item_tag + ">"
+    out = out + "</" + root_tag + ">"
+    fs.write_text(file_path, out)
+
+pub fn export_text(lines: list, file_path: str):
+    let out = ""
+    for l in lines:
+        out = out + str(l) + "\n"
+    fs.write_text(file_path, out)
+
+pub fn export_sqlite(records: list, db_path: str, table_name: str):
+    if not sqlite.available():
+        raise "lumen_requests: sqlite stdlib not available"
+    let db = sqlite.open(db_path)
+    sqlite.exec(db, "CREATE TABLE IF NOT EXISTS " + table_name + " (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+    for r in records:
+        sqlite.exec_params(db, "INSERT INTO " + table_name + " (data) VALUES (?)", [json.stringify(r)])
+    sqlite.close(db)
+
+# --- Optional Browser Provider Interface ---
+pub fn browser_provider_new(name: str, fetch_fn) -> map:
+    return {"name": name, "fetch": fetch_fn}
+
+pub fn browser_fetch_html(provider: map, url_str: str, opts: map?) -> map:
+    let html_str = str(provider["fetch"](url_str, opts))
+    return {"url": url_str, "html": html_str, "doc": html_parser.html_parse(html_str)}
+
+# --- Structured Logging & Metrics ---
+pub fn req_logger_new(sink: list, level: str) -> map:
+    return {"sink": sink, "level": level.lower()}
+
+pub fn req_log_event(logger: map, level: str, msg: str, fields: map?):
+    let rec = {"ts": time.now(), "level": level.lower(), "msg": msg}
+    if fields != nil:
+        for k in fields.keys():
+            rec[k] = fields[k]
+    logger["sink"].push(json.stringify(rec))
+
+pub fn req_metrics_new() -> map:
+    return {"total": 0, "ok": 0, "failed": 0, "bytes": 0, "total_ms": 0.0}
+
+pub fn req_metrics_record(m: map, resp: map):
+    m["total"] = int(m["total"]) + 1
+    if resp["ok"]:
+        m["ok"] = int(m["ok"]) + 1
+    else:
+        m["failed"] = int(m["failed"]) + 1
+    m["bytes"] = int(m["bytes"]) + len(resp["body_bytes"])
+    m["total_ms"] = (m["total_ms"] * 1.0) + (resp["timings"]["total_ms"] * 1.0)
+
+pub fn req_metrics_summary(m: map) -> map:
+    let avg = 0.0
+    if int(m["total"]) > 0:
+        avg = (m["total_ms"] * 1.0) / (int(m["total"]) * 1.0)
+    return {"total": m["total"], "ok": m["ok"], "failed": m["failed"], "bytes": m["bytes"], "avg_ms": avg}

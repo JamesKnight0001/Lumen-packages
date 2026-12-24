@@ -1,0 +1,704 @@
+# Core HTTP/1.0 & HTTP/1.1 & HTTPS client with:
+# DNS caching, Keep-Alive socket pool, HTTP/SOCKS4/SOCKS5 proxies, chunked decoding,
+# gzip/deflate/zstd decompression with bomb guard, charset detection, multipart builder,
+# redirects (history + cross-origin credential stripping), retries (exp backoff + Retry-After),
+# Digest auth challenge retry, HTTP caching + 304 revalidation, cookies, hooks & sessions.
+
+import bytes
+import datetime
+import http
+import json
+import net
+import time
+import uuid
+import .url_util
+import .cookies
+import .auth
+import .proxy
+import .cache
+import .http_wire
+
+pub fn default_limits() -> map = http_wire.default_limits()
+pub fn default_retry_policy() -> map = http_wire.default_retry_policy()
+pub fn req_to_f64(val) -> f64 = http_wire.req_to_f64(val)
+pub fn decode_chunked_body(raw_body: str, max_bytes: i64) -> str = http_wire.decode_chunked_body(raw_body, max_bytes)
+pub fn build_multipart(fields: map?, files: list?) -> map = http_wire.build_multipart(fields, files)
+
+fn detect_charset(content_type: str, body: str) -> str = http_wire.detect_charset(content_type, body)
+fn decompress_body(raw_bytes: list, encoding: str, max_out: i64) -> list = http_wire.decompress_body(raw_bytes, encoding, max_out)
+
+fn norm_headers(hdrs: map?) -> map:
+    let out = {}
+    if hdrs == nil:
+        return out
+    for k in hdrs.keys():
+        out[k.lower()] = str(hdrs[k])
+    return out
+
+pub fn session_new(opts: map?) -> map:
+    let limits = default_limits()
+    let retry = default_retry_policy()
+    let hdrs = {"user-agent": "lumen_requests/0.1.0", "accept": "*/*", "accept-encoding": "gzip, deflate"}
+    let proxies = proxy.proxy_from_env()
+    let base_url = ""
+    let timeout_ms = 10000
+    let follow_redirects = true
+    let max_idle = 8
+    let dns_ttl_sec = 300
+    let auth_provider = nil
+    let cache_store = nil
+    let transport = nil
+    if opts != nil:
+        if opts.has("base_url"):
+            base_url = str(opts["base_url"])
+        if opts.has("timeout_ms"):
+            timeout_ms = int(opts["timeout_ms"])
+        if opts.has("follow_redirects"):
+            follow_redirects = opts["follow_redirects"]
+        if opts.has("max_idle_per_host"):
+            max_idle = int(opts["max_idle_per_host"])
+        if opts.has("dns_ttl_sec"):
+            dns_ttl_sec = int(opts["dns_ttl_sec"])
+        if opts.has("headers") and type(opts["headers"]) == "map":
+            for k in opts["headers"].keys():
+                hdrs[k.lower()] = str(opts["headers"][k])
+        if opts.has("user_agent"):
+            hdrs["user-agent"] = str(opts["user_agent"])
+        if opts.has("proxies"):
+            proxies = opts["proxies"]
+        if opts.has("auth"):
+            auth_provider = opts["auth"]
+        if opts.has("cache"):
+            cache_store = opts["cache"]
+        if opts.has("transport"):
+            transport = opts["transport"]
+        if opts.has("limits") and type(opts["limits"]) == "map":
+            for k in opts["limits"].keys():
+                limits[k] = opts["limits"][k]
+        if opts.has("retry") and type(opts["retry"]) == "map":
+            for k in opts["retry"].keys():
+                retry[k] = opts["retry"][k]
+    return {
+        "base_url": base_url,
+        "headers": hdrs,
+        "cookies": cookies.jar_new(),
+        "proxies": proxies,
+        "auth": auth_provider,
+        "cache": cache_store,
+        "transport": transport,
+        "timeout_ms": timeout_ms,
+        "follow_redirects": follow_redirects,
+        "limits": limits,
+        "retry": retry,
+        "pools": {},
+        "max_idle": max_idle,
+        "dns_cache": {},
+        "dns_ttl_sec": dns_ttl_sec,
+        "hooks": {
+            "before_request": [],
+            "after_response": [],
+            "on_retry": [],
+            "on_redirect": [],
+            "on_error": [],
+        },
+        "stats": {
+            "requests": 0,
+            "retries": 0,
+            "redirects": 0,
+            "errors": 0,
+            "bytes_received": 0,
+            "pool_hits": 0,
+            "pool_misses": 0,
+        },
+    }
+
+pub fn session_on(sess: map, event: str, hook):
+    if not sess["hooks"].has(event):
+        sess["hooks"][event] = []
+    sess["hooks"][event].push(hook)
+
+pub fn session_close(sess: map):
+    for k in sess["pools"].keys():
+        for s in sess["pools"][k]:
+            net.close(s)
+    sess["pools"] = {}
+
+fn pool_take(sess: map, hkey: str) -> i64:
+    if not sess["pools"].has(hkey):
+        sess["stats"]["pool_misses"] = sess["stats"]["pool_misses"] + 1
+        return -1
+    let q = sess["pools"][hkey]
+    while len(q) > 0:
+        let s = q.pop()
+        let pv = net.poll(s, 0)
+        if pv >= 0 and (pv & 1) == 0:
+            sess["stats"]["pool_hits"] = sess["stats"]["pool_hits"] + 1
+            return s
+        net.close(s)
+    sess["stats"]["pool_misses"] = sess["stats"]["pool_misses"] + 1
+    return -1
+
+fn pool_put(sess: map, hkey: str, sock: i64):
+    if sock < 0:
+        return
+    if not sess["pools"].has(hkey):
+        sess["pools"][hkey] = []
+    let q = sess["pools"][hkey]
+    if len(q) >= int(sess["max_idle"]):
+        net.close(sock)
+        return
+    q.push(sock)
+
+pub fn dns_resolve_cached(sess: map, host: str) -> str:
+    let now_s = datetime.now_utc()
+    if sess["dns_cache"].has(host):
+        let rec = sess["dns_cache"][host]
+        if now_s <= int(rec["expires_at"]):
+            return str(rec["ip"])
+    let ip = net.resolve(host)
+    if ip == nil or len(str(ip)) == 0:
+        ip = host
+    sess["dns_cache"][host] = {"ip": str(ip), "expires_at": now_s + int(sess["dns_ttl_sec"])}
+    return str(ip)
+
+fn read_http_response(sock: i64, method: str, limits: map, t0_ns: i64) -> map:
+    let buf = ""
+    let sep = -1
+    let sep_len = 4
+    let ttfb_ns = 0
+    while sep < 0:
+        let chunk = net.recv(sock, 8192)
+        if chunk == nil or len(chunk) == 0:
+            break
+        if ttfb_ns == 0:
+            ttfb_ns = datetime.monotonic_ns()
+        buf = buf + chunk
+        sep = buf.find("\r\n\r\n")
+        sep_len = 4
+        if sep < 0:
+            sep = buf.find("\n\n")
+            sep_len = 2
+        if sep > int(limits["max_header_bytes"]) or (sep < 0 and len(buf) > int(limits["max_header_bytes"])):
+            raise "lumen_requests: response headers exceed max_header_bytes"
+    if sep < 0:
+        raise "lumen_requests: incomplete or empty HTTP response"
+
+    let head = buf[0:sep]
+    let body = buf[sep + sep_len:len(buf)]
+    let lines = head.replace("\r\n", "\n").split("\n")
+    let status_parts = lines[0].split(" ")
+    if len(status_parts) < 2:
+        raise "lumen_requests: malformed HTTP status line: " + lines[0]
+    let status = int(status_parts[1])
+    let reason = ""
+    if len(status_parts) >= 3:
+        for i in 2..len(status_parts):
+            if i > 2:
+                reason = reason + " "
+            reason = reason + status_parts[i]
+
+    let hdrs = {}
+    let set_cookies = []
+    let cl_val = -1
+    let is_chunked = false
+    for i in 1..len(lines):
+        let col = lines[i].find(":")
+        if col <= 0:
+            continue
+        let hk = lines[i][0:col].trim().lower()
+        let hv = lines[i][col + 1:len(lines[i])].trim()
+        if hk == "set-cookie":
+            set_cookies.push(hv)
+        elif hk == "content-length":
+            cl_val = int(hv)
+        elif hk == "transfer-encoding" and hv.lower().contains("chunked"):
+            is_chunked = true
+        if hdrs.has(hk):
+            hdrs[hk] = hdrs[hk] + ", " + hv
+        else:
+            hdrs[hk] = hv
+
+    let no_body = method.upper() == "HEAD" or status == 204 or status == 304 or (status >= 100 and status < 200)
+    if no_body:
+        body = ""
+    elif is_chunked:
+        while not body.contains("\r\n0\r\n\r\n") and not body.starts_with("0\r\n\r\n"):
+            let chunk = net.recv(sock, 16384)
+            if chunk == nil or len(chunk) == 0:
+                break
+            body = body + chunk
+            if len(body) > int(limits["max_response_bytes"]):
+                raise "lumen_requests: chunked response exceeds max_response_bytes"
+        body = decode_chunked_body(body, int(limits["max_response_bytes"]))
+    elif cl_val >= 0:
+        if cl_val > int(limits["max_response_bytes"]):
+            raise "lumen_requests: Content-Length exceeds max_response_bytes"
+        while len(body) < cl_val:
+            let chunk = net.recv(sock, 16384)
+            if chunk == nil or len(chunk) == 0:
+                break
+            body = body + chunk
+        if len(body) > cl_val:
+            body = body[0:cl_val]
+    else:
+        while true:
+            let chunk = net.recv(sock, 16384)
+            if chunk == nil or len(chunk) == 0:
+                break
+            body = body + chunk
+            if len(body) > int(limits["max_response_bytes"]):
+                raise "lumen_requests: response exceeds max_response_bytes"
+
+    let ttfb_ms = 0.0
+    if ttfb_ns > 0:
+        ttfb_ms = ((ttfb_ns - t0_ns) * 1.0) / 1000000.0
+    return {
+        "status": status,
+        "reason": reason,
+        "headers": hdrs,
+        "set_cookies": set_cookies,
+        "raw_body": body,
+        "ttfb_ms": ttfb_ms,
+        "can_keep_alive": (not hdrs.has("connection") or hdrs["connection"].lower() != "close") and (cl_val >= 0 or is_chunked or no_body),
+    }
+
+fn build_wire_request(method: str, target: str, host_hdr: str, headers: map, body: str) -> str:
+    let out = method.upper() + " " + target + " HTTP/1.1\r\n"
+    let has_host = false
+    let has_cl = false
+    for k in headers.keys():
+        let kl = k.lower()
+        if kl == "host":
+            has_host = true
+        if kl == "content-length":
+            has_cl = true
+        out = out + k + ": " + str(headers[k]) + "\r\n"
+    if not has_host:
+        out = out + "host: " + host_hdr + "\r\n"
+    if not has_cl and (len(body) > 0 or method.upper() == "POST" or method.upper() == "PUT" or method.upper() == "PATCH"):
+        out = out + "content-length: " + str(len(body)) + "\r\n"
+    return out + "\r\n" + body
+
+fn send_single_http(sess: map, method: str, full_url: str, headers: map, body: str, timeout_ms: i64, proxy_cfg) -> map:
+    if sess["transport"] != nil:
+        return sess["transport"](method, full_url, headers, body, timeout_ms)
+
+    let u = url_util.url_parse(full_url)
+    let limits = sess["limits"]
+    let t0 = datetime.monotonic_ns()
+    if u["scheme"] == "https":
+        let raw_r = http.request_ex(method.upper(), full_url, headers, body, timeout_ms)
+        let t_end = datetime.monotonic_ns()
+        if raw_r == nil:
+            raise "lumen_requests: HTTPS request failed: " + full_url
+        let status = int(raw_r.get("status", 200))
+        let rbody = str(raw_r.get("body", ""))
+        let rhdrs = {}
+        let scs = []
+        if raw_r.has("headers") and type(raw_r["headers"]) == "map":
+            for k in raw_r["headers"].keys():
+                let kl = k.lower()
+                if kl == "set-cookie":
+                    scs.push(str(raw_r["headers"][k]))
+                rhdrs[kl] = str(raw_r["headers"][k])
+        return {
+            "status": status,
+            "reason": "",
+            "headers": rhdrs,
+            "set_cookies": scs,
+            "raw_body": rbody,
+            "ttfb_ms": ((t_end - t0) * 1.0) / 1000000.0,
+            "dns_ms": 0.0,
+            "connect_ms": 0.0,
+            "total_ms": ((t_end - t0) * 1.0) / 1000000.0,
+        }
+
+    let hkey = u["host"] + ":" + str(u["port"])
+    let host_hdr = u["host"]
+    if u["port"] != url_util.default_port(u["scheme"]):
+        host_hdr = hkey
+    let sock = -1
+    let used_proxy = false
+    let dns_ms = 0.0
+    let connect_ms = 0.0
+    let target = u["target"]
+    if proxy_cfg != nil:
+        used_proxy = true
+        let psc = str(proxy_cfg["scheme"])
+        let tc0 = datetime.monotonic_ns()
+        if psc == "socks5" or psc == "socks5h":
+            sock = proxy.socks5_connect(proxy_cfg, u["host"], int(u["port"]), timeout_ms)
+        elif psc == "socks4" or psc == "socks4a":
+            sock = proxy.socks4_connect(proxy_cfg, u["host"], int(u["port"]), timeout_ms)
+        else:
+            let pip = dns_resolve_cached(sess, str(proxy_cfg["host"]))
+            sock = net.connect(pip, int(proxy_cfg["port"]))
+            if sock < 0:
+                raise "lumen_requests: failed to connect to HTTP proxy"
+            net.set_timeout(sock, timeout_ms)
+            target = full_url
+            let pa = proxy.proxy_basic_auth_header(proxy_cfg)
+            if len(pa) > 0:
+                headers["proxy-authorization"] = pa
+        connect_ms = ((datetime.monotonic_ns() - tc0) * 1.0) / 1000000.0
+    else:
+        sock = pool_take(sess, hkey)
+        if sock < 0:
+            let td0 = datetime.monotonic_ns()
+            let ip = dns_resolve_cached(sess, u["host"])
+            let td1 = datetime.monotonic_ns()
+            dns_ms = ((td1 - td0) * 1.0) / 1000000.0
+            sock = net.connect(ip, int(u["port"]))
+            if sock < 0:
+                raise "lumen_requests: failed to connect to " + hkey
+            net.set_timeout(sock, timeout_ms)
+            connect_ms = ((datetime.monotonic_ns() - td1) * 1.0) / 1000000.0
+
+    let wire = build_wire_request(method, target, host_hdr, headers, body)
+    net.send(sock, wire)
+    let raw_resp = {}
+    try:
+        raw_resp = read_http_response(sock, method, limits, t0)
+    catch e:
+        net.close(sock)
+        raise e
+    if raw_resp["can_keep_alive"] and not used_proxy:
+        pool_put(sess, hkey, sock)
+    else:
+        net.close(sock)
+    let t_end = datetime.monotonic_ns()
+    raw_resp["dns_ms"] = dns_ms
+    raw_resp["connect_ms"] = connect_ms
+    raw_resp["total_ms"] = ((t_end - t0) * 1.0) / 1000000.0
+    return raw_resp
+
+fn finalize_response(raw_resp: map, url_str: str, method: str, history: list, limits: map) -> map:
+    let hdrs = raw_resp["headers"]
+    let enc = str(hdrs.get("content-encoding", ""))
+    let raw_bytes = bytes.from_str(str(raw_resp.get("raw_body", raw_resp.get("body", ""))))
+    let decoded_bytes = decompress_body(raw_bytes, enc, int(limits["max_decompressed_bytes"]))
+    let body_text = bytes.to_str(decoded_bytes)
+    let ct = str(hdrs.get("content-type", ""))
+    let charset = detect_charset(ct, body_text)
+    let status = int(raw_resp["status"])
+    return {
+        "status": status,
+        "ok": status >= 200 and status < 300,
+        "reason": str(raw_resp.get("reason", "")),
+        "url": url_str,
+        "method": method.upper(),
+        "headers": hdrs,
+        "set_cookies": raw_resp.get("set_cookies", []),
+        "body": body_text,
+        "body_bytes": decoded_bytes,
+        "encoding": charset,
+        "history": history,
+        "from_cache": false,
+        "revalidated": false,
+        "timings": {
+            "dns_ms": raw_resp.get("dns_ms", 0.0),
+            "connect_ms": raw_resp.get("connect_ms", 0.0),
+            "ttfb_ms": raw_resp.get("ttfb_ms", 0.0),
+            "total_ms": raw_resp.get("total_ms", 0.0),
+        },
+    }
+
+pub fn classify_error(err_msg: str) -> str:
+    let m = err_msg.lower()
+    if m.contains("timeout"):
+        return "timeout"
+    if m.contains("dns") or m.contains("resolve"):
+        return "dns"
+    if m.contains("tls") or m.contains("ssl") or m.contains("cert"):
+        return "tls"
+    if m.contains("proxy") or m.contains("socks"):
+        return "proxy"
+    if m.contains("redirect"):
+        return "redirect"
+    if m.contains("connect"):
+        return "connection"
+    if m.contains("exceeds max_"):
+        return "size_limit"
+    return "http"
+
+pub fn resp_raise_for_status(resp: map):
+    let st = int(resp["status"])
+    if st >= 400:
+        raise "lumen_requests: HTTP " + str(st) + " for " + str(resp["url"])
+
+pub fn resp_text(resp: map) -> str:
+    return str(resp["body"])
+
+pub fn resp_json(resp: map):
+    return json.parse(str(resp["body"]))
+
+pub fn resp_ok(resp: map) -> bool:
+    return resp["ok"]
+
+pub fn resp_encoding(resp: map) -> str:
+    return str(resp["encoding"])
+
+pub fn session_request(sess: map, method: str, raw_url: str, opts: map?) -> map:
+    let cur_method = method.upper()
+    let cur_url = raw_url
+    if len(str(sess["base_url"])) > 0 and not raw_url.contains("://"):
+        cur_url = url_util.url_resolve(str(sess["base_url"]), raw_url)
+    let hdrs = norm_headers(sess["headers"])
+    let body = ""
+    let timeout_ms = int(sess["timeout_ms"])
+    let follow = sess["follow_redirects"]
+    let auth_p = sess["auth"]
+    let req_proxy = nil
+    let has_req_proxy = false
+    let skip_cache = false
+
+    if opts != nil:
+        if opts.has("params") and type(opts["params"]) == "map":
+            cur_url = url_util.url_with_params(cur_url, opts["params"])
+        if opts.has("headers") and type(opts["headers"]) == "map":
+            for k in opts["headers"].keys():
+                hdrs[k.lower()] = str(opts["headers"][k])
+        if opts.has("json"):
+            body = json.stringify(opts["json"])
+            if not hdrs.has("content-type"):
+                hdrs["content-type"] = "application/json"
+        elif opts.has("files") or opts.has("multipart"):
+            let flds = nil
+            if opts.has("data") and type(opts["data"]) == "map":
+                flds = opts["data"]
+            let fls = nil
+            if opts.has("files"):
+                fls = opts["files"]
+            let mp = build_multipart(flds, fls)
+            body = mp["body"]
+            hdrs["content-type"] = mp["content_type"]
+        elif opts.has("data") and type(opts["data"]) == "map":
+            body = url_util.encode_query(opts["data"])
+            if not hdrs.has("content-type"):
+                hdrs["content-type"] = "application/x-www-form-urlencoded"
+        elif opts.has("body"):
+            body = str(opts["body"])
+        if opts.has("timeout_ms"):
+            timeout_ms = int(opts["timeout_ms"])
+        if opts.has("follow_redirects"):
+            follow = opts["follow_redirects"]
+        if opts.has("auth"):
+            auth_p = opts["auth"]
+        if opts.has("proxy"):
+            has_req_proxy = true
+            req_proxy = proxy.proxy_parse(str(opts["proxy"]))
+        if opts.has("no_cache") and opts["no_cache"]:
+            skip_cache = true
+
+    # Cache lookup + conditional headers for GET
+    let now_s = datetime.now_utc()
+    let cstore = sess["cache"]
+    let ckey = cur_method + ":" + cur_url
+    let cached_val = {}
+    let has_cached = false
+    if cstore != nil and cur_method == "GET" and not skip_cache:
+        let got_c = cache.cache_get(cstore, ckey, now_s)
+        if got_c != nil:
+            cached_val = got_c
+            has_cached = true
+            let cc = cache.parse_cache_control(str(cached_val["headers"].get("cache-control", "")))
+            if not cc["no_cache"]:
+                cached_val["from_cache"] = true
+                return cached_val
+            let ch = cache.cache_conditional_headers(cached_val)
+            for k in ch.keys():
+                hdrs[k] = ch[k]
+
+    # Apply cookie jar & auth provider
+    let ck_hdr = cookies.jar_header_for_url(sess["cookies"], cur_url, now_s)
+    if len(ck_hdr) > 0:
+        if hdrs.has("cookie"):
+            hdrs["cookie"] = hdrs["cookie"] + "; " + ck_hdr
+        else:
+            hdrs["cookie"] = ck_hdr
+    let req_obj = {"method": cur_method, "url": cur_url, "headers": hdrs, "body": body}
+    if auth_p != nil and type(auth_p) != "map":
+        auth_p(req_obj)
+        cur_url = str(req_obj["url"])
+        hdrs = req_obj["headers"]
+
+    for h in sess["hooks"]["before_request"]:
+        h(req_obj)
+
+    let limits = sess["limits"]
+    let retry_pol = sess["retry"]
+    let max_redirs = int(limits["max_redirects"])
+    let history = []
+    let redir_count = 0
+    let p_cfg = req_proxy
+    if not has_req_proxy:
+        p_cfg = proxy.proxy_select(cur_url, sess["proxies"])
+
+    while true:
+        let attempt = 0
+        let max_ret = int(retry_pol["max_retries"])
+        let raw_resp = {}
+        let got_resp = false
+        while not got_resp:
+            try:
+                sess["stats"]["requests"] = sess["stats"]["requests"] + 1
+                raw_resp = send_single_http(sess, cur_method, cur_url, hdrs, body, timeout_ms, p_cfg)
+                got_resp = true
+            catch e:
+                sess["stats"]["errors"] = sess["stats"]["errors"] + 1
+                for h in sess["hooks"]["on_error"]:
+                    h(req_obj, str(e))
+                let can_m = false
+                for rm in retry_pol["retry_methods"]:
+                    if str(rm).upper() == cur_method:
+                        can_m = true
+                if attempt >= max_ret or not can_m:
+                    raise e
+                let wait_ms = int(retry_pol["backoff_ms"]) * (1 << attempt)
+                if wait_ms > int(retry_pol["max_backoff_ms"]):
+                    wait_ms = int(retry_pol["max_backoff_ms"])
+                attempt = attempt + 1
+                sess["stats"]["retries"] = sess["stats"]["retries"] + 1
+                for h in sess["hooks"]["on_retry"]:
+                    h(req_obj, attempt, wait_ms)
+                time.sleep(wait_ms)
+
+        let st = int(raw_resp["status"])
+        # Digest 401 challenge retry (once)
+        if st == 401 and auth_p != nil and type(auth_p) == "map" and str(auth_p.get("kind", "")) == "digest" and not hdrs.has("authorization"):
+            let wa = str(raw_resp["headers"].get("www-authenticate", ""))
+            if wa.lower().starts_with("digest "):
+                let ch = auth.digest_parse_challenge(wa)
+                let target_uri = url_util.url_parse(cur_url)["target"]
+                hdrs["authorization"] = auth.digest_build_header(cur_method, target_uri, str(auth_p["user"]), str(auth_p["password"]), ch, "00000001", uuid.v4()[0:8])
+                continue
+
+        # Save cookies from response
+        for sc in raw_resp.get("set_cookies", []):
+            cookies.jar_parse_set_cookie(sess["cookies"], cur_url, str(sc), now_s)
+
+        # Retryable HTTP status (429/502/503/504)
+        let retry_st = false
+        for rs in retry_pol["retry_statuses"]:
+            if int(rs) == st:
+                retry_st = true
+        if retry_st and attempt < max_ret:
+            let wait_ms = int(retry_pol["backoff_ms"])
+            if raw_resp["headers"].has("retry-after"):
+                let ra = int(raw_resp["headers"]["retry-after"])
+                if ra > 0 and ra <= 10:
+                    wait_ms = ra * 1000
+            attempt = attempt + 1
+            sess["stats"]["retries"] = sess["stats"]["retries"] + 1
+            time.sleep(wait_ms)
+            continue
+
+        let resp = finalize_response(raw_resp, cur_url, cur_method, history, limits)
+        sess["stats"]["bytes_received"] = sess["stats"]["bytes_received"] + len(resp["body_bytes"])
+
+        # Handle 304 Not Modified
+        if st == 304 and has_cached:
+            return cache.cache_apply_not_modified(cached_val, resp)
+
+        # Handle redirects
+        if follow and (st == 301 or st == 302 or st == 303 or st == 307 or st == 308) and resp["headers"].has("location"):
+            if redir_count >= max_redirs:
+                raise "lumen_requests: exceeded max_redirects (" + str(max_redirs) + ")"
+            let next_url = url_util.url_resolve(cur_url, str(resp["headers"]["location"]))
+            history.push({"status": st, "url": cur_url, "location": next_url})
+            for h in sess["hooks"]["on_redirect"]:
+                h(cur_url, next_url, st)
+            hdrs = auth.strip_cross_origin_auth(hdrs, cur_url, next_url)
+            let redir_ck = cookies.jar_header_for_url(sess["cookies"], next_url, now_s)
+            if len(redir_ck) > 0:
+                if hdrs.has("cookie"):
+                    hdrs["cookie"] = hdrs["cookie"] + "; " + redir_ck
+                else:
+                    hdrs["cookie"] = redir_ck
+            if st == 303 or ((st == 301 or st == 302) and cur_method != "GET" and cur_method != "HEAD"):
+                cur_method = "GET"
+                body = ""
+            cur_url = next_url
+            redir_count = redir_count + 1
+            sess["stats"]["redirects"] = sess["stats"]["redirects"] + 1
+            if not has_req_proxy:
+                p_cfg = proxy.proxy_select(cur_url, sess["proxies"])
+            continue
+
+        # Store GET 200 in cache if allowed
+        if cstore != nil and cur_method == "GET" and st == 200 and not skip_cache:
+            let cc = cache.parse_cache_control(str(resp["headers"].get("cache-control", "")))
+            if not cc["no_store"]:
+                let ttl = 60
+                if cc["max_age"] >= 0:
+                    ttl = cc["max_age"]
+                cache.cache_set(cstore, cur_method + ":" + cur_url, resp, ttl, now_s)
+
+        for h in sess["hooks"]["after_response"]:
+            h(req_obj, resp)
+        return resp
+
+pub fn session_get(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "GET", url, opts)
+
+pub fn session_post(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "POST", url, opts)
+
+pub fn session_put(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "PUT", url, opts)
+
+pub fn session_patch(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "PATCH", url, opts)
+
+pub fn session_delete(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "DELETE", url, opts)
+
+pub fn session_head(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "HEAD", url, opts)
+
+pub fn session_options(sess: map, url: str, opts: map?) -> map:
+    return session_request(sess, "OPTIONS", url, opts)
+
+pub fn session_export_config(sess: map) -> str:
+    return json.stringify({
+        "base_url": sess["base_url"],
+        "headers": sess["headers"],
+        "timeout_ms": sess["timeout_ms"],
+        "follow_redirects": sess["follow_redirects"],
+        "cookies": sess["cookies"]["cookies"],
+    })
+
+pub fn session_import_config(raw_json: str) -> map:
+    let data = json.parse(raw_json)
+    let sess = session_new(data)
+    if data.has("cookies") and type(data["cookies"]) == "list":
+        sess["cookies"]["cookies"] = data["cookies"]
+    return sess
+
+# --- Stateless convenience functions ---
+pub fn req_request(method: str, url: str, opts: map?) -> map:
+    let s = session_new(nil)
+    let r = session_request(s, method, url, opts)
+    session_close(s)
+    return r
+
+pub fn req_get(url: str, opts: map?) -> map:
+    return req_request("GET", url, opts)
+
+pub fn req_post(url: str, opts: map?) -> map:
+    return req_request("POST", url, opts)
+
+pub fn req_put(url: str, opts: map?) -> map:
+    return req_request("PUT", url, opts)
+
+pub fn req_patch(url: str, opts: map?) -> map:
+    return req_request("PATCH", url, opts)
+
+pub fn req_delete(url: str, opts: map?) -> map:
+    return req_request("DELETE", url, opts)
+
+pub fn req_head(url: str, opts: map?) -> map:
+    return req_request("HEAD", url, opts)
+
+pub fn req_options(url: str, opts: map?) -> map:
+    return req_request("OPTIONS", url, opts)

@@ -1,0 +1,137 @@
+import fs
+import json
+import sqlite
+import lumen_requests as req
+
+@test
+fn test_data_extractors_and_schema():
+    let html = "<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Launch Post</title><meta name=\"description\" content=\"Great release\"><meta property=\"og:title\" content=\"OG Launch\"><meta name=\"twitter:card\" content=\"summary\"><link rel=\"canonical\" href=\"/blog/launch\"><script type=\"application/ld+json\">{\"@type\":\"Article\",\"headline\":\"Launch\"}</script></head><body><h1>Launch Post</h1><article><p>Lumen Requests brings fast HTTP and scraping.</p><a href=\"/docs\">Docs</a><img src=\"/img/logo.png\" alt=\"Logo\"><div itemscope itemtype=\"http://schema.org/Product\"><span itemprop=\"name\">Lumen</span><meta itemprop=\"price\" content=\"0\"></div><div typeof=\"Person\"><span property=\"name\">Ada</span></div><table><tr><th>Pkg</th><th>Ver</th></tr><tr><td>requests</td><td>0.1.0</td></tr></table><form action=\"/search\" method=\"post\"><input name=\"q\" type=\"text\" value=\"hi\"></form><ul><li>One</li><li>Two</li></ul></article></body></html>"
+    let doc = req.html_parse(html)
+    let meta = req.extract_metadata(doc, "https://lumen.dev")
+    assert(meta["title"] == "Launch Post" and meta["description"] == "Great release" and meta["canonical"] == "https://lumen.dev/blog/launch")
+    assert(meta["og"]["og:title"] == "OG Launch" and meta["twitter"]["twitter:card"] == "summary")
+    let links = req.extract_links(doc, "https://lumen.dev")
+    assert(len(links) == 1 and links[0]["href"] == "https://lumen.dev/docs")
+    let media = req.extract_media(doc, "https://lumen.dev")
+    assert(media["images"][0]["src"] == "https://lumen.dev/img/logo.png")
+    let ld = req.extract_json_ld(doc)
+    assert(len(ld) == 1 and ld[0]["headline"] == "Launch")
+    let md = req.extract_microdata(doc)
+    assert(len(md) == 1 and md[0]["props"]["name"] == "Lumen")
+    let rdfa = req.extract_rdfa(doc)
+    assert(len(rdfa) == 1 and rdfa[0]["props"]["name"] == "Ada")
+    let tbls = req.extract_tables(doc)
+    assert(len(tbls) == 1 and tbls[0]["headers"][0] == "Pkg" and tbls[0]["rows"][0][0] == "requests")
+    let fms = req.extract_forms(doc, "https://lumen.dev")
+    assert(len(fms) == 1 and fms[0]["action"] == "https://lumen.dev/search" and fms[0]["method"] == "POST")
+    let hs = req.extract_headings(doc)
+    assert(len(hs) == 1 and hs[0]["level"] == 1)
+    let art = req.extract_article(doc)
+    assert(art["title"] == "Launch Post" and art["text"].contains("fast HTTP"))
+
+    let extracted = req.extract_schema(doc, {
+        "title": {"css": "h1", "attr": "text"},
+        "doc_url": {"css": "a", "attr": "href", "resolve_url": true},
+        "list_items": {"css": "ul li", "attr": "text", "all": true},
+        "missing": {"css": ".nope", "default": "N/A"},
+    }, "https://lumen.dev")
+    assert(extracted["title"] == "Launch Post" and extracted["doc_url"] == "https://lumen.dev/docs")
+    assert(len(extracted["list_items"]) == 2 and extracted["missing"] == "N/A")
+
+@test
+fn test_robots_and_crawler_with_persistence():
+    let rb = req.robots_parse("User-agent: *\nDisallow: /private/\nAllow: /private/public.html\nCrawl-delay: 1.5\nSitemap: https://site.test/sitemap.xml\n")
+    assert(not req.robots_allowed(rb, "LumenBot", "https://site.test/private/secret"))
+    assert(req.robots_allowed(rb, "LumenBot", "https://site.test/private/public.html"))
+    assert(req.robots_allowed(rb, "LumenBot", "https://site.test/docs"))
+    assert(req.robots_crawl_delay(rb, "LumenBot") == 1.5)
+    assert(req.robots_sitemaps(rb)[0] == "https://site.test/sitemap.xml")
+
+    fn mock_site(method: str, full_url: str, hdrs: map, body: str, timeout_ms: i64) -> map:
+        let _ = method
+        let _ = hdrs
+        let _ = body
+        let _ = timeout_ms
+        if full_url == "http://site.test/robots.txt":
+            return {"status": 200, "headers": {"content-type": "text/plain"}, "set_cookies": [], "raw_body": "User-agent: *\nDisallow: /admin/\n"}
+        if full_url == "http://site.test/":
+            return {"status": 200, "headers": {"content-type": "text/html"}, "set_cookies": [], "raw_body": "<html><head><title>Home</title></head><body><a href=\"/p1\">P1</a><a href=\"/dup\">Dup</a><a href=\"/admin/secret\">Admin</a><a href=\"http://other.org/out\">Out</a></body></html>"}
+        if full_url == "http://site.test/p1":
+            return {"status": 200, "headers": {"content-type": "text/html"}, "set_cookies": [], "raw_body": "<html><head><title>Page 1</title></head><body><h1>P1</h1></body></html>"}
+        if full_url == "http://site.test/dup":
+            return {"status": 200, "headers": {"content-type": "text/html"}, "set_cookies": [], "raw_body": "<html><head><title>Page 1</title></head><body><h1>P1</h1></body></html>"}
+        return {"status": 404, "headers": {}, "set_cookies": [], "raw_body": ""}
+
+    let sess = req.session_new({"transport": mock_site, "user_agent": "LumenBot/0.1"})
+    fn ext_h1(doc: map, resp: map) -> str:
+        let _ = resp
+        let n = req.css_select_one(doc, int(doc["root"]), "h1")
+        if n >= 0:
+            return req.dom_text(doc, n)
+        return ""
+    let cr = req.crawler_new(sess, {
+        "max_depth": 2,
+        "max_pages": 10,
+        "allowed_domains": ["site.test"],
+        "respect_robots": true,
+        "extractor": ext_h1,
+    })
+    req.crawler_enqueue(cr, "http://site.test/", 0, 10)
+    let results = req.crawler_run(cr)
+    assert(len(results) == 2) # Home + P1 (/dup deduped by SHA-256, /admin skipped by robots, other.org out of scope)
+    assert(cr["stats"]["skipped_robots"] == 1 and cr["stats"]["duplicates"] == 1)
+
+    let tmp = fs.temp_dir() + "/lreq_crawl_state.json"
+    req.crawler_save_state(cr, tmp)
+    let cr2 = req.crawler_new(sess, nil)
+    req.crawler_load_state(cr2, tmp)
+    assert(cr2["stats"]["fetched"] == cr["stats"]["fetched"])
+    fs.remove(tmp)
+    req.session_close(sess)
+
+@test
+fn test_export_import_browser_provider_and_metrics():
+    let recs = [
+        {"id": "2", "name": "Bob", "grp": "a"},
+        {"id": "1", "name": "Ada", "grp": "a"},
+        {"id": "1", "name": "Ada", "grp": "a"},
+        {"id": "3", "name": "Grace", "grp": "b"},
+    ]
+    let dedup = req.records_dedupe(recs, "id")
+    assert(len(dedup) == 3)
+    let sorted = req.records_sort(dedup, "id", false)
+    assert(sorted[0]["name"] == "Ada")
+    let grouped = req.records_group_by(dedup, "grp")
+    assert(len(grouped["a"]) == 2 and len(grouped["b"]) == 1)
+    assert(req.records_validate(dedup, ["id", "name"])["ok"])
+
+    let tmp = fs.temp_dir() + "/lreq_exp"
+    fs.mkdir_all(tmp)
+    req.export_json(sorted, tmp + "/out.json")
+    assert(len(req.import_json(tmp + "/out.json")) == 3)
+    req.export_jsonl(sorted, tmp + "/out.jsonl")
+    assert(len(req.import_jsonl(tmp + "/out.jsonl")) == 3)
+    req.export_csv(sorted, ["id", "name", "grp"], tmp + "/out.csv")
+    assert(req.import_csv(tmp + "/out.csv")[0]["name"] == "Ada")
+    req.export_xml(sorted, "users", "user", tmp + "/out.xml")
+    assert(fs.read_text(tmp + "/out.xml").contains("<name>Grace</name>"))
+    let db_path = tmp + "/out.db"
+    req.export_sqlite(sorted, db_path, "scraped")
+    let db = sqlite.open(db_path)
+    let rows = sqlite.query(db, "SELECT count(*) AS c FROM scraped")
+    sqlite.close(db)
+    assert(int(rows[0]["c"]) == 3)
+    fs.remove_all(tmp)
+
+    # Browser provider hook & metrics
+    fn fake_browser(u: str, opts: map?) -> str:
+        let _ = u
+        let _ = opts
+        return "<html><body><div id='js'>Rendered</div></body></html>"
+    let bp = req.browser_provider_new("mock-cdp", fake_browser)
+    let br = req.browser_fetch_html(bp, "https://spa.example/", nil)
+    assert(req.dom_text(br["doc"], req.css_select_one(br["doc"], int(br["doc"]["root"]), "#js")) == "Rendered")
+
+    let m = req.req_metrics_new()
+    req.req_metrics_record(m, {"ok": true, "body_bytes": [1, 2, 3], "timings": {"total_ms": 12.0}})
+    assert(req.req_metrics_summary(m)["total"] == 1 and req.req_metrics_summary(m)["bytes"] == 3)

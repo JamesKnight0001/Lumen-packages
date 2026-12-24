@@ -12,7 +12,7 @@ fi
 echo "Using compiler: $LUMEN_BIN"
 "$LUMEN_BIN" --version
 
-for p in strutil testkit url csv yaml jinja markdown msgpack linmath stb_image stb_rect_pack stb_truetype imgui cgltf box2d qrcode redis postgres tiktoken lumen_web; do
+for p in strutil testkit url csv yaml jinja markdown msgpack linmath stb_image stb_rect_pack stb_truetype imgui cgltf box2d qrcode redis postgres tiktoken lumen_web lumen_requests; do
   dir="$SCRIPT_DIR/$p"
   echo ""
   echo "=== Verifying package: $p ==="

@@ -1,0 +1,574 @@
+# HTML5-tolerant DOM parser, entity encoder/decoder (UTF-8 safe across all 4 backends),
+# ID-indexed DOM navigation, inspection, manipulation, serialization, and pretty printing.
+
+import bytes
+import fs
+
+pub fn html_escape(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+pub fn encode_utf8_cp(cp: i64) -> str:
+    if cp < 0 or cp > 0x10FFFF:
+        return "?"
+    let buf = bytes.buf_new()
+    if cp <= 0x7F:
+        bytes.buf_push(buf, cp)
+    elif cp <= 0x7FF:
+        bytes.buf_push(buf, 0xC0 | (cp >> 6))
+        bytes.buf_push(buf, 0x80 | (cp & 0x3F))
+    elif cp <= 0xFFFF:
+        bytes.buf_push(buf, 0xE0 | (cp >> 12))
+        bytes.buf_push(buf, 0x80 | ((cp >> 6) & 0x3F))
+        bytes.buf_push(buf, 0x80 | (cp & 0x3F))
+    else:
+        bytes.buf_push(buf, 0xF0 | (cp >> 18))
+        bytes.buf_push(buf, 0x80 | ((cp >> 12) & 0x3F))
+        bytes.buf_push(buf, 0x80 | ((cp >> 6) & 0x3F))
+        bytes.buf_push(buf, 0x80 | (cp & 0x3F))
+    let raw = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return bytes.to_str(raw)
+
+fn parse_radix(s: str, base: i64) -> i64:
+    let digits = "0123456789abcdef"
+    let ls = s.lower()
+    if len(ls) == 0:
+        return -1
+    let v = 0
+    for i in 0..len(ls):
+        let d = digits.find(ls[i:i + 1])
+        if d < 0 or d >= base:
+            return -1
+        v = v * base + d
+    return v
+
+fn named_entity(name: str) -> str:
+    let table = {
+        "amp": 0x26, "lt": 0x3C, "gt": 0x3E, "quot": 0x22, "apos": 0x27,
+        "nbsp": 0x00A0, "copy": 0x00A9, "reg": 0x00AE, "trade": 0x2122,
+        "mdash": 0x2014, "ndash": 0x2013, "hellip": 0x2026,
+        "lsquo": 0x2018, "rsquo": 0x2019, "ldquo": 0x201C, "rdquo": 0x201D,
+        "laquo": 0x00AB, "raquo": 0x00BB, "bull": 0x2022, "middot": 0x00B7,
+        "times": 0x00D7, "divide": 0x00F7, "plusmn": 0x00B1, "deg": 0x00B0,
+        "euro": 0x20AC, "pound": 0x00A3, "yen": 0x00A5, "cent": 0x00A2,
+        "rarr": 0x2192, "larr": 0x2190, "uarr": 0x2191, "darr": 0x2193,
+        "eacute": 0x00E9, "egrave": 0x00E8, "aacute": 0x00E1,
+        "ntilde": 0x00F1, "uuml": 0x00FC, "ouml": 0x00F6,
+    }
+    if table.has(name):
+        return encode_utf8_cp(int(table[name]))
+    return ""
+
+pub fn html_unescape(s: str) -> str:
+    if not s.contains("&"):
+        return s
+    let out = ""
+    let i = 0
+    let n = len(s)
+    while i < n:
+        let amp = s[i:n].find("&")
+        if amp < 0:
+            out = out + s[i:n]
+            break
+        out = out + s[i:i + amp]
+        let pos = i + amp
+        let semi = s[pos:n].find(";")
+        if semi > 1 and semi <= 16:
+            let ent = s[pos + 1:pos + semi]
+            let rep = ""
+            if ent.starts_with("#x") or ent.starts_with("#X"):
+                let cp = parse_radix(ent[2:len(ent)], 16)
+                if cp >= 0:
+                    rep = encode_utf8_cp(cp)
+            elif ent.starts_with("#"):
+                let cp = parse_radix(ent[1:len(ent)], 10)
+                if cp >= 0:
+                    rep = encode_utf8_cp(cp)
+            else:
+                rep = named_entity(ent)
+            if len(rep) > 0:
+                out = out + rep
+                i = pos + semi + 1
+                continue
+        out = out + "&"
+        i = pos + 1
+    return out
+
+fn is_void_tag(tag: str) -> bool:
+    return tag == "area" or tag == "base" or tag == "br" or tag == "col" or tag == "embed" or tag == "hr" or tag == "img" or tag == "input" or tag == "link" or tag == "meta" or tag == "param" or tag == "source" or tag == "track" or tag == "wbr"
+
+fn is_raw_text_tag(tag: str) -> bool:
+    return tag == "script" or tag == "style" or tag == "textarea" or tag == "title"
+
+fn is_ws_char(ch: str) -> bool:
+    return ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+
+fn should_auto_close(open_tag: str, new_tag: str) -> bool:
+    if open_tag == "p" and (new_tag == "p" or new_tag == "div" or new_tag == "section" or new_tag == "article" or new_tag == "header" or new_tag == "footer" or new_tag == "main" or new_tag == "nav" or new_tag == "ul" or new_tag == "ol" or new_tag == "table" or new_tag == "h1" or new_tag == "h2" or new_tag == "h3" or new_tag == "h4" or new_tag == "h5" or new_tag == "h6"):
+        return true
+    if open_tag == "li" and new_tag == "li":
+        return true
+    if (open_tag == "td" or open_tag == "th") and (new_tag == "td" or new_tag == "th" or new_tag == "tr"):
+        return true
+    if open_tag == "tr" and new_tag == "tr":
+        return true
+    if open_tag == "option" and new_tag == "option":
+        return true
+    if open_tag == "dt" and (new_tag == "dt" or new_tag == "dd"):
+        return true
+    if open_tag == "dd" and (new_tag == "dt" or new_tag == "dd"):
+        return true
+    return false
+
+fn new_node(doc: map, kind: str, tag: str, text: str, parent_id: i64) -> i64:
+    let id = len(doc["nodes"])
+    if id >= int(doc["max_nodes"]):
+        raise "lumen_requests: HTML document exceeds max_nodes limit"
+    doc["nodes"].push({
+        "id": id,
+        "kind": kind,
+        "tag": tag,
+        "attrs": {},
+        "text": text,
+        "parent": parent_id,
+        "children": [],
+    })
+    if parent_id >= 0:
+        doc["nodes"][parent_id]["children"].push(id)
+    return id
+
+fn parse_attrs(raw: str) -> map:
+    let attrs = {}
+    let i = 0
+    let n = len(raw)
+    while i < n:
+        while i < n and is_ws_char(raw[i:i + 1]):
+            i = i + 1
+        if i >= n or raw[i:i + 1] == "/":
+            break
+        let kstart = i
+        while i < n and not is_ws_char(raw[i:i + 1]) and raw[i:i + 1] != "=" and raw[i:i + 1] != "/":
+            i = i + 1
+        let key = raw[kstart:i].lower()
+        if len(key) == 0:
+            i = i + 1
+            continue
+        while i < n and is_ws_char(raw[i:i + 1]):
+            i = i + 1
+        let val = ""
+        if i < n and raw[i:i + 1] == "=":
+            i = i + 1
+            while i < n and is_ws_char(raw[i:i + 1]):
+                i = i + 1
+            if i < n and (raw[i:i + 1] == "\"" or raw[i:i + 1] == "'"):
+                let q = raw[i:i + 1]
+                i = i + 1
+                let vstart = i
+                while i < n and raw[i:i + 1] != q:
+                    i = i + 1
+                val = html_unescape(raw[vstart:i])
+                if i < n:
+                    i = i + 1
+            else:
+                let vstart = i
+                while i < n and not is_ws_char(raw[i:i + 1]) and raw[i:i + 1] != ">":
+                    i = i + 1
+                val = html_unescape(raw[vstart:i])
+        attrs[key] = val
+    return attrs
+
+pub fn html_parse_ex(html_str: str, max_depth: i64, max_nodes: i64) -> map:
+    let doc = {"nodes": [], "root": 0, "max_nodes": max_nodes}
+    let root_id = new_node(doc, "doc", "#document", "", -1)
+    let stack = [root_id]
+    let i = 0
+    let n = len(html_str)
+
+    while i < n:
+        let lt = html_str[i:n].find("<")
+        if lt < 0:
+            let txt = html_unescape(html_str[i:n])
+            if len(txt) > 0:
+                new_node(doc, "text", "#text", txt, stack[len(stack) - 1])
+            break
+        if lt > 0:
+            let txt = html_unescape(html_str[i:i + lt])
+            if len(txt) > 0:
+                new_node(doc, "text", "#text", txt, stack[len(stack) - 1])
+        let pos = i + lt
+        if html_str[pos:n].starts_with("<!--"):
+            let ce = html_str[pos + 4:n].find("-->")
+            if ce < 0:
+                new_node(doc, "comment", "#comment", html_str[pos + 4:n], stack[len(stack) - 1])
+                break
+            new_node(doc, "comment", "#comment", html_str[pos + 4:pos + 4 + ce], stack[len(stack) - 1])
+            i = pos + 4 + ce + 3
+            continue
+        if html_str[pos:n].starts_with("<!"):
+            let gt = html_str[pos:n].find(">")
+            if gt < 0:
+                break
+            new_node(doc, "doctype", "!doctype", html_str[pos + 2:pos + gt], stack[len(stack) - 1])
+            i = pos + gt + 1
+            continue
+        if html_str[pos:n].starts_with("<?"):
+            let pe = html_str[pos:n].find("?>")
+            if pe < 0:
+                break
+            i = pos + pe + 2
+            continue
+
+        # Find closing '>' respecting quotes
+        let j = pos + 1
+        let quote = ""
+        while j < n:
+            let ch = html_str[j:j + 1]
+            if len(quote) > 0:
+                if ch == quote:
+                    quote = ""
+            elif ch == "\"" or ch == "'":
+                quote = ch
+            elif ch == ">":
+                break
+            j = j + 1
+        if j >= n:
+            new_node(doc, "text", "#text", html_str[pos:n], stack[len(stack) - 1])
+            break
+        let inside = html_str[pos + 1:j].trim()
+        i = j + 1
+        if len(inside) == 0:
+            continue
+
+        if inside.starts_with("/"):
+            let close_tag = inside[1:len(inside)].trim().lower()
+            let sp = close_tag.find(" ")
+            if sp > 0:
+                close_tag = close_tag[0:sp]
+            let found_idx = -1
+            for si in 1..len(stack):
+                let rev = len(stack) - si
+                if doc["nodes"][stack[rev]]["tag"] == close_tag:
+                    found_idx = rev
+                    break
+            if found_idx >= 1:
+                while len(stack) > found_idx:
+                    stack.pop()
+            continue
+
+        let self_close = inside.ends_with("/")
+        if self_close:
+            inside = inside[0:len(inside) - 1].trim()
+        let t_end = 0
+        while t_end < len(inside) and not is_ws_char(inside[t_end:t_end + 1]):
+            t_end = t_end + 1
+        let tag = inside[0:t_end].lower()
+        let attr_str = ""
+        if t_end < len(inside):
+            attr_str = inside[t_end:len(inside)]
+        if len(tag) == 0:
+            continue
+
+        while len(stack) > 1 and should_auto_close(doc["nodes"][stack[len(stack) - 1]]["tag"], tag):
+            stack.pop()
+
+        if len(stack) >= max_depth:
+            raise "lumen_requests: HTML nesting exceeds max_depth (" + str(max_depth) + ")"
+
+        let elem_id = new_node(doc, "elem", tag, "", stack[len(stack) - 1])
+        doc["nodes"][elem_id]["attrs"] = parse_attrs(attr_str)
+
+        if is_raw_text_tag(tag) and not self_close:
+            let close_pat = "</" + tag
+            let lower_rest = html_str[i:n].lower()
+            let rc = lower_rest.find(close_pat)
+            if rc < 0:
+                new_node(doc, "text", "#text", html_str[i:n], elem_id)
+                i = n
+            else:
+                new_node(doc, "text", "#text", html_str[i:i + rc], elem_id)
+                let gt2 = html_str[i + rc:n].find(">")
+                if gt2 >= 0:
+                    i = i + rc + gt2 + 1
+                else:
+                    i = n
+            continue
+
+        if not self_close and not is_void_tag(tag):
+            stack.push(elem_id)
+
+    return doc
+
+pub fn html_parse(html_str: str) -> map:
+    return html_parse_ex(html_str, 256, 100000)
+
+pub fn html_parse_fragment(frag_str: str) -> map:
+    return html_parse(frag_str)
+
+pub fn html_parse_file(file_path: str) -> map:
+    if not fs.is_file(file_path):
+        raise "lumen_requests: HTML file not found: " + file_path
+    return html_parse(fs.read_text(file_path))
+
+# --- DOM navigation & inspection ---
+pub fn dom_node(doc: map, node_id: i64) -> map:
+    return doc["nodes"][node_id]
+
+pub fn dom_parent(doc: map, node_id: i64) -> i64:
+    return int(doc["nodes"][node_id]["parent"])
+
+pub fn dom_children(doc: map, node_id: i64) -> list:
+    return doc["nodes"][node_id]["children"]
+
+pub fn dom_elements(doc: map, node_id: i64) -> list:
+    let out = []
+    for cid in doc["nodes"][node_id]["children"]:
+        if doc["nodes"][cid]["kind"] == "elem":
+            out.push(cid)
+    return out
+
+pub fn dom_prev_sibling(doc: map, node_id: i64) -> i64:
+    let p = dom_parent(doc, node_id)
+    if p < 0:
+        return -1
+    let chs = dom_children(doc, p)
+    let prev = -1
+    for cid in chs:
+        if cid == node_id:
+            return prev
+        if doc["nodes"][cid]["kind"] == "elem":
+            prev = cid
+    return -1
+
+pub fn dom_next_sibling(doc: map, node_id: i64) -> i64:
+    let p = dom_parent(doc, node_id)
+    if p < 0:
+        return -1
+    let chs = dom_children(doc, p)
+    let seen = false
+    for cid in chs:
+        if seen and doc["nodes"][cid]["kind"] == "elem":
+            return cid
+        if cid == node_id:
+            seen = true
+    return -1
+
+pub fn dom_ancestors(doc: map, node_id: i64) -> list:
+    let out = []
+    let cur = dom_parent(doc, node_id)
+    while cur >= 0:
+        if doc["nodes"][cur]["kind"] == "elem":
+            out.push(cur)
+        cur = dom_parent(doc, cur)
+    return out
+
+pub fn dom_descendants(doc: map, node_id: i64) -> list:
+    let out = []
+    let stack = []
+    let chs = doc["nodes"][node_id]["children"]
+    for i in 0..len(chs):
+        stack.push(chs[len(chs) - 1 - i])
+    while len(stack) > 0:
+        let cur = stack.pop()
+        if doc["nodes"][cur]["kind"] == "elem":
+            out.push(cur)
+        let sub = doc["nodes"][cur]["children"]
+        for i in 0..len(sub):
+            stack.push(sub[len(sub) - 1 - i])
+    return out
+
+pub fn dom_tag(doc: map, node_id: i64) -> str:
+    return str(doc["nodes"][node_id]["tag"])
+
+pub fn dom_attrs(doc: map, node_id: i64) -> map:
+    return doc["nodes"][node_id]["attrs"]
+
+pub fn dom_has_attr(doc: map, node_id: i64, name: str) -> bool:
+    return doc["nodes"][node_id]["attrs"].has(name.lower())
+
+pub fn dom_attr(doc: map, node_id: i64, name: str) -> str:
+    let k = name.lower()
+    if doc["nodes"][node_id]["attrs"].has(k):
+        return str(doc["nodes"][node_id]["attrs"][k])
+    return ""
+
+pub fn dom_classes(doc: map, node_id: i64) -> list:
+    let raw = dom_attr(doc, node_id, "class").trim()
+    if len(raw) == 0:
+        return []
+    let out = []
+    for part in raw.replace("\t", " ").replace("\n", " ").split(" "):
+        let t = part.trim()
+        if len(t) > 0:
+            out.push(t)
+    return out
+
+pub fn dom_text(doc: map, node_id: i64) -> str:
+    let out = ""
+    let stack = [node_id]
+    while len(stack) > 0:
+        let cur = stack.pop()
+        let nd = doc["nodes"][cur]
+        if nd["kind"] == "text":
+            out = out + str(nd["text"])
+        else:
+            let sub = nd["children"]
+            for i in 0..len(sub):
+                stack.push(sub[len(sub) - 1 - i])
+    return out
+
+pub fn dom_own_text(doc: map, node_id: i64) -> str:
+    let out = ""
+    for cid in doc["nodes"][node_id]["children"]:
+        if doc["nodes"][cid]["kind"] == "text":
+            out = out + str(doc["nodes"][cid]["text"])
+    return out
+
+# --- DOM mutation ---
+pub fn dom_create_element(doc: map, tag: str, attrs: map?) -> i64:
+    let id = new_node(doc, "elem", tag.lower(), "", -1)
+    if attrs != nil:
+        for k in attrs.keys():
+            doc["nodes"][id]["attrs"][k.lower()] = str(attrs[k])
+    return id
+
+pub fn dom_create_text(doc: map, text: str) -> i64:
+    return new_node(doc, "text", "#text", text, -1)
+
+pub fn dom_append(doc: map, parent_id: i64, child_id: i64):
+    doc["nodes"][child_id]["parent"] = parent_id
+    doc["nodes"][parent_id]["children"].push(child_id)
+
+pub fn dom_remove(doc: map, node_id: i64):
+    let p = dom_parent(doc, node_id)
+    if p < 0:
+        return
+    let kept = []
+    for cid in doc["nodes"][p]["children"]:
+        if cid != node_id:
+            kept.push(cid)
+    doc["nodes"][p]["children"] = kept
+    doc["nodes"][node_id]["parent"] = -1
+
+pub fn dom_insert_before(doc: map, parent_id: i64, new_id: i64, ref_id: i64):
+    let chs = doc["nodes"][parent_id]["children"]
+    let next_chs = []
+    let inserted = false
+    for cid in chs:
+        if cid == ref_id and not inserted:
+            next_chs.push(new_id)
+            inserted = true
+        next_chs.push(cid)
+    if not inserted:
+        next_chs.push(new_id)
+    doc["nodes"][parent_id]["children"] = next_chs
+    doc["nodes"][new_id]["parent"] = parent_id
+
+pub fn dom_replace(doc: map, old_id: i64, new_id: i64):
+    let p = dom_parent(doc, old_id)
+    if p < 0:
+        return
+    let next_chs = []
+    for cid in doc["nodes"][p]["children"]:
+        if cid == old_id:
+            next_chs.push(new_id)
+        else:
+            next_chs.push(cid)
+    doc["nodes"][p]["children"] = next_chs
+    doc["nodes"][new_id]["parent"] = p
+    doc["nodes"][old_id]["parent"] = -1
+
+pub fn dom_set_attr(doc: map, node_id: i64, name: str, val: str):
+    doc["nodes"][node_id]["attrs"][name.lower()] = val
+
+pub fn dom_remove_attr(doc: map, node_id: i64, name: str):
+    let k = name.lower()
+    if doc["nodes"][node_id]["attrs"].has(k):
+        doc["nodes"][node_id]["attrs"].remove(k)
+
+pub fn dom_set_text(doc: map, node_id: i64, text: str):
+    doc["nodes"][node_id]["children"] = []
+    let tid = dom_create_text(doc, text)
+    dom_append(doc, node_id, tid)
+
+# --- Serialization ---
+fn serialize_node(doc: map, node_id: i64, pretty: bool, depth: i64) -> str:
+    let nd = doc["nodes"][node_id]
+    let kind = nd["kind"]
+    let pad = ""
+    if pretty:
+        for _ in 0..depth:
+            pad = pad + "  "
+    let nl = ""
+    if pretty:
+        nl = "\n"
+    if kind == "doc":
+        let out = ""
+        for cid in nd["children"]:
+            out = out + serialize_node(doc, cid, pretty, 0)
+        return out
+    if kind == "doctype":
+        return "<!" + str(nd["text"]) + ">" + nl
+    if kind == "comment":
+        return pad + "<!--" + str(nd["text"]) + "-->" + nl
+    if kind == "text":
+        let t = str(nd["text"])
+        if pretty and len(t.trim()) == 0:
+            return ""
+        return pad + html_escape(t) + nl
+    let tag = str(nd["tag"])
+    let s = pad + "<" + tag
+    let attrs = nd["attrs"]
+    for k in attrs.keys():
+        s = s + " " + k + "=\"" + html_escape(str(attrs[k])) + "\""
+    if is_void_tag(tag):
+        return s + ">" + nl
+    s = s + ">"
+    let chs = nd["children"]
+    if len(chs) == 0:
+        return s + "</" + tag + ">" + nl
+    if pretty:
+        s = s + "\n"
+    for cid in chs:
+        if is_raw_text_tag(tag) and doc["nodes"][cid]["kind"] == "text":
+            s = s + str(doc["nodes"][cid]["text"])
+        else:
+            s = s + serialize_node(doc, cid, pretty, depth + 1)
+    return s + pad + "</" + tag + ">" + nl
+
+pub fn dom_outer_html(doc: map, node_id: i64) -> str:
+    return serialize_node(doc, node_id, false, 0)
+
+pub fn dom_inner_html(doc: map, node_id: i64) -> str:
+    let out = ""
+    for cid in doc["nodes"][node_id]["children"]:
+        out = out + serialize_node(doc, cid, false, 0)
+    return out
+
+pub fn dom_to_html(doc: map) -> str:
+    return serialize_node(doc, int(doc["root"]), false, 0)
+
+pub fn dom_pretty(doc: map) -> str:
+    return serialize_node(doc, int(doc["root"]), true, 0)
+
+# --- Search ---
+pub fn dom_find_all(doc: map, root_id: i64, tag: str, attrs_filter: map?) -> list:
+    let tl = tag.lower()
+    let out = []
+    for nid in dom_descendants(doc, root_id):
+        if len(tl) > 0 and tl != "*" and dom_tag(doc, nid) != tl:
+            continue
+        let ok = true
+        if attrs_filter != nil:
+            for k in attrs_filter.keys():
+                if not dom_has_attr(doc, nid, k) or dom_attr(doc, nid, k) != str(attrs_filter[k]):
+                    ok = false
+                    break
+        if ok:
+            out.push(nid)
+    return out
+
+pub fn dom_find(doc: map, root_id: i64, tag: str, attrs_filter: map?) -> i64:
+    let all = dom_find_all(doc, root_id, tag, attrs_filter)
+    if len(all) == 0:
+        return -1
+    return all[0]

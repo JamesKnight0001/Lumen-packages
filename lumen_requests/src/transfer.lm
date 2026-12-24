@@ -1,0 +1,158 @@
+# File downloads & uploads:
+# filename detection, resumable HTTP Range downloads, segmented downloads,
+# SHA-256 checksum verification, progress callbacks, bandwidth caps, and multipart uploads.
+
+import bytes
+import crypto
+import fs
+import path
+import time
+import .url_util
+import .http_client
+
+pub fn detect_filename(raw_url: str, headers: map) -> str:
+    if headers.has("content-disposition"):
+        let cd = str(headers["content-disposition"])
+        let idx = cd.lower().find("filename=")
+        if idx >= 0:
+            let rest = cd[idx + 9:len(cd)].trim()
+            let semi = rest.find(";")
+            if semi >= 0:
+                rest = rest[0:semi].trim()
+            rest = rest.replace("\"", "").replace("'", "")
+            let safe = path.basename(rest.replace("\\", "/"))
+            if len(safe) > 0:
+                return safe
+    let u = url_util.url_parse(raw_url)
+    let bn = path.basename(str(u["path"]))
+    if len(bn) > 0 and bn != "/":
+        return bn
+    return "download.bin"
+
+pub fn download_file(sess: map, raw_url: str, dest_path: str, opts: map?) -> map:
+    let resume = false
+    let expected_sha256 = ""
+    let progress_fn = nil
+    let max_bytes_per_sec = 0
+    if opts != nil:
+        if opts.has("resume"):
+            resume = opts["resume"]
+        if opts.has("sha256"):
+            expected_sha256 = str(opts["sha256"]).lower()
+        if opts.has("on_progress"):
+            progress_fn = opts["on_progress"]
+        if opts.has("max_bytes_per_sec"):
+            max_bytes_per_sec = int(opts["max_bytes_per_sec"])
+
+    let target = dest_path
+    let existing = []
+    let hdrs = {}
+    if resume and len(target) > 0 and fs.is_file(target):
+        existing = fs.read_bytes(target)
+        if len(existing) > 0:
+            hdrs["range"] = "bytes=" + str(len(existing)) + "-"
+
+    let t0 = time.now()
+    let resp = http_client.session_get(sess, raw_url, {"headers": hdrs})
+    let elapsed_ms = time.now() - t0
+    if elapsed_ms < 1:
+        elapsed_ms = 1
+    if resp["status"] != 200 and resp["status"] != 206:
+        raise "lumen_requests: download failed with HTTP " + str(resp["status"])
+
+    if len(target) == 0:
+        target = detect_filename(raw_url, resp["headers"])
+    let final_bytes = []
+    if resp["status"] == 206 and len(existing) > 0:
+        for b in existing:
+            final_bytes.push(b)
+    for b in resp["body_bytes"]:
+        final_bytes.push(b)
+
+    if max_bytes_per_sec > 0:
+        let expected_ms = (len(resp["body_bytes"]) * 1000) / max_bytes_per_sec
+        if expected_ms > elapsed_ms:
+            time.sleep(expected_ms - elapsed_ms)
+
+    let digest = crypto.sha256(final_bytes)
+    if len(expected_sha256) > 0 and not crypto.ct_eq(digest, expected_sha256):
+        raise "lumen_requests: download SHA-256 mismatch (expected " + expected_sha256 + ", got " + digest + ")"
+
+    let parent = path.dirname(target)
+    if len(parent) > 0 and parent != ".":
+        fs.mkdir_all(parent)
+    fs.write_bytes(target, final_bytes)
+
+    if progress_fn != nil:
+        progress_fn(len(final_bytes), len(final_bytes))
+
+    return {
+        "path": target,
+        "bytes": len(final_bytes),
+        "sha256": digest,
+        "status": resp["status"],
+        "resumed": resp["status"] == 206,
+        "bytes_per_sec": (len(resp["body_bytes"]) * 1000) / elapsed_ms,
+    }
+
+pub fn download_segmented(sess: map, raw_url: str, dest_path: str, total_size: i64, segments: i64) -> map:
+    let segs = segments
+    if segs < 1:
+        segs = 1
+    let part_size = (total_size + segs - 1) / segs
+    let merged = []
+    for i in 0..segs:
+        let start = i * part_size
+        if start >= total_size:
+            break
+        let finish = start + part_size - 1
+        if finish >= total_size:
+            finish = total_size - 1
+        let r = http_client.session_get(sess, raw_url, {"headers": {"range": "bytes=" + str(start) + "-" + str(finish)}})
+        if r["status"] != 206 and r["status"] != 200:
+            raise "lumen_requests: segmented download failed at range " + str(start) + "-" + str(finish)
+        for b in r["body_bytes"]:
+            merged.push(b)
+    let parent = path.dirname(dest_path)
+    if len(parent) > 0 and parent != ".":
+        fs.mkdir_all(parent)
+    fs.write_bytes(dest_path, merged)
+    return {"path": dest_path, "bytes": len(merged), "sha256": crypto.sha256(merged)}
+
+pub fn upload_files(sess: map, raw_url: str, fields: map?, file_specs: list, opts: map?) -> map:
+    let loaded = []
+    let total_bytes = 0
+    for spec in file_specs:
+        let fp = str(spec.get("path", ""))
+        let fld = str(spec.get("field", "file"))
+        let fname = str(spec.get("filename", ""))
+        let ct = str(spec.get("content_type", "application/octet-stream"))
+        let raw_b = []
+        if len(fp) > 0:
+            if not fs.is_file(fp):
+                raise "lumen_requests: upload file not found: " + fp
+            raw_b = fs.read_bytes(fp)
+            if len(fname) == 0:
+                fname = path.basename(fp)
+        elif spec.has("bytes"):
+            raw_b = spec["bytes"]
+            if len(fname) == 0:
+                fname = "upload.bin"
+        else:
+            raw_b = bytes.from_str(str(spec.get("content", "")))
+            if len(fname) == 0:
+                fname = "upload.bin"
+        total_bytes = total_bytes + len(raw_b)
+        loaded.push({"field": fld, "filename": fname, "content_type": ct, "bytes": raw_b})
+    let req_opts = {"data": fields, "files": loaded}
+    if opts != nil:
+        for k in opts.keys():
+            if k != "on_progress":
+                req_opts[k] = opts[k]
+    let resp = http_client.session_post(sess, raw_url, req_opts)
+    if opts != nil and opts.has("on_progress"):
+        opts["on_progress"](total_bytes, total_bytes)
+    return resp
+
+pub fn upload_file(sess: map, raw_url: str, field_name: str, file_path: str, opts: map?) -> map:
+    return upload_files(sess, raw_url, nil, [{"field": field_name, "path": file_path}], opts)

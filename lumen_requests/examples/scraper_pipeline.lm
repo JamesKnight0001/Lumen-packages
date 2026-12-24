@@ -1,0 +1,37 @@
+# Multi-page crawler + schema extractor + SQLite/CSV export pipeline example.
+import fs
+import os
+import lumen_requests as req
+
+fn main():
+    fn mock_web(method: str, full_url: str, hdrs: map, body: str, timeout_ms: i64) -> map:
+        let _ = method
+        let _ = hdrs
+        let _ = body
+        let _ = timeout_ms
+        if full_url == "http://docs.local/robots.txt":
+            return {"status": 200, "headers": {"content-type": "text/plain"}, "set_cookies": [], "raw_body": "User-agent: *\nDisallow: /draft/\n"}
+        if full_url == "http://docs.local/":
+            return {"status": 200, "headers": {"content-type": "text/html"}, "set_cookies": [], "raw_body": "<html><head><title>Docs</title></head><body><h1>Docs</h1><a href=\"/guide\">Guide</a><a href=\"/draft/wip\">WIP</a></body></html>"}
+        if full_url == "http://docs.local/guide":
+            return {"status": 200, "headers": {"content-type": "text/html"}, "set_cookies": [], "raw_body": "<html><head><title>Guide</title></head><body><h1>Getting Started</h1><p>Pure Lumen HTTP & scraping.</p></body></html>"}
+        return {"status": 404, "headers": {}, "set_cookies": [], "raw_body": ""}
+
+    let sess = req.session_new({"transport": mock_web})
+    fn extract_page(doc: map, resp: map) -> map:
+        return req.extract_schema(doc, {"title": {"css": "h1"}, "summary": {"css": "p", "default": ""}}, resp["url"])
+    let cr = req.crawler_new(sess, {"max_depth": 2, "allowed_domains": ["docs.local"], "extractor": extract_page})
+    req.crawler_enqueue(cr, "http://docs.local/", 0, 1)
+    let results = req.crawler_run(cr)
+
+    let rows = []
+    for it in results:
+        rows.push({"url": it["url"], "title": it["data"]["title"], "summary": it["data"]["summary"]})
+
+    let tmp = fs.temp_dir() + "/lreq_pipeline_demo"
+    fs.mkdir_all(tmp)
+    req.export_csv(rows, ["url", "title", "summary"], tmp + "/pages.csv")
+    req.export_sqlite(rows, tmp + "/pages.db", "pages")
+    print("crawled=" + str(len(rows)) + " skipped_robots=" + str(cr["stats"]["skipped_robots"]))
+    fs.remove_all(tmp)
+    req.session_close(sess)

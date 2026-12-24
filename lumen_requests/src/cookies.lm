@@ -1,0 +1,311 @@
+# RFC 6265 Cookie Jar: domain/path matching, Secure/HttpOnly/SameSite,
+# Expires/Max-Age parsing, pruning, JSON and Netscape cookies.txt serialization.
+
+import datetime
+import fs
+import json
+import .url_util
+
+pub fn jar_new() -> map:
+    return {"cookies": []}
+
+fn default_cookie_path(req_path: str) -> str:
+    if len(req_path) == 0 or not req_path.starts_with("/"):
+        return "/"
+    let last_slash = -1
+    for i in 0..len(req_path):
+        if req_path[i:i + 1] == "/":
+            last_slash = i
+    if last_slash <= 0:
+        return "/"
+    return req_path[0:last_slash]
+
+fn month_index(name: str) -> i64:
+    let m = name.lower()
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    for i in 0..len(months):
+        if m.starts_with(months[i]):
+            return i + 1
+    return 0
+
+pub fn parse_http_date_sec(raw: str) -> i64:
+    # Parses RFC 7231 IMF-fixdate, e.g. "Wed, 21 Oct 2015 07:28:00 GMT"
+    let s = raw.trim()
+    let comma = s.find(",")
+    if comma >= 0:
+        s = s[comma + 1:len(s)].trim()
+    let parts = s.replace("-", " ").split(" ")
+    let toks = []
+    for p in parts:
+        let t = p.trim()
+        if len(t) > 0:
+            toks.push(t)
+    if len(toks) < 4:
+        return 0
+    let day = int(toks[0])
+    let mon = month_index(toks[1])
+    let year = int(toks[2])
+    if year < 100:
+        year = year + 2000
+    let tparts = toks[3].split(":")
+    if len(tparts) != 3 or mon == 0 or day < 1 or day > 31:
+        return 0
+    let hh = int(tparts[0])
+    let mm = int(tparts[1])
+    let ss = int(tparts[2])
+    let ts = datetime.from_parts(year, mon, day, hh, mm, ss)
+    return int(ts)
+
+fn domain_matches(req_host: str, cookie_domain: str, host_only: bool) -> bool:
+    let h = req_host.lower()
+    let d = cookie_domain.lower()
+    if d.starts_with("."):
+        d = d[1:len(d)]
+    if h == d:
+        return true
+    if host_only:
+        return false
+    return h.ends_with("." + d)
+
+fn path_matches(req_path: str, cookie_path: str) -> bool:
+    let rp = req_path
+    if len(rp) == 0:
+        rp = "/"
+    let cp = cookie_path
+    if len(cp) == 0:
+        cp = "/"
+    if rp == cp:
+        return true
+    if rp.starts_with(cp):
+        if cp.ends_with("/"):
+            return true
+        if len(rp) > len(cp) and rp[len(cp):len(cp) + 1] == "/":
+            return true
+    return false
+
+pub fn jar_set(jar: map, name: str, value: str, opts: map?):
+    let domain = ""
+    let cpath = "/"
+    let host_only = true
+    let expires_at = 0
+    let secure = false
+    let http_only = false
+    let same_site = ""
+    if opts != nil:
+        if opts.has("domain"):
+            domain = str(opts["domain"]).lower()
+            if domain.starts_with("."):
+                domain = domain[1:len(domain)]
+                host_only = false
+        if opts.has("host_only"):
+            host_only = opts["host_only"]
+        if opts.has("path"):
+            cpath = str(opts["path"])
+        if opts.has("expires_at"):
+            expires_at = int(opts["expires_at"])
+        if opts.has("secure"):
+            secure = opts["secure"]
+        if opts.has("http_only"):
+            http_only = opts["http_only"]
+        if opts.has("same_site"):
+            same_site = str(opts["same_site"])
+    let rec = {
+        "name": name,
+        "value": value,
+        "domain": domain,
+        "path": cpath,
+        "host_only": host_only,
+        "expires_at": expires_at,
+        "secure": secure,
+        "http_only": http_only,
+        "same_site": same_site,
+    }
+    let next_list = []
+    for c in jar["cookies"]:
+        if c["name"] == name and c["domain"] == domain and c["path"] == cpath:
+            continue
+        next_list.push(c)
+    next_list.push(rec)
+    jar["cookies"] = next_list
+
+pub fn jar_parse_set_cookie(jar: map, req_url: str, set_cookie_hdr: str, now_sec: i64):
+    let u = url_util.url_parse(req_url)
+    let parts = set_cookie_hdr.split(";")
+    if len(parts) == 0:
+        return
+    let nv = parts[0].trim()
+    let eq = nv.find("=")
+    if eq <= 0:
+        return
+    let name = nv[0:eq].trim()
+    let val = nv[eq + 1:len(nv)].trim()
+    let domain = u["host"]
+    let host_only = true
+    let cpath = default_cookie_path(u["path"])
+    let expires_at = 0
+    let has_max_age = false
+    let secure = false
+    let http_only = false
+    let same_site = ""
+    let expired = false
+
+    for i in 1..len(parts):
+        let attr = parts[i].trim()
+        if len(attr) == 0:
+            continue
+        let ae = attr.find("=")
+        let ak = attr.lower()
+        let av = ""
+        if ae >= 0:
+            ak = attr[0:ae].trim().lower()
+            av = attr[ae + 1:len(attr)].trim()
+        if ak == "domain" and len(av) > 0:
+            let d = av.lower()
+            if d.starts_with("."):
+                d = d[1:len(d)]
+            if domain_matches(u["host"], d, false):
+                domain = d
+                host_only = false
+            else:
+                return
+        elif ak == "path" and av.starts_with("/"):
+            cpath = av
+        elif ak == "max-age":
+            let ma = int(av)
+            has_max_age = true
+            if ma <= 0:
+                expired = true
+            else:
+                expires_at = now_sec + ma
+        elif ak == "expires" and not has_max_age:
+            let ts = parse_http_date_sec(av)
+            if ts > 0:
+                if ts <= now_sec:
+                    expired = true
+                else:
+                    expires_at = ts
+        elif ak == "secure":
+            secure = true
+        elif ak == "httponly":
+            http_only = true
+        elif ak == "samesite":
+            same_site = av
+
+    if expired:
+        let kept = []
+        for c in jar["cookies"]:
+            if not (c["name"] == name and c["domain"] == domain and c["path"] == cpath):
+                kept.push(c)
+        jar["cookies"] = kept
+        return
+    jar_set(jar, name, val, {
+        "domain": domain,
+        "path": cpath,
+        "host_only": host_only,
+        "expires_at": expires_at,
+        "secure": secure,
+        "http_only": http_only,
+        "same_site": same_site,
+    })
+
+pub fn jar_prune_expired(jar: map, now_sec: i64) -> i64:
+    let kept = []
+    let removed = 0
+    for c in jar["cookies"]:
+        let exp = int(c["expires_at"])
+        if exp > 0 and exp <= now_sec:
+            removed = removed + 1
+        else:
+            kept.push(c)
+    jar["cookies"] = kept
+    return removed
+
+pub fn jar_get(jar: map, name: str, domain: str):
+    for c in jar["cookies"]:
+        if c["name"] == name and (len(domain) == 0 or domain_matches(domain, str(c["domain"]), c["host_only"])):
+            return c["value"]
+    return nil
+
+pub fn jar_delete(jar: map, name: str, domain: str):
+    let kept = []
+    for c in jar["cookies"]:
+        if c["name"] == name and (len(domain) == 0 or str(c["domain"]) == domain.lower()):
+            continue
+        kept.push(c)
+    jar["cookies"] = kept
+
+pub fn jar_clear(jar: map):
+    jar["cookies"] = []
+
+pub fn jar_header_for_url(jar: map, req_url: str, now_sec: i64) -> str:
+    jar_prune_expired(jar, now_sec)
+    let u = url_util.url_parse(req_url)
+    let is_https = u["scheme"] == "https" or u["scheme"] == "wss"
+    let out = ""
+    let count = 0
+    for c in jar["cookies"]:
+        if c["secure"] and not is_https:
+            continue
+        if len(str(c["domain"])) > 0 and not domain_matches(u["host"], str(c["domain"]), c["host_only"]):
+            continue
+        if not path_matches(u["path"], str(c["path"])):
+            continue
+        if count > 0:
+            out = out + "; "
+        out = out + str(c["name"]) + "=" + str(c["value"])
+        count = count + 1
+    return out
+
+pub fn jar_to_json(jar: map) -> str:
+    return json.stringify(jar["cookies"])
+
+pub fn jar_from_json(raw: str) -> map:
+    let parsed = json.parse(raw)
+    if type(parsed) != "list":
+        raise "lumen_requests: invalid cookie jar JSON"
+    return {"cookies": parsed}
+
+pub fn jar_save_file(jar: map, file_path: str):
+    fs.write_text(file_path, jar_to_json(jar))
+
+pub fn jar_load_file(file_path: str) -> map:
+    if not fs.is_file(file_path):
+        raise "lumen_requests: cookie file not found: " + file_path
+    return jar_from_json(fs.read_text(file_path))
+
+pub fn jar_to_netscape(jar: map) -> str:
+    let out = "# Netscape HTTP Cookie File\n"
+    for c in jar["cookies"]:
+        let dom = str(c["domain"])
+        let inc_sub = "TRUE"
+        if c["host_only"]:
+            inc_sub = "FALSE"
+        elif not dom.starts_with("."):
+            dom = "." + dom
+        let sec = "FALSE"
+        if c["secure"]:
+            sec = "TRUE"
+        out = out + dom + "\t" + inc_sub + "\t" + str(c["path"]) + "\t" + sec + "\t" + str(c["expires_at"]) + "\t" + str(c["name"]) + "\t" + str(c["value"]) + "\n"
+    return out
+
+pub fn jar_from_netscape(raw: str) -> map:
+    let jar = jar_new()
+    for raw_line in raw.replace("\r\n", "\n").split("\n"):
+        let line = raw_line.trim()
+        if len(line) == 0 or line.starts_with("#"):
+            continue
+        let cols = line.split("\t")
+        if len(cols) < 7:
+            continue
+        let dom = cols[0].lower()
+        let host_only = cols[1].upper() != "TRUE"
+        if dom.starts_with("."):
+            dom = dom[1:len(dom)]
+        jar_set(jar, cols[5], cols[6], {
+            "domain": dom,
+            "host_only": host_only,
+            "path": cols[2],
+            "secure": cols[3].upper() == "TRUE",
+            "expires_at": int(cols[4]),
+        })
+    return jar

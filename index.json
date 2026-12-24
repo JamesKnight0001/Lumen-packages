@@ -180,6 +180,15 @@
       "files": ["src/lib.lm", "src/config.lm", "src/logging.lm", "src/cache.lm", "src/http_proto.lm", "src/router.lm", "src/middleware.lm", "src/auth.lm", "src/template.lm", "src/static_files.lm", "src/body.lm", "src/client.lm", "src/ws.lm", "src/server.lm"],
       "sha256": "4d1e738914820c730cde06d75b5dd5a78f388a097d4cec8042143fc71c9e15fc",
       "keywords": ["web", "http", "server", "router", "rest", "openapi", "websocket", "templates", "proxy", "oauth2", "prometheus", "otel"]
+    },
+    {
+      "name": "lumen_requests",
+      "version": "0.1.0",
+      "description": "Pure-Lumen HTTP/HTTPS client, sessions, cookies, auth (Basic/Digest/JWT/OAuth1/OAuth2), HTTP/SOCKS4/SOCKS5 proxies, caching, GraphQL/SOAP/SSE/WS, HTML5/XML DOM parser, CSS/XPath selectors, structured data extraction, robots.txt & web crawler, resumable transfers, and JSON/JSONL/CSV/XML/SQLite export",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/url_util.lm", "src/cookies.lm", "src/auth.lm", "src/proxy.lm", "src/cache.lm", "src/http_wire.lm", "src/http_client.lm", "src/api_client.lm", "src/html_parser.lm", "src/selectors.lm", "src/xml_doc.lm", "src/extract.lm", "src/crawler.lm", "src/transfer.lm", "src/data_export.lm"],
+      "sha256": "fe275de46bc2a7d6bdb71db4ca71034e646aa64b1224350f94ebe3be4c72d390",
+      "keywords": ["http", "requests", "client", "scraping", "html", "css", "xpath", "xml", "crawler", "rss", "proxy", "socks5", "oauth"]
     }
   ]
 }

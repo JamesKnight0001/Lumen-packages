@@ -1,0 +1,605 @@
+# CSS selector engine and XPath 1.0 subset engine over html_parser DOM trees.
+
+import .html_parser
+
+# --- CSS Selector Engine ---
+fn split_top_level(s: str, delim: str) -> list:
+    let out = []
+    let start = 0
+    let paren = 0
+    let bracket = 0
+    let quote = ""
+    for i in 0..len(s):
+        let ch = s[i:i + 1]
+        if len(quote) > 0:
+            if ch == quote:
+                quote = ""
+        elif ch == "\"" or ch == "'":
+            quote = ch
+        elif ch == "(":
+            paren = paren + 1
+        elif ch == ")":
+            paren = paren - 1
+        elif ch == "[":
+            bracket = bracket + 1
+        elif ch == "]":
+            bracket = bracket - 1
+        elif ch == delim and paren == 0 and bracket == 0:
+            out.push(s[start:i].trim())
+            start = i + 1
+    out.push(s[start:len(s)].trim())
+    return out
+
+fn is_ident_char(ch: str) -> bool:
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "-" or ch == "_" or ch == ":"
+
+fn parse_compound(sel: str) -> map:
+    let tag = ""
+    let id_val = ""
+    let classes = []
+    let attrs = []
+    let pseudos = []
+    let i = 0
+    let n = len(sel)
+    if i < n and sel[i:i + 1] == "*":
+        tag = "*"
+        i = i + 1
+    elif i < n and is_ident_char(sel[i:i + 1]) and sel[i:i + 1] != ":":
+        let st = i
+        while i < n and is_ident_char(sel[i:i + 1]) and sel[i:i + 1] != ":":
+            i = i + 1
+        tag = sel[st:i].lower()
+    while i < n:
+        let ch = sel[i:i + 1]
+        if ch == "#":
+            i = i + 1
+            let st = i
+            while i < n and is_ident_char(sel[i:i + 1]) and sel[i:i + 1] != ":":
+                i = i + 1
+            id_val = sel[st:i]
+        elif ch == ".":
+            i = i + 1
+            let st = i
+            while i < n and is_ident_char(sel[i:i + 1]) and sel[i:i + 1] != ":":
+                i = i + 1
+            classes.push(sel[st:i])
+        elif ch == "[":
+            let rb = sel[i:n].find("]")
+            if rb < 0:
+                break
+            let inside = sel[i + 1:i + rb].trim()
+            i = i + rb + 1
+            let op = ""
+            let op_pos = -1
+            for cand in ["~=", "|=", "^=", "$=", "*=", "="]:
+                let cp = inside.find(cand)
+                if cp >= 0 and (op_pos < 0 or cp < op_pos):
+                    op = cand
+                    op_pos = cp
+            if op_pos < 0:
+                attrs.push({"name": inside.lower(), "op": "", "val": "", "ci": false})
+            else:
+                let aname = inside[0:op_pos].trim().lower()
+                let rest = inside[op_pos + len(op):len(inside)].trim()
+                let ci = false
+                if rest.ends_with(" i") or rest.ends_with(" I"):
+                    ci = true
+                    rest = rest[0:len(rest) - 2].trim()
+                if (rest.starts_with("\"") and rest.ends_with("\"")) or (rest.starts_with("'") and rest.ends_with("'")):
+                    if len(rest) >= 2:
+                        rest = rest[1:len(rest) - 1]
+                attrs.push({"name": aname, "op": op, "val": rest, "ci": ci})
+        elif ch == ":":
+            i = i + 1
+            let st = i
+            while i < n and is_ident_char(sel[i:i + 1]) and sel[i:i + 1] != ":":
+                i = i + 1
+            let pname = sel[st:i].lower()
+            let parg = ""
+            if i < n and sel[i:i + 1] == "(":
+                let depth = 1
+                i = i + 1
+                let ast = i
+                while i < n and depth > 0:
+                    let pc = sel[i:i + 1]
+                    if pc == "(":
+                        depth = depth + 1
+                    elif pc == ")":
+                        depth = depth - 1
+                    i = i + 1
+                parg = sel[ast:i - 1].trim()
+            pseudos.push({"name": pname, "arg": parg})
+        else:
+            i = i + 1
+    return {"tag": tag, "id": id_val, "classes": classes, "attrs": attrs, "pseudos": pseudos}
+
+fn tokenize_chain(sel: str) -> list:
+    let parts = []
+    let i = 0
+    let n = len(sel)
+    let comb = " "
+    while i < n:
+        while i < n and (sel[i:i + 1] == " " or sel[i:i + 1] == "\t" or sel[i:i + 1] == "\n"):
+            i = i + 1
+        if i >= n:
+            break
+        let ch = sel[i:i + 1]
+        if ch == ">" or ch == "+" or ch == "~":
+            comb = ch
+            i = i + 1
+            while i < n and sel[i:i + 1] == " ":
+                i = i + 1
+        let st = i
+        let paren = 0
+        let bracket = 0
+        let quote = ""
+        while i < n:
+            let c = sel[i:i + 1]
+            if len(quote) > 0:
+                if c == quote:
+                    quote = ""
+            elif c == "\"" or c == "'":
+                quote = c
+            elif c == "(":
+                paren = paren + 1
+            elif c == ")":
+                paren = paren - 1
+            elif c == "[":
+                bracket = bracket + 1
+            elif c == "]":
+                bracket = bracket - 1
+            elif paren == 0 and bracket == 0 and (c == " " or c == "\t" or c == ">" or c == "+" or c == "~"):
+                break
+            i = i + 1
+        let seg = sel[st:i].trim()
+        if len(seg) > 0:
+            parts.push({"comb": comb, "sel": parse_compound(seg)})
+            comb = " "
+    return parts
+
+fn nth_matches(idx1: i64, arg: str) -> bool:
+    let a = arg.trim().lower()
+    if a == "odd":
+        return (idx1 % 2) == 1
+    if a == "even":
+        return (idx1 % 2) == 0
+    let ni = a.find("n")
+    if ni < 0:
+        return idx1 == int(a)
+    let step_s = a[0:ni].replace(" ", "")
+    let step = 1
+    if step_s == "-":
+        step = -1
+    elif len(step_s) > 0 and step_s != "+":
+        step = int(step_s)
+    let off_s = a[ni + 1:len(a)].replace(" ", "")
+    let off = 0
+    if len(off_s) > 0:
+        off = int(off_s)
+    if step == 0:
+        return idx1 == off
+    let diff = idx1 - off
+    if step > 0:
+        return diff >= 0 and (diff % step) == 0
+    return diff <= 0 and ((-diff) % (-step)) == 0
+
+fn elem_index_info(doc: map, nid: i64) -> map:
+    let p = html_parser.dom_parent(doc, nid)
+    if p < 0:
+        return {"pos": 1, "total": 1, "type_pos": 1, "type_total": 1}
+    let sibs = html_parser.dom_elements(doc, p)
+    let my_tag = html_parser.dom_tag(doc, nid)
+    let pos = 0
+    let tpos = 0
+    let ttot = 0
+    for i in 0..len(sibs):
+        let s = sibs[i]
+        if html_parser.dom_tag(doc, s) == my_tag:
+            ttot = ttot + 1
+            if s == nid:
+                tpos = ttot
+        if s == nid:
+            pos = i + 1
+    return {"pos": pos, "total": len(sibs), "type_pos": tpos, "type_total": ttot}
+
+fn match_attr(doc: map, nid: i64, spec: map) -> bool:
+    let name = str(spec["name"])
+    if not html_parser.dom_has_attr(doc, nid, name):
+        return false
+    let op = str(spec["op"])
+    if len(op) == 0:
+        return true
+    let actual = html_parser.dom_attr(doc, nid, name)
+    let want = str(spec["val"])
+    if spec["ci"]:
+        actual = actual.lower()
+        want = want.lower()
+    if op == "=":
+        return actual == want
+    if op == "^=":
+        return actual.starts_with(want)
+    if op == "$=":
+        return actual.ends_with(want)
+    if op == "*=":
+        return actual.contains(want)
+    if op == "|=":
+        return actual == want or actual.starts_with(want + "-")
+    if op == "~=":
+        for tok in actual.split(" "):
+            if tok == want:
+                return true
+        return false
+    return false
+
+fn match_pseudo(doc: map, nid: i64, spec: map) -> bool:
+    let name = str(spec["name"])
+    let arg = str(spec["arg"])
+    if name == "first-child":
+        return elem_index_info(doc, nid)["pos"] == 1
+    if name == "last-child":
+        let info = elem_index_info(doc, nid)
+        return info["pos"] == info["total"]
+    if name == "only-child":
+        return elem_index_info(doc, nid)["total"] == 1
+    if name == "nth-child":
+        return nth_matches(elem_index_info(doc, nid)["pos"], arg)
+    if name == "nth-last-child":
+        let info = elem_index_info(doc, nid)
+        return nth_matches(info["total"] - info["pos"] + 1, arg)
+    if name == "first-of-type":
+        return elem_index_info(doc, nid)["type_pos"] == 1
+    if name == "last-of-type":
+        let info = elem_index_info(doc, nid)
+        return info["type_pos"] == info["type_total"]
+    if name == "empty":
+        return len(html_parser.dom_children(doc, nid)) == 0
+    if name == "checked":
+        return html_parser.dom_has_attr(doc, nid, "checked")
+    if name == "disabled":
+        return html_parser.dom_has_attr(doc, nid, "disabled")
+    if name == "enabled":
+        return not html_parser.dom_has_attr(doc, nid, "disabled")
+    if name == "contains":
+        let needle = arg
+        if (needle.starts_with("\"") and needle.ends_with("\"")) or (needle.starts_with("'") and needle.ends_with("'")):
+            if len(needle) >= 2:
+                needle = needle[1:len(needle) - 1]
+        return html_parser.dom_text(doc, nid).contains(needle)
+    if name == "not":
+        return not node_matches_css(doc, nid, arg)
+    if name == "has":
+        return len(css_select(doc, nid, arg)) > 0
+    return false
+
+fn match_compound(doc: map, nid: i64, comp: map) -> bool:
+    if html_parser.dom_node(doc, nid)["kind"] != "elem":
+        return false
+    let tag = str(comp["tag"])
+    if len(tag) > 0 and tag != "*" and html_parser.dom_tag(doc, nid) != tag:
+        return false
+    let want_id = str(comp["id"])
+    if len(want_id) > 0 and html_parser.dom_attr(doc, nid, "id") != want_id:
+        return false
+    if len(comp["classes"]) > 0:
+        let cls = html_parser.dom_classes(doc, nid)
+        for wc in comp["classes"]:
+            let found = false
+            for c in cls:
+                if c == wc:
+                    found = true
+            if not found:
+                return false
+    for aspec in comp["attrs"]:
+        if not match_attr(doc, nid, aspec):
+            return false
+    for pspec in comp["pseudos"]:
+        if not match_pseudo(doc, nid, pspec):
+            return false
+    return true
+
+fn match_chain(doc: map, nid: i64, chain: list, idx: i64) -> bool:
+    if not match_compound(doc, nid, chain[idx]["sel"]):
+        return false
+    if idx == 0:
+        return true
+    let comb = str(chain[idx]["comb"])
+    if comb == ">":
+        let p = html_parser.dom_parent(doc, nid)
+        return p >= 0 and match_chain(doc, p, chain, idx - 1)
+    if comb == "+":
+        let prev = html_parser.dom_prev_sibling(doc, nid)
+        return prev >= 0 and match_chain(doc, prev, chain, idx - 1)
+    if comb == "~":
+        let cur = html_parser.dom_prev_sibling(doc, nid)
+        while cur >= 0:
+            if match_chain(doc, cur, chain, idx - 1):
+                return true
+            cur = html_parser.dom_prev_sibling(doc, cur)
+        return false
+    for anc in html_parser.dom_ancestors(doc, nid):
+        if match_chain(doc, anc, chain, idx - 1):
+            return true
+    return false
+
+fn node_matches_css(doc: map, nid: i64, selector: str) -> bool:
+    for part in split_top_level(selector, ","):
+        if len(part) == 0:
+            continue
+        let chain = tokenize_chain(part)
+        if len(chain) > 0 and match_chain(doc, nid, chain, len(chain) - 1):
+            return true
+    return false
+
+pub fn css_matches(doc: map, node_id: i64, selector: str) -> bool:
+    return node_matches_css(doc, node_id, selector)
+
+pub fn css_select(doc: map, root_id: i64, selector: str) -> list:
+    let groups = split_top_level(selector, ",")
+    let chains = []
+    for g in groups:
+        if len(g) > 0:
+            let ch = tokenize_chain(g)
+            if len(ch) > 0:
+                chains.push(ch)
+    let out = []
+    let seen = {}
+    for nid in html_parser.dom_descendants(doc, root_id):
+        for ch in chains:
+            if match_chain(doc, nid, ch, len(ch) - 1):
+                let k = str(nid)
+                if not seen.has(k):
+                    seen[k] = true
+                    out.push(nid)
+                break
+    return out
+
+pub fn css_select_one(doc: map, root_id: i64, selector: str) -> i64:
+    let all = css_select(doc, root_id, selector)
+    if len(all) == 0:
+        return -1
+    return all[0]
+
+# --- XPath 1.0 Subset Engine ---
+fn split_xpath_steps(expr: str) -> list:
+    let steps = []
+    let i = 0
+    let n = len(expr)
+    while i < n:
+        let axis = "child"
+        let desc = false
+        if expr[i:n].starts_with("//"):
+            desc = true
+            i = i + 2
+        elif expr[i:n].starts_with("/"):
+            i = i + 1
+        if i >= n:
+            break
+        let st = i
+        let br = 0
+        let pr = 0
+        let q = ""
+        while i < n:
+            let c = expr[i:i + 1]
+            if len(q) > 0:
+                if c == q:
+                    q = ""
+            elif c == "\"" or c == "'":
+                q = c
+            elif c == "[":
+                br = br + 1
+            elif c == "]":
+                br = br - 1
+            elif c == "(":
+                pr = pr + 1
+            elif c == ")":
+                pr = pr - 1
+            elif c == "/" and br == 0 and pr == 0:
+                break
+            i = i + 1
+        let raw = expr[st:i].trim()
+        if len(raw) == 0:
+            continue
+        let preds = []
+        let bpos = raw.find("[")
+        let head = raw
+        if bpos >= 0:
+            head = raw[0:bpos].trim()
+            let pi = bpos
+            while pi < len(raw):
+                if raw[pi:pi + 1] != "[":
+                    break
+                let d = 1
+                let pst = pi + 1
+                pi = pi + 1
+                let pq = ""
+                while pi < len(raw) and d > 0:
+                    let pc = raw[pi:pi + 1]
+                    if len(pq) > 0:
+                        if pc == pq:
+                            pq = ""
+                    elif pc == "\"" or pc == "'":
+                        pq = pc
+                    elif pc == "[":
+                        d = d + 1
+                    elif pc == "]":
+                        d = d - 1
+                    pi = pi + 1
+                preds.push(raw[pst:pi - 1].trim())
+        let col2 = head.find("::")
+        if col2 >= 0:
+            axis = head[0:col2].trim().lower()
+            head = head[col2 + 2:len(head)].trim()
+        steps.push({"desc": desc, "axis": axis, "test": head, "preds": preds})
+    return steps
+
+fn strip_quotes(s: str) -> str:
+    let t = s.trim()
+    if (t.starts_with("'") and t.ends_with("'")) or (t.starts_with("\"") and t.ends_with("\"")):
+        if len(t) >= 2:
+            return t[1:len(t) - 1]
+    return t
+
+fn xpath_eval_val(doc: map, nid: i64, expr: str) -> str:
+    let e = expr.trim()
+    if (e.starts_with("'") and e.ends_with("'")) or (e.starts_with("\"") and e.ends_with("\"")):
+        return strip_quotes(e)
+    if e.starts_with("@"):
+        return html_parser.dom_attr(doc, nid, e[1:len(e)])
+    if e == "text()" or e == ".":
+        return html_parser.dom_text(doc, nid)
+    let sub = html_parser.dom_find(doc, nid, e, nil)
+    if sub >= 0:
+        return html_parser.dom_text(doc, sub)
+    return ""
+
+fn eval_xpath_pred(doc: map, nid: i64, pos1: i64, total: i64, pred: str) -> bool:
+    let p = pred.trim()
+    if p.contains(" or "):
+        for sub in p.split(" or "):
+            if eval_xpath_pred(doc, nid, pos1, total, sub):
+                return true
+        return false
+    if p.contains(" and "):
+        for sub in p.split(" and "):
+            if not eval_xpath_pred(doc, nid, pos1, total, sub):
+                return false
+        return true
+    if p.starts_with("not(") and p.ends_with(")"):
+        return not eval_xpath_pred(doc, nid, pos1, total, p[4:len(p) - 1])
+    if p == "last()":
+        return pos1 == total
+    if p.starts_with("position()<="):
+        return pos1 <= int(p[12:len(p)].trim())
+    if p.starts_with("position()<"):
+        return pos1 < int(p[11:len(p)].trim())
+    if p.starts_with("position()>="):
+        return pos1 >= int(p[12:len(p)].trim())
+    if p.starts_with("position()>"):
+        return pos1 > int(p[11:len(p)].trim())
+    if p.starts_with("position()="):
+        return pos1 == int(p[11:len(p)].trim())
+    if p.starts_with("contains(") and p.ends_with(")"):
+        let args = split_top_level(p[9:len(p) - 1], ",")
+        if len(args) == 2:
+            return xpath_eval_val(doc, nid, args[0]).contains(xpath_eval_val(doc, nid, args[1]))
+    if p.starts_with("starts-with(") and p.ends_with(")"):
+        let args = split_top_level(p[12:len(p) - 1], ",")
+        if len(args) == 2:
+            return xpath_eval_val(doc, nid, args[0]).starts_with(xpath_eval_val(doc, nid, args[1]))
+    let ne = p.find("!=")
+    if ne >= 0:
+        return xpath_eval_val(doc, nid, p[0:ne]) != xpath_eval_val(doc, nid, p[ne + 2:len(p)])
+    let eq = p.find("=")
+    if eq >= 0:
+        return xpath_eval_val(doc, nid, p[0:eq]) == xpath_eval_val(doc, nid, p[eq + 1:len(p)])
+    if p.starts_with("@"):
+        return html_parser.dom_has_attr(doc, nid, p[1:len(p)])
+    let is_num = len(p) > 0
+    for i in 0..len(p):
+        let ch = p[i:i + 1]
+        if ch < "0" or ch > "9":
+            is_num = false
+    if is_num:
+        return pos1 == int(p)
+    return html_parser.dom_find(doc, nid, p, nil) >= 0
+
+fn step_candidates(doc: map, cur_id: i64, step: map) -> list:
+    let axis = str(step["axis"])
+    let test = str(step["test"])
+    if test == ".":
+        return [cur_id]
+    if test == "..":
+        let p = html_parser.dom_parent(doc, cur_id)
+        if p >= 0:
+            return [p]
+        return []
+    if axis == "parent":
+        let p = html_parser.dom_parent(doc, cur_id)
+        if p >= 0 and (test == "*" or html_parser.dom_tag(doc, p) == test.lower()):
+            return [p]
+        return []
+    if axis == "ancestor":
+        let out = []
+        for a in html_parser.dom_ancestors(doc, cur_id):
+            if test == "*" or html_parser.dom_tag(doc, a) == test.lower():
+                out.push(a)
+        return out
+    if axis == "following-sibling":
+        let out = []
+        let nx = html_parser.dom_next_sibling(doc, cur_id)
+        while nx >= 0:
+            if test == "*" or html_parser.dom_tag(doc, nx) == test.lower():
+                out.push(nx)
+            nx = html_parser.dom_next_sibling(doc, nx)
+        return out
+    if axis == "preceding-sibling":
+        let out = []
+        let pr = html_parser.dom_prev_sibling(doc, cur_id)
+        while pr >= 0:
+            if test == "*" or html_parser.dom_tag(doc, pr) == test.lower():
+                out.push(pr)
+            pr = html_parser.dom_prev_sibling(doc, pr)
+        return out
+    let pool = []
+    if step["desc"] or axis == "descendant":
+        pool = html_parser.dom_descendants(doc, cur_id)
+    else:
+        pool = html_parser.dom_elements(doc, cur_id)
+    if test == "*" or test == "node()":
+        return pool
+    let tl = test.lower()
+    let out = []
+    for nid in pool:
+        if html_parser.dom_tag(doc, nid) == tl:
+            out.push(nid)
+    return out
+
+pub fn xpath_select(doc: map, root_id: i64, expr: str) -> list:
+    let branches = split_top_level(expr, "|")
+    let final_out = []
+    let seen = {}
+    for br in branches:
+        let steps = split_xpath_steps(br)
+        let current = [root_id]
+        let is_attr_or_text = false
+        for s_idx in 0..len(steps):
+            let st = steps[s_idx]
+            let test = str(st["test"])
+            if test.starts_with("@"):
+                let aname = test[1:len(test)]
+                for nid in current:
+                    if html_parser.dom_has_attr(doc, nid, aname):
+                        final_out.push(html_parser.dom_attr(doc, nid, aname))
+                is_attr_or_text = true
+                break
+            if test == "text()":
+                for nid in current:
+                    final_out.push(html_parser.dom_text(doc, nid))
+                is_attr_or_text = true
+                break
+            let nxt = []
+            for nid in current:
+                let cands = step_candidates(doc, nid, st)
+                for pi in 0..len(cands):
+                    let cid = cands[pi]
+                    let ok = true
+                    for pred in st["preds"]:
+                        if not eval_xpath_pred(doc, cid, pi + 1, len(cands), str(pred)):
+                            ok = false
+                            break
+                    if ok:
+                        nxt.push(cid)
+            current = nxt
+        if not is_attr_or_text:
+            for nid in current:
+                let k = str(nid)
+                if not seen.has(k):
+                    seen[k] = true
+                    final_out.push(nid)
+    return final_out
+
+pub fn xpath_select_one(doc: map, root_id: i64, expr: str):
+    let res = xpath_select(doc, root_id, expr)
+    if len(res) == 0:
+        return nil
+    return res[0]

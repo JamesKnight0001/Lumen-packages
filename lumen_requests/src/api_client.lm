@@ -1,0 +1,251 @@
+# High-level API client helpers: REST client, GraphQL, SOAP, pagination (offset/cursor/Link),
+# Server-Sent Events (SSE) parser, WebSocket client wrappers, batch & parallel requests.
+
+import json
+import thread
+import ws
+import .url_util
+import .http_client
+
+pub fn api_client_new(base_url: str, opts: map?) -> map:
+    let sopts = {"base_url": base_url, "headers": {"accept": "application/json"}}
+    if opts != nil:
+        for k in opts.keys():
+            sopts[k] = opts[k]
+    return http_client.session_new(sopts)
+
+pub fn api_call(cli: map, method: str, endpoint: str, opts: map?) -> map:
+    return http_client.session_request(cli, method, endpoint, opts)
+
+pub fn api_get(cli: map, endpoint: str, params: map?) -> map:
+    let opts = {}
+    if params != nil:
+        opts["params"] = params
+    return api_call(cli, "GET", endpoint, opts)
+
+pub fn api_post(cli: map, endpoint: str, payload) -> map:
+    return api_call(cli, "POST", endpoint, {"json": payload})
+
+pub fn api_put(cli: map, endpoint: str, payload) -> map:
+    return api_call(cli, "PUT", endpoint, {"json": payload})
+
+pub fn api_patch(cli: map, endpoint: str, payload) -> map:
+    return api_call(cli, "PATCH", endpoint, {"json": payload})
+
+pub fn api_delete(cli: map, endpoint: str) -> map:
+    return api_call(cli, "DELETE", endpoint, nil)
+
+# --- GraphQL ---
+pub fn graphql_query(cli: map, endpoint: str, query: str, variables: map?) -> map:
+    let body = {"query": query}
+    if variables != nil:
+        body["variables"] = variables
+    let resp = api_call(cli, "POST", endpoint, {"json": body})
+    let parsed = json.parse(resp["body"])
+    return {
+        "status": resp["status"],
+        "data": parsed.get("data", nil),
+        "errors": parsed.get("errors", []),
+        "response": resp,
+    }
+
+# --- SOAP ---
+pub fn soap_envelope(body_xml: str, soap_ns: str) -> str:
+    let ns = soap_ns
+    if len(ns) == 0:
+        ns = "http://schemas.xmlsoap.org/soap/envelope/"
+    return "<?xml version=\"1.0\" encoding=\"utf-8\"?><soap:Envelope xmlns:soap=\"" + ns + "\"><soap:Body>" + body_xml + "</soap:Body></soap:Envelope>"
+
+pub fn soap_call(cli: map, endpoint: str, soap_action: str, body_xml: str) -> map:
+    let env = soap_envelope(body_xml, "")
+    return api_call(cli, "POST", endpoint, {
+        "headers": {"content-type": "text/xml; charset=utf-8", "soapaction": soap_action},
+        "body": env,
+    })
+
+# --- Pagination ---
+pub fn parse_link_header(link_hdr: str) -> map:
+    let out = {}
+    for part in link_hdr.split(","):
+        let segs = part.split(";")
+        if len(segs) < 2:
+            continue
+        let raw_u = segs[0].trim()
+        if raw_u.starts_with("<") and raw_u.ends_with(">"):
+            raw_u = raw_u[1:len(raw_u) - 1]
+        for i in 1..len(segs):
+            let prm = segs[i].trim()
+            if prm.lower().starts_with("rel="):
+                let rel = prm[4:len(prm)].trim().replace("\"", "").replace("'", "")
+                out[rel] = raw_u
+    return out
+
+pub fn paginate_offset(cli: map, endpoint: str, items_key: str, limit: i64, max_pages: i64) -> list:
+    let all = []
+    let offset = 0
+    for _ in 0..max_pages:
+        let r = api_get(cli, endpoint, {"limit": limit, "offset": offset})
+        if not r["ok"]:
+            break
+        let data = json.parse(r["body"])
+        let batch = []
+        if type(data) == "list":
+            batch = data
+        elif type(data) == "map" and data.has(items_key):
+            batch = data[items_key]
+        if len(batch) == 0:
+            break
+        for it in batch:
+            all.push(it)
+        if len(batch) < limit:
+            break
+        offset = offset + limit
+    return all
+
+pub fn paginate_cursor(cli: map, endpoint: str, items_key: str, cursor_key: str, cursor_param: str, max_pages: i64) -> list:
+    let all = []
+    let cursor = ""
+    for page in 0..max_pages:
+        let prms = {}
+        if page > 0 and len(cursor) > 0:
+            prms[cursor_param] = cursor
+        let r = api_get(cli, endpoint, prms)
+        if not r["ok"]:
+            break
+        let data = json.parse(r["body"])
+        if type(data) != "map" or not data.has(items_key):
+            break
+        for it in data[items_key]:
+            all.push(it)
+        let nxt = data.get(cursor_key, nil)
+        if nxt == nil or len(str(nxt)) == 0:
+            break
+        cursor = str(nxt)
+    return all
+
+pub fn paginate_link(cli: map, start_url: str, items_key: str, max_pages: i64) -> list:
+    let all = []
+    let cur = start_url
+    for _ in 0..max_pages:
+        let r = api_get(cli, cur, nil)
+        if not r["ok"]:
+            break
+        let data = json.parse(r["body"])
+        if type(data) == "list":
+            for it in data:
+                all.push(it)
+        elif type(data) == "map" and data.has(items_key):
+            for it in data[items_key]:
+                all.push(it)
+        let links = parse_link_header(str(r["headers"].get("link", "")))
+        if not links.has("next"):
+            break
+        cur = url_util.url_resolve(r["url"], str(links["next"]))
+    return all
+
+# --- Server-Sent Events (SSE) ---
+pub fn sse_parse_stream(raw: str) -> list:
+    let events = []
+    let ev_name = "message"
+    let ev_id = ""
+    let data_lines = []
+    let retry_ms = 0
+    for raw_line in raw.replace("\r\n", "\n").split("\n"):
+        if len(raw_line) == 0:
+            if len(data_lines) > 0:
+                let d = ""
+                for i in 0..len(data_lines):
+                    if i > 0:
+                        d = d + "\n"
+                    d = d + data_lines[i]
+                events.push({"event": ev_name, "id": ev_id, "data": d, "retry": retry_ms})
+            ev_name = "message"
+            ev_id = ""
+            data_lines = []
+            retry_ms = 0
+            continue
+        if raw_line.starts_with(":"):
+            continue
+        let col = raw_line.find(":")
+        let fld = raw_line
+        let val = ""
+        if col >= 0:
+            fld = raw_line[0:col]
+            val = raw_line[col + 1:len(raw_line)]
+            if val.starts_with(" "):
+                val = val[1:len(val)]
+        if fld == "event":
+            ev_name = val
+        elif fld == "data":
+            data_lines.push(val)
+        elif fld == "id":
+            ev_id = val
+        elif fld == "retry":
+            retry_ms = int(val)
+    if len(data_lines) > 0:
+        let d = ""
+        for i in 0..len(data_lines):
+            if i > 0:
+                d = d + "\n"
+            d = d + data_lines[i]
+        events.push({"event": ev_name, "id": ev_id, "data": d, "retry": retry_ms})
+    return events
+
+pub fn sse_get(cli: map, url: str) -> list:
+    let r = api_call(cli, "GET", url, {"headers": {"accept": "text/event-stream"}})
+    return sse_parse_stream(r["body"])
+
+# --- WebSocket client wrappers (Lumen stdlib ws) ---
+pub fn ws_client_connect(url_str: str) -> i64:
+    return ws.connect(url_str)
+
+pub fn ws_client_send_text(handle: i64, msg: str):
+    ws.send_text(handle, msg)
+
+pub fn ws_client_send_binary(handle: i64, data: list):
+    ws.send_binary(handle, data)
+
+pub fn ws_client_recv(handle: i64):
+    return ws.recv(handle)
+
+pub fn ws_client_close(handle: i64):
+    ws.close(handle)
+
+# --- Batch & parallel requests ---
+pub fn batch_request(sess: map, specs: list) -> list:
+    let out = []
+    for sp in specs:
+        let m = str(sp.get("method", "GET"))
+        let u = str(sp["url"])
+        let opts = sp.get("opts", nil)
+        try:
+            let r = http_client.session_request(sess, m, u, opts)
+            out.push({"ok": true, "response": r, "error": ""})
+        catch e:
+            out.push({"ok": false, "response": nil, "error": str(e)})
+    return out
+
+# Native LLVM/ASM parallel batch using OS threads (thread.spawn takes 2 args).
+pub fn parallel_request(specs: list) -> list:
+    let n = len(specs)
+    let results = []
+    let handles = []
+    for i in 0..n:
+        results.push({"ok": false, "response": nil, "error": "not run"})
+    for i in 0..n:
+        let sp = specs[i]
+        fn run_one(idx: i64):
+            let s = http_client.session_new(nil)
+            let m = str(sp.get("method", "GET"))
+            let u = str(sp["url"])
+            let opts = sp.get("opts", nil)
+            try:
+                let r = http_client.session_request(s, m, u, opts)
+                results[idx] = {"ok": true, "response": r, "error": ""}
+            catch e:
+                results[idx] = {"ok": false, "response": nil, "error": str(e)}
+            http_client.session_close(s)
+        handles.push(thread.spawn(run_one, i))
+    for h in handles:
+        thread.join(h)
+    return results

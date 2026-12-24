@@ -1,0 +1,112 @@
+import lumen_requests as req
+
+@test
+fn test_html_entities_dom_navigation_and_mutation():
+    # UTF-8 entities (safe across interp/vm/llvm/asm — no chr(>127))
+    let decoded = req.html_unescape("Caf&eacute; &copy; 2026 &#x2014; &#65;&amp;B")
+    assert(decoded.contains("A&B"))
+    assert(decoded.contains("Caf"))
+    assert(len(decoded) > 20)
+
+    # Malformed HTML5 recovery (auto-closed <p>, <li>, void tags, raw <script>)
+    let raw = "<!DOCTYPE html><html><head><title>Test &amp; Demo</title></head><body><div id=\"main\" class=\"wrap hero\"><p>First<p>Second<ul><li>One<li>Two</ul><img src=\"/a.png\" alt=\"pic\"><script>if (1 < 2 && 3 > 0) {}</script></div></body></html>"
+    let doc = req.html_parse(raw)
+    let root = int(doc["root"])
+    let ps = req.dom_find_all(doc, root, "p", nil)
+    assert(len(ps) == 2 and req.dom_text(doc, ps[0]) == "First" and req.dom_text(doc, ps[1]) == "Second")
+    let lis = req.dom_find_all(doc, root, "li", nil)
+    assert(len(lis) == 2)
+    let scr = req.dom_find(doc, root, "script", nil)
+    assert(req.dom_text(doc, scr).contains("1 < 2 && 3 > 0"))
+
+    # Sibling navigation & mutation
+    assert(req.dom_next_sibling(doc, ps[0]) == ps[1])
+    assert(req.dom_prev_sibling(doc, ps[1]) == ps[0])
+    let main_div = req.dom_find(doc, root, "div", {"id": "main"})
+    let badge = req.dom_create_element(doc, "span", {"class": "badge"})
+    req.dom_append(doc, badge, req.dom_create_text(doc, "NEW"))
+    req.dom_insert_before(doc, main_div, badge, ps[0])
+    assert(req.dom_elements(doc, main_div)[0] == badge)
+    req.dom_set_attr(doc, badge, "data-x", "1")
+    assert(req.dom_attr(doc, badge, "data-x") == "1")
+    req.dom_remove(doc, ps[1])
+    assert(len(req.dom_find_all(doc, root, "p", nil)) == 1)
+    let pretty = req.dom_pretty(doc)
+    assert(pretty.contains("<span") and pretty.contains("NEW"))
+
+    # Hostile nesting limit
+    let deep = ""
+    for _ in 0..40:
+        deep = deep + "<div>"
+    let hit_limit = false
+    try:
+        req.html_parse_ex(deep, 10, 1000)
+    catch e:
+        hit_limit = true
+    assert(hit_limit)
+
+@test
+fn test_css_and_xpath_selectors():
+    let html = "<html><body><nav><a href=\"/home\" class=\"nav active\">Home</a><a href=\"/docs\" class=\"nav\">Docs</a></nav><main id=\"app\"><article data-cat=\"tech-news\"><h2>Alpha</h2><p class=\"lead\">Hello World</p><p>Second</p><span class=\"empty\"></span></article><ul class=\"list\"><li>A</li><li>B</li><li>C</li><li>D</li></ul></main></body></html>"
+    let doc = req.html_parse(html)
+    let root = int(doc["root"])
+
+    assert(len(req.css_select(doc, root, "nav > a.nav")) == 2)
+    assert(len(req.css_select(doc, root, "a.active[href^='/h']")) == 1)
+    assert(len(req.css_select(doc, root, "article[data-cat|='tech']")) == 1)
+    assert(len(req.css_select(doc, root, "h2 + p.lead")) == 1)
+    assert(len(req.css_select(doc, root, "h2 ~ p")) == 2)
+    assert(len(req.css_select(doc, root, "ul.list li:nth-child(even)")) == 2)
+    assert(req.dom_text(doc, req.css_select_one(doc, root, "ul.list li:first-child")) == "A")
+    assert(req.dom_text(doc, req.css_select_one(doc, root, "ul.list li:last-child")) == "D")
+    assert(len(req.css_select(doc, root, "span:empty")) == 1)
+    assert(len(req.css_select(doc, root, "a:not(.active)")) == 1)
+    assert(len(req.css_select(doc, root, "article:has(h2)")) == 1)
+    assert(len(req.css_select(doc, root, "p:contains('Hello')")) == 1)
+
+    # XPath 1.0 subset
+    let hrefs = req.xpath_select(doc, root, "//nav/a[@class='nav']/@href")
+    assert(len(hrefs) == 1 and hrefs[0] == "/docs")
+    let h2s = req.xpath_select(doc, root, "//article/h2/text()")
+    assert(len(h2s) == 1 and h2s[0] == "Alpha")
+    let second_li = req.xpath_select_one(doc, root, "//ul[@class='list']/li[2]")
+    assert(req.dom_text(doc, second_li) == "B")
+    let last_li = req.xpath_select_one(doc, root, "//ul/li[last()]")
+    assert(req.dom_text(doc, last_li) == "D")
+    let lead_p = req.xpath_select(doc, root, "//p[contains(text(),'Hello')]")
+    assert(len(lead_p) == 1)
+    let union_res = req.xpath_select(doc, root, "//h2 | //span")
+    assert(len(union_res) == 2)
+    let sibs = req.xpath_select(doc, root, "//h2/following-sibling::p")
+    assert(len(sibs) == 2)
+
+@test
+fn test_xml_xxe_guard_namespaces_feeds_and_sitemaps():
+    # XXE rejection
+    let xxe = false
+    try:
+        req.xml_parse("<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><foo>&xxe;</foo>")
+    catch e:
+        xxe = true
+    assert(xxe)
+
+    # Namespaces + CDATA
+    let ns_doc = req.xml_parse("<root xmlns:bk=\"http://books.example/ns\"><bk:item><![CDATA[a < b]]></bk:item></root>")
+    let item = req.dom_find(ns_doc, int(ns_doc["root"]), "bk:item", nil)
+    let ns = req.dom_namespace(ns_doc, item)
+    assert(ns["prefix"] == "bk" and ns["local"] == "item" and ns["uri"] == "http://books.example/ns")
+    assert(req.dom_text(ns_doc, item) == "a < b")
+
+    # RSS 2.0
+    let rss = req.parse_feed("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Lumen Blog</title><link>https://lumen.dev</link><description>News</description><item><title>v0.90</title><link>https://lumen.dev/090</link><guid>g1</guid><description>Released</description></item></channel></rss>")
+    assert(rss["kind"] == "rss" and rss["title"] == "Lumen Blog" and len(rss["items"]) == 1 and rss["items"][0]["title"] == "v0.90")
+
+    # Atom 1.0
+    let atom = req.parse_feed("<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Atom Feed</title><entry><id>e1</id><title>Hello</title><link href=\"https://lumen.dev/a1\"/><summary>Hi</summary></entry></feed>")
+    assert(atom["kind"] == "atom" and atom["items"][0]["link"] == "https://lumen.dev/a1")
+
+    # Sitemap urlset & index
+    let sm = req.parse_sitemap("<urlset><url><loc>https://lumen.dev/1</loc><priority>0.8</priority></url></urlset>")
+    assert(sm["kind"] == "urlset" and sm["urls"][0]["loc"] == "https://lumen.dev/1")
+    let si = req.parse_sitemap("<sitemapindex><sitemap><loc>https://lumen.dev/s1.xml</loc></sitemap></sitemapindex>")
+    assert(si["kind"] == "index" and si["sitemaps"][0]["loc"] == "https://lumen.dev/s1.xml")

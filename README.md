@@ -27,7 +27,8 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `redis` | `0.1.0` | Pure Lumen Redis RESP2/RESP3 protocol and TCP client ported from `redis-py` v7.4.1 | `lumen add redis` |
 | `postgres` | `0.1.0` | Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from `pg8000` | `lumen add postgres` |
 | `tiktoken` | `0.1.0` | Pure Lumen BPE tokenizer (`.tiktoken` rank loader, special tokens, pre-tokenization) ported from `tiktoken` 0.9.0 | `lumen add tiktoken` |
-| `lumen_web` | `0.1.0` | Pure Lumen web framework (HTTP/1.1 server, router, OpenAPI, middleware, JWT/RBAC/sessions, templates, static/VFS, multipart, SSE, RFC 6455 WebSockets) | `lumen add lumen_web` |
+| `lumen_web` | `0.2.0` | Pure Lumen web framework (concurrent Keep-Alive & threaded HTTP/1.1 server, router, OpenAPI, middleware, tracing/OTel, Prometheus, SQLite cache/sessions, JWT/OAuth2, templates, VFS/static, LB/proxy, SSE, RFC 6455 WebSockets) | `lumen add lumen_web` |
+| `lumen_requests` | `0.1.0` | Pure Lumen HTTP/HTTPS client, sessions, cookies, Digest/OAuth1/OAuth2, HTTP/SOCKS4/SOCKS5 proxies, caching, GraphQL/SOAP/SSE/WS, HTML5/XML DOM, CSS/XPath, extraction, robots.txt crawler, transfers & export | `lumen add lumen_requests` |
 
 ## Search & Install
 

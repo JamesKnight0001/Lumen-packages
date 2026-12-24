@@ -1,0 +1,184 @@
+import bytes
+import compress
+import crypto
+import fs
+import json
+import lumen_requests as req
+
+@test
+fn test_urls_and_cookie_jar():
+    let u = req.url_parse("https://user:p%40ss@Example.COM:443/a/b/../c?z=2&a=1#frag")
+    assert(u["scheme"] == "https")
+    assert(u["user"] == "user" and u["password"] == "p@ss")
+    assert(u["host"] == "example.com" and u["port"] == 443)
+    assert(u["fragment"] == "frag")
+    assert(req.url_normalize("https://EXAMPLE.COM:443/a/b/../c?z=2&a=1#h") == "https://example.com/a/c?a=1&z=2")
+    assert(req.url_resolve("https://example.com/docs/v1/page.html", "../v2/intro.html") == "https://example.com/docs/v2/intro.html")
+    assert(req.url_resolve("https://example.com/a/b", "//cdn.example.com/x.js") == "https://cdn.example.com/x.js")
+    assert(req.url_resolve("https://example.com/a", "?q=1#top") == "https://example.com/a?q=1#top")
+    assert(req.same_origin("https://example.com:443/a", "https://example.com/b"))
+    assert(not req.same_origin("https://example.com/a", "http://example.com/a"))
+    assert(req.host_matches_no_proxy("api.internal.local", "localhost, .internal.local"))
+    assert(not req.host_matches_no_proxy("example.com", "localhost, .internal.local"))
+
+    # Cookie jar: domain/path/secure/expiry + JSON & Netscape round-trip
+    let jar = req.jar_new()
+    req.jar_parse_set_cookie(jar, "https://app.example.com/dir/page", "sid=abc123; Domain=.example.com; Path=/; HttpOnly; Secure; Max-Age=3600", 1000)
+    req.jar_parse_set_cookie(jar, "http://app.example.com/dir/page", "theme=dark; Path=/dir", 1000)
+    req.jar_parse_set_cookie(jar, "http://evil.org/x", "bad=1; Domain=.example.com", 1000) # cross-domain rejected
+    assert(req.jar_get(jar, "bad", "example.com") == nil)
+    assert(req.jar_header_for_url(jar, "https://sub.example.com/", 1500) == "sid=abc123")
+    assert(not req.jar_header_for_url(jar, "http://app.example.com/dir/x", 1500).contains("sid="))
+    assert(req.jar_header_for_url(jar, "http://app.example.com/dir/x", 1500) == "theme=dark")
+    let jjson = req.jar_to_json(jar)
+    let j2 = req.jar_from_json(jjson)
+    assert(req.jar_get(j2, "sid", "sub.example.com") == "abc123")
+    let ns = req.jar_to_netscape(jar)
+    let j3 = req.jar_from_netscape(ns)
+    assert(req.jar_get(j3, "theme", "app.example.com") == "dark")
+    assert(req.jar_prune_expired(jar, 9000) == 1)
+
+@test
+fn test_auth_md5_sha1_digest_oauth_and_proxy():
+    # Official RFC 1321 MD5 & RFC 3174 SHA-1 test vectors
+    assert(req.md5_hex("") == "d41d8cd98f00b204e9800998ecf8427e")
+    assert(req.md5_hex("abc") == "900150983cd24fb0d6963f7d28e17f72")
+    assert(req.sha1_hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d")
+
+    # HTTP Digest (RFC 7616)
+    let ch = req.digest_parse_challenge("Digest realm=\"test\", qop=\"auth\", nonce=\"dcd98b\", opaque=\"5ccc06\", algorithm=SHA-256")
+    assert(ch["realm"] == "test" and ch["algorithm"] == "SHA-256")
+    let dh = req.digest_build_header("GET", "/secret", "ada", "pw", ch, "00000001", "0a4f113b")
+    assert(dh.starts_with("Digest username=\"ada\"") and dh.contains("algorithm=SHA-256") and dh.contains("qop=auth"))
+
+    # OAuth 1.0 HMAC-SHA1 header & OAuth 2.0 PKCE
+    let o1 = req.oauth1_sign_header("GET", "https://api.example.com/resource?b=2&a=1", "ck", "cs", "tk", "ts", "1700000000", "n1")
+    assert(o1.starts_with("OAuth ") and o1.contains("oauth_signature_method=\"HMAC-SHA1\"") and o1.contains("oauth_signature="))
+    let pkce = req.oauth2_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    let au = req.oauth2_auth_url({"auth_url": "https://auth.local/oauth", "client_id": "c1", "redirect_uri": "http://localhost/cb"}, "st", "read", pkce)
+    assert(au.contains("code_challenge=" + pkce) and au.contains("code_challenge_method=S256"))
+
+    # Redaction & cross-origin auth stripping
+    let red = req.redact_headers({"Authorization": "Bearer sec", "Cookie": "sid=1", "Accept": "application/json"})
+    assert(red["Authorization"] == "[REDACTED]" and red["Cookie"] == "[REDACTED]" and red["Accept"] == "application/json")
+    let stripped = req.strip_cross_origin_auth({"authorization": "Bearer x", "cookie": "s=1", "accept": "*/*"}, "https://a.com/1", "https://b.com/2")
+    assert(not stripped.has("authorization") and not stripped.has("cookie") and stripped.has("accept"))
+
+    # Proxy parsing, SOCKS5 wire framing, and health pool
+    let p = req.proxy_parse("socks5://user:pass@127.0.0.1:1080")
+    assert(p["scheme"] == "socks5" and p["user"] == "user" and p["password"] == "pass" and p["port"] == 1080)
+    assert(req.proxy_select("http://localhost:8080/x", {"http": "http://p:3128", "no_proxy": "localhost"}) == nil)
+    let g = req.socks5_build_greeting(true)
+    assert(len(g) == 4 and g[0] == 5 and g[3] == 2)
+    let cr = req.socks5_build_connect_req("example.com", 443)
+    assert(cr[0] == 5 and cr[3] == 3 and cr[len(cr) - 2] == 1 and cr[len(cr) - 1] == 0xBB)
+    let pool = req.proxy_pool_new(["http://p1:8080", "http://p2:8080"])
+    assert(req.proxy_pool_pick(pool)["host"] == "p1")
+    req.proxy_pool_mark(pool, "http://p1:8080", false)
+    req.proxy_pool_mark(pool, "http://p1:8080", false)
+    req.proxy_pool_mark(pool, "http://p1:8080", false)
+    assert(req.proxy_pool_pick(pool)["host"] == "p2")
+
+@test
+fn test_session_redirects_compression_cache_digest_and_api():
+    let calls = [0]
+    let mem_cache = req.cache_memory_new(32)
+    let hooks_seen = []
+    fn mock_transport(method: str, full_url: str, hdrs: map, body: str, timeout_ms: i64) -> map:
+        let _ = timeout_ms
+        calls[0] = calls[0] + 1
+        if full_url == "http://t.local/old":
+            return {"status": 302, "reason": "Found", "headers": {"location": "/new"}, "set_cookies": ["s=ok; Path=/"], "raw_body": ""}
+        if full_url == "http://t.local/new":
+            assert(str(hdrs.get("cookie", "")).contains("s=ok"))
+            return {"status": 200, "reason": "OK", "headers": {"content-type": "application/json", "cache-control": "max-age=60"}, "set_cookies": [], "raw_body": "{\"ok\":true}"}
+        if full_url == "http://t.local/xorg":
+            return {"status": 302, "reason": "Found", "headers": {"location": "http://other.local/dst"}, "set_cookies": [], "raw_body": ""}
+        if full_url == "http://other.local/dst":
+            assert(not hdrs.has("authorization"))
+            return {"status": 200, "reason": "OK", "headers": {"content-type": "text/plain"}, "set_cookies": [], "raw_body": "safe"}
+        if full_url == "http://t.local/gz":
+            let gz = compress.gzip(bytes.from_str("hello gzip compressed response body!"))
+            return {"status": 200, "reason": "OK", "headers": {"content-encoding": "gzip", "content-type": "text/plain"}, "set_cookies": [], "raw_body": bytes.to_str(gz)}
+        if full_url == "http://t.local/digest":
+            if not hdrs.has("authorization"):
+                return {"status": 401, "reason": "Unauthorized", "headers": {"www-authenticate": "Digest realm=\"r\", nonce=\"n1\", qop=\"auth\""}, "set_cookies": [], "raw_body": ""}
+            return {"status": 200, "reason": "OK", "headers": {"content-type": "text/plain"}, "set_cookies": [], "raw_body": "authed"}
+        if full_url == "http://t.local/graphql":
+            let p = json.parse(body)
+            assert(p["query"].contains("viewer"))
+            return {"status": 200, "reason": "OK", "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"data\":{\"viewer\":{\"name\":\"Ada\"}}}"}
+        if full_url.starts_with("http://t.local/page"):
+            if full_url.contains("offset=0"):
+                return {"status": 200, "reason": "OK", "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"items\":[1,2]}"}
+            return {"status": 200, "reason": "OK", "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"items\":[3]}"}
+        if full_url == "http://t.local/sse":
+            return {"status": 200, "reason": "OK", "headers": {"content-type": "text/event-stream"}, "set_cookies": [], "raw_body": "id: 1\nevent: ping\ndata: hi\n\n"}
+        if full_url == "http://t.local/file":
+            if hdrs.has("range") and hdrs["range"] == "bytes=5-":
+                return {"status": 206, "reason": "Partial", "headers": {"content-range": "bytes 5-9/10"}, "set_cookies": [], "raw_body": "56789"}
+            return {"status": 200, "reason": "OK", "headers": {"content-disposition": "attachment; filename=\"f.bin\""}, "set_cookies": [], "raw_body": "0123456789"}
+        if full_url == "http://t.local/upload":
+            assert(method == "POST" and str(hdrs["content-type"]).contains("multipart/form-data"))
+            assert(body.contains("hello.txt") and body.contains("payload"))
+            return {"status": 201, "reason": "Created", "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"uploaded\":true}"}
+        return {"status": 404, "reason": "Not Found", "headers": {}, "set_cookies": [], "raw_body": "missing"}
+
+    let sess = req.session_new({"transport": mock_transport, "cache": mem_cache})
+    fn on_redir(a: str, b: str, st: i64):
+        let _ = a
+        let _ = b
+        hooks_seen.push(st)
+    req.session_on(sess, "on_redirect", on_redir)
+
+    let r1 = req.session_get(sess, "http://t.local/old", nil)
+    assert(r1["status"] == 200 and req.resp_json(r1)["ok"] and len(r1["history"]) == 1 and hooks_seen[0] == 302)
+    let c_before = calls[0]
+    let r_cached = req.session_get(sess, "http://t.local/new", nil)
+    assert(r_cached["from_cache"] and calls[0] == c_before)
+
+    let r_xorg = req.session_get(sess, "http://t.local/xorg", {"auth": req.auth_bearer("secret")})
+    assert(r_xorg["body"] == "safe")
+
+    let r_gz = req.session_get(sess, "http://t.local/gz", nil)
+    assert(r_gz["body"] == "hello gzip compressed response body!")
+
+    let r_dg = req.session_get(sess, "http://t.local/digest", {"auth": req.auth_digest("ada", "pw")})
+    assert(r_dg["status"] == 200 and r_dg["body"] == "authed")
+
+    let gql = req.graphql_query(sess, "http://t.local/graphql", "{ viewer { name } }", nil)
+    assert(gql["data"]["viewer"]["name"] == "Ada")
+
+    let items = req.paginate_offset(sess, "http://t.local/page", "items", 2, 5)
+    assert(len(items) == 3 and items[2] == 3)
+
+    let evs = req.sse_get(sess, "http://t.local/sse")
+    assert(len(evs) == 1 and evs[0]["event"] == "ping" and evs[0]["data"] == "hi")
+
+    let links = req.parse_link_header("<http://t.local/p2>; rel=\"next\", <http://t.local/p0>; rel=\"prev\"")
+    assert(links["next"] == "http://t.local/p2")
+
+    # Resumable download + SHA-256 verification + multipart upload
+    let tmp = fs.temp_dir() + "/lreq_dl_test"
+    fs.mkdir_all(tmp)
+    let fp = tmp + "/out.bin"
+    fs.write_text(fp, "01234")
+    let exp_sha = crypto.sha256(bytes.from_str("0123456789"))
+    let dl = req.download_file(sess, "http://t.local/file", fp, {"resume": true, "sha256": exp_sha})
+    assert(dl["resumed"] and dl["bytes"] == 10 and fs.read_text(fp) == "0123456789")
+    let up = req.upload_files(sess, "http://t.local/upload", {"k": "v"}, [{"field": "f", "filename": "hello.txt", "content": "payload"}], nil)
+    assert(up["status"] == 201)
+    fs.remove_all(tmp)
+
+    # Persistent cache backends (filesystem & SQLite)
+    let cdir = fs.temp_dir() + "/lreq_fscache"
+    let fsc = req.cache_fs_new(cdir)
+    req.cache_set(fsc, "k1", {"v": 7}, 60, 1000)
+    assert(req.cache_get(fsc, "k1", 1010)["v"] == 7)
+    assert(req.cache_get(fsc, "k1", 2000) == nil)
+    fs.remove_all(cdir)
+    let sqc = req.cache_sqlite_new(":memory:")
+    req.cache_set(sqc, "k2", {"v": 9}, 60, 1000)
+    assert(req.cache_get(sqc, "k2", 1010)["v"] == 9)
+    req.cache_close(sqc)
+    req.session_close(sess)
