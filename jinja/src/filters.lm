@@ -1,0 +1,474 @@
+# filters.lm — Filters, tests, truthiness, HTML escaping, and MarkupSafe wrapper for Jinja2 3.1.6
+# Ported from pallets/jinja 3.1.6 (commit 15206881c006c79667fe5154fe80c01c65410679, BSD-3-Clause).
+
+import math
+
+pub fn make_undef() -> map:
+    return {"__jinja_undef__": true}
+
+pub fn is_undef(v) -> bool:
+    return type(v) == "map" and v.has("__jinja_undef__")
+
+pub fn make_safe(s: str) -> map:
+    return {"__jinja_safe__": true, "v": s}
+
+pub fn is_safe(v) -> bool:
+    return type(v) == "map" and v.has("__jinja_safe__")
+
+pub fn unwrap_val(v):
+    if is_safe(v):
+        return v["v"]
+    return v
+
+pub fn escape_html(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&#34;").replace("'", "&#39;")
+
+pub fn is_truthy(v) -> bool:
+    if is_undef(v):
+        return false
+    if is_safe(v):
+        return len(v["v"]) > 0
+    let t = type(v)
+    if t == "nil":
+        return false
+    if t == "bool":
+        return v
+    if t == "i64":
+        return v != 0
+    if t == "f64":
+        return v != 0.0 and not math.isnan(v)
+    if t == "str" or t == "list" or t == "map":
+        return len(v) > 0
+    return true
+
+pub fn to_display_str(v) -> str:
+    if is_undef(v):
+        return ""
+    if is_safe(v):
+        return v["v"]
+    let t = type(v)
+    if t == "nil":
+        return "None"
+    if t == "bool":
+        if v:
+            return "True"
+        return "False"
+    if t == "str":
+        return v
+    if t == "i64" or t == "f64":
+        return str(v)
+    if t == "list":
+        let parts = []
+        for item in v:
+            if type(item) == "str":
+                parts.push("'" + item + "'")
+            else:
+                parts.push(to_display_str(item))
+        return "[" + ", ".join(parts) + "]"
+    if t == "map":
+        let parts = []
+        for k in v:
+            let ks = to_display_str(k)
+            if type(k) == "str":
+                ks = "'" + k + "'"
+            let val = v[k]
+            let vs = to_display_str(val)
+            if type(val) == "str":
+                vs = "'" + val + "'"
+            parts.push(ks + ": " + vs)
+        return "{" + ", ".join(parts) + "}"
+    return str(v)
+
+pub fn format_output(v, autoescape: bool) -> str:
+    if is_undef(v):
+        return ""
+    if is_safe(v):
+        return v["v"]
+    let s = to_display_str(v)
+    if autoescape:
+        return escape_html(s)
+    return s
+
+fn is_url_unreserved(c: i64) -> bool:
+    if c >= 65 and c <= 90:
+        return true
+    if c >= 97 and c <= 122:
+        return true
+    if c >= 48 and c <= 57:
+        return true
+    return c == 45 or c == 46 or c == 95 or c == 126 or c == 47
+
+fn hex_byte_upper(b: i64) -> str:
+    let hex = "0123456789ABCDEF"
+    let hi = (b / 16) % 16
+    let lo = b % 16
+    return "%" + hex[hi] + hex[lo]
+
+fn url_encode_str(s: str) -> str:
+    let out = ""
+    for i in 0..len(s):
+        let ch = s[i]
+        let c = ord(ch)
+        if is_url_unreserved(c):
+            out = out + ch
+        else:
+            out = out + hex_byte_upper(c)
+    return out
+
+fn json_escape_str(s: str) -> str:
+    let out = "\""
+    for i in 0..len(s):
+        let ch = s[i]
+        let c = ord(ch)
+        if ch == "\\":
+            out = out + "\\\\"
+        elif ch == "\"":
+            out = out + "\\\""
+        elif ch == "\n":
+            out = out + "\\n"
+        elif ch == "\r":
+            out = out + "\\r"
+        elif ch == "\t":
+            out = out + "\\t"
+        elif ch == "<":
+            out = out + "\\u003c"
+        elif ch == ">":
+            out = out + "\\u003e"
+        elif ch == "&":
+            out = out + "\\u0026"
+        elif ch == "'":
+            out = out + "\\u0027"
+        elif c < 32:
+            let hex = "0123456789abcdef"
+            out = out + "\\u00" + hex[c / 16] + hex[c % 16]
+        else:
+            out = out + ch
+    return out + "\""
+
+fn to_json_str(v) -> str:
+    if is_undef(v):
+        raise "jinja: cannot serialize undefined value to JSON"
+    if is_safe(v):
+        return json_escape_str(v["v"])
+    let t = type(v)
+    if t == "nil":
+        return "null"
+    if t == "bool":
+        if v:
+            return "true"
+        return "false"
+    if t == "i64" or t == "f64":
+        return str(v)
+    if t == "str":
+        return json_escape_str(v)
+    if t == "list":
+        let parts = []
+        for item in v:
+            parts.push(to_json_str(item))
+        return "[" + ", ".join(parts) + "]"
+    if t == "map":
+        let parts = []
+        for k in v:
+            parts.push(json_escape_str(to_display_str(k)) + ": " + to_json_str(v[k]))
+        return "{" + ", ".join(parts) + "}"
+    raise f"jinja: cannot serialize type '{t}' to JSON"
+
+fn kw_get(kwargs: map, key: str, default_val):
+    if kwargs.has(key):
+        return kwargs[key]
+    return default_val
+
+fn arg_or_kw(args: list, kwargs: map, idx: i64, kw_name: str, default_val):
+    if idx < len(args):
+        return args[idx]
+    return kw_get(kwargs, kw_name, default_val)
+
+fn word_count(s: str) -> i64:
+    let n = len(s)
+    let i = 0
+    let count = 0
+    let in_word = false
+    while i < n:
+        let ch = s[i]
+        let ws = (ch == " " or ch == "\t" or ch == "\n" or ch == "\r")
+        if ws:
+            in_word = false
+        elif not in_word:
+            in_word = true
+            count += 1
+        i += 1
+    return count
+
+fn do_truncate(s: str, length: i64, killwords: bool, end_str: str) -> str:
+    if len(s) <= length:
+        return s
+    if killwords:
+        let take = length - len(end_str)
+        if take < 0:
+            take = 0
+        return s[0:take] + end_str
+    let limit = length - len(end_str)
+    if limit <= 0:
+        return end_str
+    let cut = s[0:limit]
+    let sp = cut.rfind(" ")
+    if sp < 0:
+        return end_str
+    return cut[0:sp].rstrip() + end_str
+
+fn do_indent(s: str, width: i64, first: bool, blank: bool) -> str:
+    let pad = " ".repeat(width)
+    let lines = s.split("\n")
+    let out = []
+    for i in 0..len(lines):
+        let ln = lines[i]
+        if i == 0 and not first:
+            out.push(ln)
+        elif len(ln) == 0 and not blank:
+            out.push(ln)
+        else:
+            out.push(pad + ln)
+    return "\n".join(out)
+
+fn do_title(s: str) -> str:
+    return s.title()
+
+fn do_capitalize(s: str) -> str:
+    if len(s) == 0:
+        return ""
+    return s.capitalize()
+
+pub fn apply_filter(name: str, val, args: list, kwargs: map, autoescape: bool):
+    if name == "default" or name == "d":
+        let fallback = arg_or_kw(args, kwargs, 0, "default_value", "")
+        let use_bool = is_truthy(arg_or_kw(args, kwargs, 1, "boolean", false))
+        if is_undef(val):
+            return fallback
+        if use_bool and not is_truthy(val):
+            return fallback
+        return val
+    if name == "safe":
+        if is_safe(val):
+            return val
+        return make_safe(to_display_str(val))
+    if name == "escape" or name == "e":
+        if is_safe(val):
+            return val
+        return make_safe(escape_html(to_display_str(val)))
+    if name == "upper":
+        return to_display_str(val).upper()
+    if name == "lower":
+        return to_display_str(val).lower()
+    if name == "capitalize":
+        return do_capitalize(to_display_str(val))
+    if name == "title":
+        return do_title(to_display_str(val))
+    if name == "trim":
+        return to_display_str(val).trim()
+    if name == "replace":
+        let old = to_display_str(arg_or_kw(args, kwargs, 0, "old", ""))
+        let nw = to_display_str(arg_or_kw(args, kwargs, 1, "new", ""))
+        return to_display_str(val).replace(old, nw)
+    if name == "length" or name == "count":
+        let uv = unwrap_val(val)
+        if is_undef(uv) or type(uv) == "nil":
+            return 0
+        return len(uv)
+    if name == "first":
+        let uv = unwrap_val(val)
+        if is_undef(uv) or len(uv) == 0:
+            return make_undef()
+        return uv[0]
+    if name == "last":
+        let uv = unwrap_val(val)
+        if is_undef(uv) or len(uv) == 0:
+            return make_undef()
+        return uv[len(uv) - 1]
+    if name == "reverse":
+        let uv = unwrap_val(val)
+        if type(uv) == "str":
+            let out = ""
+            let i = len(uv) - 1
+            while i >= 0:
+                out = out + uv[i]
+                i -= 1
+            return out
+        if type(uv) == "list":
+            let cp = uv.copy()
+            cp.reverse()
+            return cp
+        raise "jinja: reverse filter expects list or string"
+    if name == "sort":
+        let uv = unwrap_val(val)
+        if type(uv) != "list":
+            raise "jinja: sort filter expects a list"
+        let cp = uv.copy()
+        cp.sort()
+        let rev = is_truthy(arg_or_kw(args, kwargs, 0, "reverse", false))
+        if rev:
+            cp.reverse()
+        return cp
+    if name == "unique":
+        let uv = unwrap_val(val)
+        if type(uv) != "list":
+            raise "jinja: unique filter expects a list"
+        let out = []
+        for item in uv:
+            if not out.contains(item):
+                out.push(item)
+        return out
+    if name == "join":
+        let uv = unwrap_val(val)
+        let sep = to_display_str(arg_or_kw(args, kwargs, 0, "d", ""))
+        if type(uv) != "list":
+            raise "jinja: join filter expects a list"
+        let parts = []
+        for item in uv:
+            parts.push(to_display_str(item))
+        return sep.join(parts)
+    if name == "int":
+        let def_v = arg_or_kw(args, kwargs, 0, "default", 0)
+        let uv = unwrap_val(val)
+        if is_undef(uv) or type(uv) == "nil":
+            return def_v
+        if type(uv) == "bool":
+            if uv:
+                return 1
+            return 0
+        if type(uv) == "i64":
+            return uv
+        if type(uv) == "f64":
+            return int(uv)
+        try:
+            return int(to_display_str(uv))
+        catch e:
+            return def_v
+    if name == "float":
+        let def_v = arg_or_kw(args, kwargs, 0, "default", 0.0)
+        let uv = unwrap_val(val)
+        if is_undef(uv) or type(uv) == "nil":
+            return def_v
+        if type(uv) == "f64":
+            return uv
+        if type(uv) == "i64":
+            return float(uv)
+        try:
+            return float(to_display_str(uv))
+        catch e:
+            return def_v
+    if name == "string":
+        return to_display_str(val)
+    if name == "abs":
+        return abs(unwrap_val(val))
+    if name == "round":
+        let prec = int(arg_or_kw(args, kwargs, 0, "precision", 0))
+        let x = float(unwrap_val(val))
+        if prec <= 0:
+            return float(round(x))
+        let scale = math.pow(10.0, float(prec))
+        return float(round(x * scale)) / scale
+    if name == "items":
+        let uv = unwrap_val(val)
+        if type(uv) != "map":
+            raise "jinja: items filter expects a mapping"
+        return uv.items()
+    if name == "keys":
+        let uv = unwrap_val(val)
+        if type(uv) != "map":
+            raise "jinja: keys filter expects a mapping"
+        return uv.keys()
+    if name == "values":
+        let uv = unwrap_val(val)
+        if type(uv) != "map":
+            raise "jinja: values filter expects a mapping"
+        return uv.values()
+    if name == "indent":
+        let width = int(arg_or_kw(args, kwargs, 0, "width", 4))
+        let first = is_truthy(arg_or_kw(args, kwargs, 1, "first", false))
+        let blank = is_truthy(arg_or_kw(args, kwargs, 2, "blank", false))
+        return do_indent(to_display_str(val), width, first, blank)
+    if name == "truncate":
+        let length = int(arg_or_kw(args, kwargs, 0, "length", 255))
+        let killwords = is_truthy(arg_or_kw(args, kwargs, 1, "killwords", false))
+        let end_str = to_display_str(arg_or_kw(args, kwargs, 2, "end", "..."))
+        return do_truncate(to_display_str(val), length, killwords, end_str)
+    if name == "wordcount":
+        return word_count(to_display_str(val))
+    if name == "urlencode":
+        return url_encode_str(to_display_str(val))
+    if name == "tojson":
+        return make_safe(to_json_str(val))
+    raise f"jinja: unknown filter '{name}'"
+
+pub fn apply_test(name: str, val, args: list) -> bool:
+    if name == "defined":
+        return not is_undef(val)
+    if name == "undefined":
+        return is_undef(val)
+    let uv = unwrap_val(val)
+    let t = type(uv)
+    if name == "none":
+        return (not is_undef(val)) and t == "nil"
+    if name == "true":
+        return t == "bool" and uv == true
+    if name == "false":
+        return t == "bool" and uv == false
+    if name == "boolean":
+        return t == "bool"
+    if name == "integer":
+        return t == "i64"
+    if name == "float":
+        return t == "f64"
+    if name == "number":
+        return t == "i64" or t == "f64"
+    if name == "string":
+        return t == "str"
+    if name == "mapping":
+        return (not is_undef(val)) and (not is_safe(val)) and t == "map"
+    if name == "sequence":
+        return t == "list" or t == "str"
+    if name == "odd":
+        return (t == "i64" or t == "f64") and (int(uv) % 2 != 0)
+    if name == "even":
+        return (t == "i64" or t == "f64") and (int(uv) % 2 == 0)
+    if name == "divisibleby":
+        if len(args) < 1:
+            raise "jinja: divisibleby test requires an argument"
+        let num = int(args[0])
+        if num == 0:
+            raise "jinja: division by zero in divisibleby"
+        return int(uv) % num == 0
+    if name == "lower":
+        if t != "str":
+            return false
+        return uv == uv.lower() and uv != uv.upper()
+    if name == "upper":
+        if t != "str":
+            return false
+        return uv == uv.upper() and uv != uv.lower()
+    if name == "eq" or name == "equalto" or name == "sameas":
+        if len(args) < 1:
+            raise f"jinja: {name} test requires an argument"
+        return uv == unwrap_val(args[0])
+    if name == "ne":
+        if len(args) < 1:
+            raise "jinja: ne test requires an argument"
+        return uv != unwrap_val(args[0])
+    if name == "lt" or name == "lessthan":
+        return uv < unwrap_val(args[0])
+    if name == "le":
+        return uv <= unwrap_val(args[0])
+    if name == "gt" or name == "greaterthan":
+        return uv > unwrap_val(args[0])
+    if name == "ge":
+        return uv >= unwrap_val(args[0])
+    if name == "in":
+        let seq = unwrap_val(args[0])
+        if type(seq) == "str":
+            return seq.contains(to_display_str(uv))
+        if type(seq) == "list":
+            return seq.contains(uv)
+        if type(seq) == "map":
+            return seq.has(uv)
+        return false
+    raise f"jinja: unknown test '{name}'"

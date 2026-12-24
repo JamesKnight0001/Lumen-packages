@@ -1,0 +1,11 @@
+[package]
+name = "jinja"
+version = "0.1.0"
+description = "Pure Lumen template engine ported from Jinja2 3.1.6 (variables, filters, tests, macros, inheritance, autoescape)"
+license = "BSD-3-Clause"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["jinja", "jinja2", "template", "html", "codegen"]
+files = ["src/lib.lm", "src/lexer.lm", "src/expr.lm", "src/parser.lm", "src/filters.lm", "src/eval.lm"]
+
+[dependencies]

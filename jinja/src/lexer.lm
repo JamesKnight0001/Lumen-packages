@@ -1,0 +1,289 @@
+# lexer.lm — Template and expression lexer for Jinja2 3.1.6 in pure Lumen
+# Ported from pallets/jinja 3.1.6 (commit 15206881c006c79667fe5154fe80c01c65410679, BSD-3-Clause).
+
+fn is_ident_start(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+fn is_ident_char(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95
+
+fn is_digit(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return c >= 48 and c <= 57
+
+fn is_ws(ch: str) -> bool:
+    return ch == " " or ch == "\t" or ch == "\r" or ch == "\n"
+
+fn find_tag_end(src: str, start: i64, close_two: str) -> i64:
+    let n = len(src)
+    let i = start
+    let in_sq = false
+    let in_dq = false
+    let c0 = close_two[0]
+    let c1 = close_two[1]
+    while i + 1 < n:
+        let ch = src[i]
+        if in_sq:
+            if ch == "\\":
+                i += 2
+            elif ch == "'":
+                in_sq = false
+                i += 1
+            else:
+                i += 1
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+            elif ch == "\"":
+                in_dq = false
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == "'":
+                in_sq = true
+                i += 1
+            elif ch == "\"":
+                in_dq = true
+                i += 1
+            elif ch == c0 and src[i + 1] == c1:
+                return i
+            else:
+                i += 1
+    return -1
+
+fn is_raw_start(tag_text: str) -> bool:
+    let t = tag_text.trim()
+    return t == "raw"
+
+fn is_raw_end(tag_text: str) -> bool:
+    let t = tag_text.trim()
+    return t == "endraw"
+
+fn trim_last_text_ws(tokens: list):
+    if len(tokens) == 0:
+        return
+    let last = tokens[len(tokens) - 1]
+    if last["kind"] == "text":
+        last["val"] = last["val"].rstrip()
+
+pub fn tokenize_template(source: str) -> list:
+    if type(source) != "str":
+        raise f"jinja: expected template string, got {type(source)}"
+    let n = len(source)
+    let i = 0
+    let pos = 0
+    let tokens = []
+    let trim_next = false
+
+    while i < n:
+        if source[i] == "{" and i + 1 < n and (source[i + 1] == "{" or source[i + 1] == "%" or source[i + 1] == "#"):
+            if i > pos:
+                let chunk = source[pos:i]
+                if trim_next:
+                    chunk = chunk.lstrip()
+                    trim_next = false
+                if len(chunk) > 0:
+                    tokens.push({"kind": "text", "val": chunk})
+            elif trim_next:
+                trim_next = false
+
+            let opener = source[i + 1]
+            if opener == "#":
+                let trim_left = (i + 2 < n and source[i + 2] == "-")
+                if trim_left:
+                    trim_last_text_ws(tokens)
+                let end_idx = source.find("#}", i + 2)
+                if end_idx < 0:
+                    raise "jinja: unclosed comment '{#'"
+                let trim_right = (end_idx > i + 2 and source[end_idx - 1] == "-")
+                trim_next = trim_right
+                i = end_idx + 2
+                pos = i
+                continue
+
+            let close_two = "}}"
+            let kind = "var"
+            if opener == "%":
+                close_two = "%}"
+                kind = "block"
+
+            let body_start = i + 2
+            let trim_left = false
+            if body_start < n and source[body_start] == "-":
+                trim_left = true
+                body_start += 1
+            if trim_left:
+                trim_last_text_ws(tokens)
+
+            let end_idx = find_tag_end(source, body_start, close_two)
+            if end_idx < 0:
+                raise f"jinja: unclosed tag '{{{opener}'"
+
+            let body_end = end_idx
+            let trim_right = false
+            if body_end > body_start and source[body_end - 1] == "-":
+                trim_right = true
+                body_end -= 1
+
+            let content = source[body_start:body_end].trim()
+            if kind == "block" and is_raw_start(content):
+                let raw_start = end_idx + 2
+                let r = raw_start
+                let found_end = false
+                while r < n:
+                    if source[r] == "{" and r + 1 < n and source[r + 1] == "%":
+                        let r_body = r + 2
+                        let r_trim_l = false
+                        if r_body < n and source[r_body] == "-":
+                            r_trim_l = true
+                            r_body += 1
+                        let r_end = find_tag_end(source, r_body, "%}")
+                        if r_end < 0:
+                            raise "jinja: unclosed tag in raw block"
+                        let r_body_end = r_end
+                        let r_trim_r = false
+                        if r_body_end > r_body and source[r_body_end - 1] == "-":
+                            r_trim_r = true
+                            r_body_end -= 1
+                        let r_content = source[r_body:r_body_end].trim()
+                        if is_raw_end(r_content):
+                            let raw_text = source[raw_start:r]
+                            if trim_right:
+                                raw_text = raw_text.lstrip()
+                            if r_trim_l:
+                                raw_text = raw_text.rstrip()
+                            if len(raw_text) > 0:
+                                tokens.push({"kind": "text", "val": raw_text})
+                            trim_next = r_trim_r
+                            i = r_end + 2
+                            pos = i
+                            found_end = true
+                            break
+                        r = r_end + 2
+                    else:
+                        r += 1
+                if not found_end:
+                    raise "jinja: unclosed '{% raw %}' block"
+                continue
+
+            tokens.push({"kind": kind, "val": content})
+            trim_next = trim_right
+            i = end_idx + 2
+            pos = i
+        else:
+            i += 1
+
+    if pos < n:
+        let tail = source[pos:n]
+        if trim_next:
+            tail = tail.lstrip()
+        if len(tail) > 0:
+            tokens.push({"kind": "text", "val": tail})
+    return tokens
+
+pub fn tokenize_expr(src: str) -> list:
+    let n = len(src)
+    let i = 0
+    let out = []
+    while i < n:
+        let ch = src[i]
+        if is_ws(ch):
+            i += 1
+            continue
+        if is_ident_start(ch):
+            let start = i
+            i += 1
+            while i < n and is_ident_char(src[i]):
+                i += 1
+            out.push({"kind": "ident", "val": src[start:i]})
+            continue
+        if is_digit(ch):
+            let start = i
+            let is_flt = false
+            while i < n and is_digit(src[i]):
+                i += 1
+            if i < n and src[i] == "." and i + 1 < n and is_digit(src[i + 1]):
+                is_flt = true
+                i += 1
+                while i < n and is_digit(src[i]):
+                    i += 1
+            if i < n and (src[i] == "e" or src[i] == "E"):
+                let saved = i
+                i += 1
+                if i < n and (src[i] == "+" or src[i] == "-"):
+                    i += 1
+                if i < n and is_digit(src[i]):
+                    is_flt = true
+                    while i < n and is_digit(src[i]):
+                        i += 1
+                else:
+                    i = saved
+            let lit = src[start:i]
+            if is_flt:
+                out.push({"kind": "float", "val": lit})
+            else:
+                out.push({"kind": "int", "val": lit})
+            continue
+        if ch == "'" or ch == "\"":
+            let q = ch
+            i += 1
+            let buf = ""
+            let closed = false
+            while i < n:
+                let sc = src[i]
+                if sc == "\\":
+                    if i + 1 >= n:
+                        raise "jinja: trailing backslash in string literal"
+                    let esc = src[i + 1]
+                    if esc == "n":
+                        buf = buf + "\n"
+                    elif esc == "t":
+                        buf = buf + "\t"
+                    elif esc == "r":
+                        buf = buf + "\r"
+                    elif esc == "\\":
+                        buf = buf + "\\"
+                    elif esc == "'":
+                        buf = buf + "'"
+                    elif esc == "\"":
+                        buf = buf + "\""
+                    else:
+                        buf = buf + "\\" + esc
+                    i += 2
+                elif sc == q:
+                    i += 1
+                    closed = true
+                    break
+                else:
+                    buf = buf + sc
+                    i += 1
+            if not closed:
+                raise "jinja: unclosed string literal in expression"
+            out.push({"kind": "str", "val": buf})
+            continue
+        if i + 1 < n:
+            let two = src[i:(i + 2)]
+            if two == "==" or two == "!=" or two == "<=" or two == ">=" or two == "//" or two == "**":
+                out.push({"kind": "op", "val": two})
+                i += 2
+                continue
+        if ch == "+" or ch == "-" or ch == "*" or ch == "/" or ch == "%" or ch == "~" or ch == "<" or ch == ">" or ch == "=":
+            out.push({"kind": "op", "val": ch})
+            i += 1
+            continue
+        if ch == "(" or ch == ")" or ch == "[" or ch == "]" or ch == "{" or ch == "}" or ch == "," or ch == "." or ch == ":" or ch == "|":
+            out.push({"kind": "punct", "val": ch})
+            i += 1
+            continue
+        raise f"jinja: unexpected character '{ch}' in expression"
+    out.push({"kind": "eof", "val": ""})
+    return out

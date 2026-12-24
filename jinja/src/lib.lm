@@ -1,0 +1,43 @@
+# lib.lm — Public API for the Lumen jinja package
+# Ported from pallets/jinja 3.1.6 (commit 15206881c006c79667fe5154fe80c01c65410679, BSD-3-Clause).
+
+import .parser
+import .eval
+import .filters
+
+pub fn compile(source: str) -> map:
+    return parser.parse_template(source)
+
+pub fn render_compiled(compiled: map, ctx: map, autoescape: bool = false) -> str:
+    let empty_env = {"templates": {}, "cache": {}, "autoescape": autoescape}
+    return eval.render_ast(compiled, ctx, empty_env, autoescape)
+
+pub fn render(source: str, ctx: map = {}) -> str:
+    let ast = parser.parse_template(source)
+    return render_compiled(ast, ctx, false)
+
+pub fn render_autoescape(source: str, ctx: map = {}) -> str:
+    let ast = parser.parse_template(source)
+    return render_compiled(ast, ctx, true)
+
+pub fn env_new(templates: map = {}, autoescape: bool = false) -> map:
+    return {"templates": templates, "cache": {}, "autoescape": autoescape}
+
+pub fn env_render(env: map, name: str, ctx: map = {}) -> str:
+    let tpls = env["templates"]
+    if not tpls.has(name):
+        raise f"jinja: template not found: '{name}'"
+    let cache = env["cache"]
+    if not cache.has(name):
+        cache[name] = parser.parse_template(tpls[name])
+    return eval.render_ast(cache[name], ctx, env, env["autoescape"])
+
+pub fn env_render_str(env: map, source: str, ctx: map = {}) -> str:
+    let ast = parser.parse_template(source)
+    return eval.render_ast(ast, ctx, env, env["autoescape"])
+
+pub fn escape(s: str) -> map:
+    return filters.make_safe(filters.escape_html(s))
+
+pub fn safe(s: str) -> map:
+    return filters.make_safe(s)

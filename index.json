@@ -45,6 +45,15 @@
       "files": ["src/lib.lm", "src/scalar.lm", "src/flow.lm", "src/parser.lm", "src/emitter.lm"],
       "sha256": "9f2ff3e426ddda230cf371eb8fef8b24fc621141aedcad6df2fbcbaaa4766b5c",
       "keywords": ["yaml", "parser", "serializer", "config", "pyyaml"]
+    },
+    {
+      "name": "jinja",
+      "version": "0.1.0",
+      "description": "Pure Lumen template engine ported from Jinja2 3.1.6 (variables, filters, tests, macros, inheritance, autoescape)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/lexer.lm", "src/expr.lm", "src/parser.lm", "src/filters.lm", "src/eval.lm"],
+      "sha256": "00983f9d951378716a50de86c8aa47079d86f701051ece0c9961be8b92d39772",
+      "keywords": ["jinja", "jinja2", "template", "html", "codegen"]
     }
   ]
 }

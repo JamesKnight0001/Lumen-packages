@@ -13,6 +13,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `url` | `0.1.0` | URL parser (`url.parse`), builder, query codec, percent encoding | `lumen add url` |
 | `csv` | `0.1.0` | RFC 4180 CSV parser (`csv.parse`), record mapper, writer | `lumen add csv` |
 | `yaml` | `0.1.0` | Pure Lumen YAML 1.1 parser & emitter ported from PyYAML 6.0.3 | `lumen add yaml` |
+| `jinja` | `0.1.0` | Pure Lumen template engine ported from Jinja2 3.1.6 | `lumen add jinja` |
 
 ## Search & Install
 
