@@ -1,0 +1,286 @@
+# util.lm — UTF-8, escaping, entities, URL safety, and character helpers for cmark 0.31.2
+# Ported from commonmark/cmark 0.31.2 (commit eec0eeba6d31189fd828314576494566d539b1e3, BSD-2-Clause).
+
+import bytes
+
+# Workaround for 2026-12-23-chr-non-ascii-mismatch.md:
+# Build UTF-8 bytes explicitly via bytes.buf_* so output matches across all 4 backends.
+pub fn encode_utf8(cp: i64) -> str:
+    if cp <= 0 or cp > 1114111 or (cp >= 55296 and cp <= 57343):
+        return encode_utf8(65533)
+    if cp < 128:
+        return chr(cp)
+    let buf = bytes.buf_new()
+    if cp < 2048:
+        bytes.buf_push(buf, 192 + (cp / 64))
+        bytes.buf_push(buf, 128 + (cp % 64))
+    elif cp < 65536:
+        bytes.buf_push(buf, 224 + (cp / 4096))
+        bytes.buf_push(buf, 128 + ((cp / 64) % 64))
+        bytes.buf_push(buf, 128 + (cp % 64))
+    else:
+        bytes.buf_push(buf, 240 + (cp / 262144))
+        bytes.buf_push(buf, 128 + ((cp / 4096) % 64))
+        bytes.buf_push(buf, 128 + ((cp / 64) % 64))
+        bytes.buf_push(buf, 128 + (cp % 64))
+    let raw = bytes.buf_to_bytes(buf)
+    let out = bytes.to_str(raw)
+    bytes.buf_free(buf)
+    return out
+
+pub fn replacement_char() -> str:
+    return encode_utf8(65533)
+
+pub fn normalize_input(src: str) -> str:
+    if type(src) != "str":
+        raise f"markdown: expected a string, got {type(src)}"
+    let s = src
+    if s.contains("\r"):
+        s = s.replace("\r\n", "\n").replace("\r", "\n")
+    if s.contains(chr(0)):
+        s = s.replace(chr(0), replacement_char())
+    return s
+
+pub fn escape_html(s: str) -> str:
+    if not s.contains("&") and not s.contains("<") and not s.contains(">") and not s.contains("\""):
+        return s
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+fn is_hex_byte(c: i64) -> bool:
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102)
+
+fn is_href_safe_byte(c: i64) -> bool:
+    # Matches cmark houdini_href_e.c safe ASCII set (plus %xx handled separately)
+    if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57):
+        return true
+    return c == 45 or c == 46 or c == 95 or c == 126 or c == 58 or c == 47 or c == 63 or c == 35 or c == 91 or c == 93 or c == 64 or c == 33 or c == 36 or c == 38 or c == 39 or c == 40 or c == 41 or c == 42 or c == 43 or c == 44 or c == 59 or c == 61
+
+pub fn escape_href(url: str) -> str:
+    let n = len(url)
+    let i = 0
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    while i < n:
+        let ch = url[i]
+        let c = ord(ch)
+        if ch == "&":
+            out = out + "&amp;"
+        elif ch == "'":
+            out = out + "&#x27;"
+        elif ch == "%" and i + 2 < n and is_hex_byte(ord(url[i + 1])) and is_hex_byte(ord(url[i + 2])):
+            out = out + url[i:(i + 3)]
+            i += 3
+            continue
+        elif is_href_safe_byte(c):
+            out = out + ch
+        else:
+            out = out + "%" + hex[(c / 16) % 16] + hex[c % 16]
+        i += 1
+    return out
+
+pub fn is_safe_url(url: str) -> bool:
+    let s = url.lstrip().lower()
+    if s.starts_with("javascript:") or s.starts_with("vbscript:") or s.starts_with("file:"):
+        return false
+    if s.starts_with("data:"):
+        if s.starts_with("data:image/png") or s.starts_with("data:image/gif") or s.starts_with("data:image/jpeg") or s.starts_with("data:image/webp"):
+            return true
+        return false
+    return true
+
+pub fn is_ascii_digit(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return c >= 48 and c <= 57
+
+pub fn is_ascii_alpha(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+pub fn is_ascii_alnum(ch: str) -> bool:
+    return is_ascii_alpha(ch) or is_ascii_digit(ch)
+
+pub fn is_ascii_punct(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return (c >= 33 and c <= 47) or (c >= 58 and c <= 64) or (c >= 91 and c <= 96) or (c >= 123 and c <= 126)
+
+pub fn is_ws_char(ch: str) -> bool:
+    return ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+
+pub fn normalize_label(s: str) -> str:
+    let t = s.trim()
+    let out = ""
+    let in_ws = false
+    for i in 0..len(t):
+        let ch = t[i]
+        if is_ws_char(ch):
+            if not in_ws:
+                out = out + " "
+                in_ws = true
+        else:
+            out = out + ch
+            in_ws = false
+    return out.lower()
+
+pub fn expand_leading_tabs(line: str, base_col: i64) -> str:
+    if not line.contains("\t"):
+        return line
+    let out = ""
+    let col = base_col
+    for i in 0..len(line):
+        let ch = line[i]
+        if ch == "\t":
+            let spaces = 4 - (col % 4)
+            out = out + " ".repeat(spaces)
+            col += spaces
+        else:
+            out = out + ch
+            col += 1
+    return out
+
+fn lookup_named_entity(name: str) -> str:
+    if name == "amp":
+        return "&"
+    if name == "lt":
+        return "<"
+    if name == "gt":
+        return ">"
+    if name == "quot":
+        return "\""
+    if name == "apos":
+        return "'"
+    if name == "nbsp":
+        return encode_utf8(160)
+    if name == "copy":
+        return encode_utf8(169)
+    if name == "reg":
+        return encode_utf8(174)
+    if name == "trade":
+        return encode_utf8(8482)
+    if name == "mdash":
+        return encode_utf8(8212)
+    if name == "ndash":
+        return encode_utf8(8211)
+    if name == "hellip":
+        return encode_utf8(8230)
+    if name == "lsquo":
+        return encode_utf8(8216)
+    if name == "rsquo":
+        return encode_utf8(8217)
+    if name == "ldquo":
+        return encode_utf8(8220)
+    if name == "rdquo":
+        return encode_utf8(8221)
+    if name == "laquo":
+        return encode_utf8(171)
+    if name == "raquo":
+        return encode_utf8(187)
+    if name == "times":
+        return encode_utf8(215)
+    if name == "divide":
+        return encode_utf8(247)
+    if name == "plusmn":
+        return encode_utf8(177)
+    if name == "deg":
+        return encode_utf8(176)
+    if name == "euro":
+        return encode_utf8(8364)
+    if name == "pound":
+        return encode_utf8(163)
+    if name == "yen":
+        return encode_utf8(165)
+    if name == "cent":
+        return encode_utf8(162)
+    if name == "sect":
+        return encode_utf8(167)
+    if name == "para":
+        return encode_utf8(182)
+    if name == "bull":
+        return encode_utf8(8226)
+    if name == "middot":
+        return encode_utf8(183)
+    return ""
+
+pub fn decode_entity(s: str, start: i64) -> map:
+    # start points at '&'. Returns {"ok": bool, "text": str, "len": i64}
+    let n = len(s)
+    if start + 2 >= n or s[start] != "&":
+        return {"ok": false, "text": "", "len": 0}
+    if s[start + 1] == "#":
+        let i = start + 2
+        let is_hex = false
+        if i < n and (s[i] == "x" or s[i] == "X"):
+            is_hex = true
+            i += 1
+        let dstart = i
+        let val = 0
+        let digits = 0
+        while i < n and s[i] != ";" and digits < 10:
+            let c = ord(s[i])
+            if is_hex:
+                let hv = -1
+                if c >= 48 and c <= 57:
+                    hv = c - 48
+                elif c >= 65 and c <= 70:
+                    hv = c - 55
+                elif c >= 97 and c <= 102:
+                    hv = c - 87
+                if hv < 0:
+                    return {"ok": false, "text": "", "len": 0}
+                val = val * 16 + hv
+            else:
+                if c < 48 or c > 57:
+                    return {"ok": false, "text": "", "len": 0}
+                val = val * 10 + (c - 48)
+            digits += 1
+            i += 1
+        if digits == 0 or digits > 7 or (is_hex and digits > 6):
+            return {"ok": false, "text": "", "len": 0}
+        if i >= n or s[i] != ";":
+            return {"ok": false, "text": "", "len": 0}
+        return {"ok": true, "text": encode_utf8(val), "len": (i + 1) - start}
+
+    let i = start + 1
+    let max_end = start + 34
+    if max_end > n:
+        max_end = n
+    if not is_ascii_alpha(s[i]):
+        return {"ok": false, "text": "", "len": 0}
+    while i < max_end and is_ascii_alnum(s[i]):
+        i += 1
+    if i >= n or s[i] != ";":
+        return {"ok": false, "text": "", "len": 0}
+    let name = s[(start + 1):i]
+    let resolved = lookup_named_entity(name)
+    if resolved == "":
+        return {"ok": false, "text": "", "len": 0}
+    return {"ok": true, "text": resolved, "len": (i + 1) - start}
+
+pub fn unescape_str(s: str) -> str:
+    if not s.contains("\\") and not s.contains("&"):
+        return s
+    let n = len(s)
+    let i = 0
+    let out = ""
+    while i < n:
+        let ch = s[i]
+        if ch == "\\" and i + 1 < n and is_ascii_punct(s[i + 1]):
+            out = out + s[i + 1]
+            i += 2
+        elif ch == "&":
+            let ent = decode_entity(s, i)
+            if ent["ok"]:
+                out = out + ent["text"]
+                i += ent["len"]
+            else:
+                out = out + ch
+                i += 1
+        else:
+            out = out + ch
+            i += 1
+    return out

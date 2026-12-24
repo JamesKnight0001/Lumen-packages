@@ -54,6 +54,15 @@
       "files": ["src/lib.lm", "src/lexer.lm", "src/expr.lm", "src/parser.lm", "src/filters.lm", "src/eval.lm"],
       "sha256": "00983f9d951378716a50de86c8aa47079d86f701051ece0c9961be8b92d39772",
       "keywords": ["jinja", "jinja2", "template", "html", "codegen"]
+    },
+    {
+      "name": "markdown",
+      "version": "0.1.0",
+      "description": "Pure Lumen CommonMark parser and HTML renderer ported from cmark 0.31.2",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/util.lm", "src/blocks.lm", "src/inlines.lm", "src/html.lm"],
+      "sha256": "ab5437789783ca7571dbaeb13cb15f8a6c77193e42943276979894d676f1f6d9",
+      "keywords": ["markdown", "commonmark", "cmark", "html", "parser"]
     }
   ]
 }

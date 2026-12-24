@@ -1,0 +1,553 @@
+# blocks.lm — CommonMark block structure parser (cmark 0.31.2 semantics)
+# Ported from commonmark/cmark 0.31.2 (commit eec0eeba6d31189fd828314576494566d539b1e3, BSD-2-Clause).
+
+import .util
+
+const MAX_DEPTH = 64
+const MAX_NODES = 100000
+
+fn bump_node(st: map):
+    let n = st["nodes"] + 1
+    if n > MAX_NODES:
+        raise "markdown: maximum AST node limit exceeded"
+    st["nodes"] = n
+
+fn count_indent_cols(line: str) -> map:
+    # Returns {"cols": i64, "idx": i64} counting spaces as 1, tabs to next multiple of 4.
+    let n = len(line)
+    let i = 0
+    let col = 0
+    while i < n:
+        let ch = line[i]
+        if ch == " ":
+            col += 1
+            i += 1
+        elif ch == "\t":
+            col = col + (4 - (col % 4))
+            i += 1
+        else:
+            break
+    return {"cols": col, "idx": i}
+
+fn strip_indent_cols(line: str, target_cols: i64) -> str:
+    let n = len(line)
+    let i = 0
+    let col = 0
+    while i < n and col < target_cols:
+        let ch = line[i]
+        if ch == " ":
+            col += 1
+            i += 1
+        elif ch == "\t":
+            let next_col = col + (4 - (col % 4))
+            if next_col > target_cols:
+                return " ".repeat(next_col - target_cols) + line[(i + 1):n]
+            col = next_col
+            i += 1
+        else:
+            break
+    return line[i:n]
+
+fn is_blank(line: str) -> bool:
+    for i in 0..len(line):
+        if line[i] != " " and line[i] != "\t":
+            return false
+    return true
+
+fn parse_atx_heading(content: str):
+    let n = len(content)
+    let lvl = 0
+    while lvl < n and lvl < 7 and content[lvl] == "#":
+        lvl += 1
+    if lvl == 0 or lvl > 6:
+        return nil
+    if lvl < n and content[lvl] != " " and content[lvl] != "\t":
+        return nil
+    let rest = content[lvl:n].trim()
+    # Optional closing sequence of '#' preceded by whitespace
+    let e = len(rest)
+    while e > 0 and rest[e - 1] == "#":
+        e -= 1
+    if e < len(rest):
+        if e == 0:
+            rest = ""
+        elif rest[e - 1] == " " or rest[e - 1] == "\t":
+            rest = rest[0:e].rstrip()
+    return {"kind": "heading", "level": lvl, "text": rest}
+
+fn is_thematic_break(content: str) -> bool:
+    let n = len(content)
+    if n < 3:
+        return false
+    let ch = content[0]
+    if ch != "*" and ch != "-" and ch != "_":
+        return false
+    let count = 0
+    for i in 0..n:
+        let c = content[i]
+        if c == ch:
+            count += 1
+        elif c != " " and c != "\t":
+            return false
+    return count >= 3
+
+fn setext_level(content: str) -> i64:
+    let t = content.rstrip()
+    if len(t) == 0:
+        return 0
+    let ch = t[0]
+    if ch != "=" and ch != "-":
+        return 0
+    for i in 0..len(t):
+        if t[i] != ch:
+            return 0
+    if ch == "=":
+        return 1
+    return 2
+
+fn parse_fence_open(content: str):
+    let n = len(content)
+    if n < 3:
+        return nil
+    let ch = content[0]
+    if ch != "`" and ch != "~":
+        return nil
+    let count = 0
+    while count < n and content[count] == ch:
+        count += 1
+    if count < 3:
+        return nil
+    let info = content[count:n].trim()
+    if ch == "`" and info.contains("`"):
+        return nil
+    return {"ch": ch, "len": count, "info": util.unescape_str(info)}
+
+fn is_fence_close(content: str, fence_ch: str, fence_len: i64) -> bool:
+    let n = len(content)
+    let count = 0
+    while count < n and content[count] == fence_ch:
+        count += 1
+    if count < fence_len:
+        return false
+    return content[count:n].trim() == ""
+
+fn parse_list_marker(line: str, ind_cols: i64):
+    # Returns {"ordered": bool, "marker": str, "start": i64, "content_col": i64, "rest": str} or nil
+    let content = strip_indent_cols(line, ind_cols)
+    let n = len(content)
+    if n == 0:
+        return nil
+    let c0 = content[0]
+    if c0 == "-" or c0 == "+" or c0 == "*":
+        if n == 1 or content[1] == " " or content[1] == "\t":
+            let rest_raw = ""
+            if n > 1:
+                rest_raw = content[1:n]
+            let after_sp = count_indent_cols(rest_raw)
+            let pad = after_sp["cols"]
+            let content_col = ind_cols + 1 + pad
+            if is_blank(rest_raw) or pad > 4:
+                content_col = ind_cols + 2
+                pad = 1
+            let rest = strip_indent_cols(rest_raw, pad)
+            return {"ordered": false, "marker": c0, "start": 1, "content_col": content_col, "rest": rest}
+        return nil
+    if util.is_ascii_digit(c0):
+        let d = 0
+        while d < n and d < 10 and util.is_ascii_digit(content[d]):
+            d += 1
+        if d == 0 or d > 9 or d >= n:
+            return nil
+        let delim = content[d]
+        if delim != "." and delim != ")":
+            return nil
+        if d + 1 < n and content[d + 1] != " " and content[d + 1] != "\t":
+            return nil
+        let start_val = int(content[0:d])
+        let rest_raw = ""
+        if d + 1 < n:
+            rest_raw = content[(d + 1):n]
+        let after_sp = count_indent_cols(rest_raw)
+        let pad = after_sp["cols"]
+        let content_col = ind_cols + d + 1 + pad
+        if is_blank(rest_raw) or pad > 4:
+            content_col = ind_cols + d + 2
+            pad = 1
+        let rest = strip_indent_cols(rest_raw, pad)
+        return {"ordered": true, "marker": delim, "start": start_val, "content_col": content_col, "rest": rest}
+    return nil
+
+fn html_block_type(content: str) -> i64:
+    if not content.starts_with("<"):
+        return 0
+    let low = content.lower()
+    if low.starts_with("<pre") or low.starts_with("<script") or low.starts_with("<style") or low.starts_with("<textarea"):
+        let check_pos = 4
+        if low.starts_with("<script"):
+            check_pos = 7
+        elif low.starts_with("<style"):
+            check_pos = 6
+        elif low.starts_with("<textarea"):
+            check_pos = 9
+        if check_pos >= len(low) or low[check_pos] == " " or low[check_pos] == "\t" or low[check_pos] == ">" or low[check_pos] == "\n":
+            return 1
+    if content.starts_with("<!--"):
+        return 2
+    if content.starts_with("<?"):
+        return 3
+    if content.starts_with("<![CDATA["):
+        return 5
+    if len(content) >= 3 and content[1] == "!" and util.is_ascii_alpha(content[2]):
+        return 4
+    let tag_start = 1
+    if tag_start < len(low) and low[tag_start] == "/":
+        tag_start = 2
+    let te = tag_start
+    while te < len(low) and util.is_ascii_alpha(low[te]):
+        te += 1
+    let tag = low[tag_start:te]
+    if tag == "address" or tag == "article" or tag == "aside" or tag == "base" or tag == "basefont" or tag == "blockquote" or tag == "body" or tag == "caption" or tag == "center" or tag == "col" or tag == "colgroup" or tag == "dd" or tag == "details" or tag == "dialog" or tag == "dir" or tag == "div" or tag == "dl" or tag == "dt" or tag == "fieldset" or tag == "figcaption" or tag == "figure" or tag == "footer" or tag == "form" or tag == "frame" or tag == "frameset" or tag == "h1" or tag == "h2" or tag == "h3" or tag == "h4" or tag == "h5" or tag == "h6" or tag == "head" or tag == "header" or tag == "hr" or tag == "html" or tag == "iframe" or tag == "legend" or tag == "li" or tag == "link" or tag == "main" or tag == "menu" or tag == "menuitem" or tag == "nav" or tag == "noframes" or tag == "ol" or tag == "optgroup" or tag == "option" or tag == "p" or tag == "param" or tag == "search" or tag == "section" or tag == "summary" or tag == "table" or tag == "tbody" or tag == "td" or tag == "tfoot" or tag == "th" or tag == "thead" or tag == "title" or tag == "tr" or tag == "track" or tag == "ul":
+        if te >= len(low) or low[te] == " " or low[te] == "\t" or low[te] == ">" or (low[te] == "/" and te + 1 < len(low) and low[te + 1] == ">"):
+            return 6
+    return 0
+
+fn html_type1_closes(line: str) -> bool:
+    let low = line.lower()
+    return low.contains("</pre>") or low.contains("</script>") or low.contains("</style>") or low.contains("</textarea>")
+
+fn try_extract_ref_def(text: str, refs: map) -> str:
+    # Consumes one or more leading [label]: dest "title" definitions from paragraph text.
+    let s = text
+    while s.starts_with("["):
+        let n = len(s)
+        let p = 1
+        let found_rb = -1
+        while p < n and p <= 1000:
+            let ch = s[p]
+            if ch == "\\" and p + 1 < n and util.is_ascii_punct(s[p + 1]):
+                p += 2
+            elif ch == "[":
+                return s
+            elif ch == "]":
+                found_rb = p
+                break
+            else:
+                p += 1
+        if found_rb < 0 or found_rb + 1 >= n or s[found_rb + 1] != ":":
+            return s
+        let label = util.normalize_label(s[1:found_rb])
+        if label == "":
+            return s
+        let q = found_rb + 2
+        while q < n and (s[q] == " " or s[q] == "\t"):
+            q += 1
+        if q < n and s[q] == "\n":
+            q += 1
+            while q < n and (s[q] == " " or s[q] == "\t"):
+                q += 1
+        if q >= n:
+            return s
+        let url = ""
+        if s[q] == "<":
+            q += 1
+            let us = q
+            while q < n and s[q] != ">" and s[q] != "\n":
+                if s[q] == "\\":
+                    q += 2
+                else:
+                    q += 1
+            if q >= n or s[q] != ">":
+                return s
+            url = util.unescape_str(s[us:q])
+            q += 1
+        else:
+            let us = q
+            while q < n and not util.is_ws_char(s[q]):
+                q += 1
+            if q == us:
+                return s
+            url = util.unescape_str(s[us:q])
+        let save_after_url = q
+        let title = ""
+        let had_ws = false
+        while q < n and (s[q] == " " or s[q] == "\t"):
+            had_ws = true
+            q += 1
+        let saw_nl = false
+        if q < n and s[q] == "\n":
+            saw_nl = true
+            q += 1
+            while q < n and (s[q] == " " or s[q] == "\t"):
+                q += 1
+        if (had_ws or saw_nl) and q < n and (s[q] == "\"" or s[q] == "'" or s[q] == "("):
+            let op = s[q]
+            let cl = op
+            if op == "(":
+                cl = ")"
+            let ts = q + 1
+            let tp = ts
+            let closed = false
+            while tp < n:
+                if s[tp] == "\\" and tp + 1 < n and util.is_ascii_punct(s[tp + 1]):
+                    tp += 2
+                elif s[tp] == cl:
+                    closed = true
+                    break
+                else:
+                    tp += 1
+            if closed:
+                let tail = tp + 1
+                while tail < n and (s[tail] == " " or s[tail] == "\t"):
+                    tail += 1
+                if tail >= n or s[tail] == "\n":
+                    title = util.unescape_str(s[ts:tp])
+                    q = tail
+                    if q < n and s[q] == "\n":
+                        q += 1
+                    if not refs.has(label):
+                        refs[label] = {"url": url, "title": title}
+                    s = s[q:n]
+                    continue
+        if saw_nl:
+            if not refs.has(label):
+                refs[label] = {"url": url, "title": ""}
+            let nl_pos = s.find("\n", save_after_url)
+            s = s[(nl_pos + 1):n]
+            continue
+        let tail2 = save_after_url
+        while tail2 < n and (s[tail2] == " " or s[tail2] == "\t"):
+            tail2 += 1
+        if tail2 >= n:
+            if not refs.has(label):
+                refs[label] = {"url": url, "title": ""}
+            return ""
+        return s
+    return s
+
+fn parse_lines(lines: list, refs: map, st: map, depth: i64) -> list:
+    if depth > MAX_DEPTH:
+        raise f"markdown: maximum block nesting depth ({MAX_DEPTH}) exceeded"
+    let blocks = []
+    let n = len(lines)
+    let i = 0
+
+    while i < n:
+        let line = lines[i]
+        if is_blank(line):
+            i += 1
+            continue
+        let ind = count_indent_cols(line)
+        let cols = ind["cols"]
+        let content = line[ind["idx"]:len(line)]
+
+        # Indented code block (4+ cols)
+        if cols >= 4:
+            let code_lines = []
+            while i < n:
+                let cl = lines[i]
+                if is_blank(cl):
+                    code_lines.push("")
+                    i += 1
+                else:
+                    let cind = count_indent_cols(cl)
+                    if cind["cols"] >= 4:
+                        code_lines.push(strip_indent_cols(cl, 4))
+                        i += 1
+                    else:
+                        break
+            while len(code_lines) > 0 and code_lines[len(code_lines) - 1] == "":
+                code_lines.pop()
+            bump_node(st)
+            blocks.push({"kind": "code_block", "info": "", "code": "\n".join(code_lines) + "\n"})
+            continue
+
+        # ATX Heading
+        let atx = parse_atx_heading(content)
+        if atx != nil:
+            bump_node(st)
+            blocks.push(atx)
+            i += 1
+            continue
+
+        # Fenced code block
+        let fence = parse_fence_open(content)
+        if fence != nil:
+            let fch = fence["ch"]
+            let flen = fence["len"]
+            i += 1
+            let code_lines = []
+            while i < n:
+                let fl = lines[i]
+                let find_ind = count_indent_cols(fl)
+                if find_ind["cols"] <= 3 and is_fence_close(fl[find_ind["idx"]:len(fl)], fch, flen):
+                    i += 1
+                    break
+                code_lines.push(strip_indent_cols(fl, cols))
+                i += 1
+            let code_txt = ""
+            if len(code_lines) > 0:
+                code_txt = "\n".join(code_lines) + "\n"
+            bump_node(st)
+            blocks.push({"kind": "code_block", "info": fence["info"], "code": code_txt})
+            continue
+
+        # Block quote
+        if content.starts_with(">"):
+            let q_lines = []
+            while i < n:
+                let ql = lines[i]
+                let qind = count_indent_cols(ql)
+                if qind["cols"] <= 3 and ql[qind["idx"]:len(ql)].starts_with(">"):
+                    let after_gt = ql[(qind["idx"] + 1):len(ql)]
+                    if len(after_gt) > 0 and after_gt[0] == " ":
+                        after_gt = after_gt[1:len(after_gt)]
+                    elif len(after_gt) > 0 and after_gt[0] == "\t":
+                        after_gt = strip_indent_cols(after_gt, 1)
+                    q_lines.push(after_gt)
+                    i += 1
+                else:
+                    break
+            bump_node(st)
+            blocks.push({"kind": "block_quote", "children": parse_lines(q_lines, refs, st, depth + 1)})
+            continue
+
+        # Thematic break (check before list marker since --- / *** can be hr)
+        if is_thematic_break(content):
+            bump_node(st)
+            blocks.push({"kind": "thematic_break"})
+            i += 1
+            continue
+
+        # HTML block
+        let htype = html_block_type(content)
+        if htype > 0:
+            let h_lines = []
+            while i < n:
+                let hl = lines[i]
+                h_lines.push(hl)
+                i += 1
+                if htype == 1 and html_type1_closes(hl):
+                    break
+                if htype == 2 and hl.contains("-->"):
+                    break
+                if htype == 3 and hl.contains("?>"):
+                    break
+                if htype == 4 and hl.contains(">"):
+                    break
+                if htype == 5 and hl.contains("]]>"):
+                    break
+                if htype == 6 and i < n and is_blank(lines[i]):
+                    break
+            bump_node(st)
+            blocks.push({"kind": "html_block", "val": "\n".join(h_lines)})
+            continue
+
+        # List (bullet or ordered)
+        let lm = parse_list_marker(line, cols)
+        if lm != nil:
+            let is_ord = lm["ordered"]
+            let marker = lm["marker"]
+            let start_num = lm["start"]
+            let items = []
+            let loose = false
+            while i < n:
+                let cur_line = lines[i]
+                let cur_ind = count_indent_cols(cur_line)
+                if cur_ind["cols"] > 3:
+                    break
+                let cur_m = parse_list_marker(cur_line, cur_ind["cols"])
+                if cur_m == nil or cur_m["ordered"] != is_ord or cur_m["marker"] != marker:
+                    break
+                let ccol = cur_m["content_col"]
+                let item_lines = [cur_m["rest"]]
+                i += 1
+                let saw_blank = false
+                let blank_before_next_block = false
+                while i < n:
+                    let nl = lines[i]
+                    if is_blank(nl):
+                        saw_blank = true
+                        item_lines.push("")
+                        i += 1
+                        continue
+                    let nind = count_indent_cols(nl)
+                    if nind["cols"] >= ccol:
+                        if saw_blank:
+                            blank_before_next_block = true
+                        item_lines.push(strip_indent_cols(nl, ccol))
+                        i += 1
+                        saw_blank = false
+                    else:
+                        let next_m = parse_list_marker(nl, nind["cols"])
+                        if next_m != nil and nind["cols"] <= 3:
+                            if saw_blank and next_m["ordered"] == is_ord and next_m["marker"] == marker:
+                                loose = true
+                            break
+                        if not saw_blank and not nl[nind["idx"]:len(nl)].starts_with(">") and parse_atx_heading(nl[nind["idx"]:len(nl)]) == nil and parse_fence_open(nl[nind["idx"]:len(nl)]) == nil and not is_thematic_break(nl[nind["idx"]:len(nl)]):
+                            item_lines.push(nl[nind["idx"]:len(nl)])
+                            i += 1
+                        else:
+                            break
+                while len(item_lines) > 0 and item_lines[len(item_lines) - 1] == "":
+                    item_lines.pop()
+                if blank_before_next_block:
+                    loose = true
+                items.push({"children": parse_lines(item_lines, refs, st, depth + 1)})
+            bump_node(st)
+            blocks.push({"kind": "list", "ordered": is_ord, "start": start_num, "tight": not loose, "items": items})
+            continue
+
+        # Paragraph (or Setext heading / reference definition)
+        let p_lines = [content]
+        i += 1
+        let setext_lvl = 0
+        while i < n:
+            let pl = lines[i]
+            if is_blank(pl):
+                break
+            let pind = count_indent_cols(pl)
+            let pcols = pind["cols"]
+            let pcontent = pl[pind["idx"]:len(pl)]
+            if pcols <= 3:
+                let sl = setext_level(pcontent)
+                if sl > 0:
+                    let maybe_txt = try_extract_ref_def("\n".join(p_lines), refs)
+                    if maybe_txt.trim() != "":
+                        setext_lvl = sl
+                        i += 1
+                        break
+                if is_thematic_break(pcontent):
+                    break
+                if parse_atx_heading(pcontent) != nil:
+                    break
+                if parse_fence_open(pcontent) != nil:
+                    break
+                if pcontent.starts_with(">"):
+                    break
+                let h_int = html_block_type(pcontent)
+                if h_int >= 1 and h_int <= 5:
+                    break
+                let plm = parse_list_marker(pl, pcols)
+                if plm != nil and (not plm["ordered"] or plm["start"] == 1) and not is_blank(plm["rest"]):
+                    break
+            p_lines.push(pcontent)
+            i += 1
+        let raw_para = "\n".join(p_lines)
+        if setext_lvl > 0:
+            let htxt = try_extract_ref_def(raw_para, refs).trim()
+            bump_node(st)
+            blocks.push({"kind": "heading", "level": setext_lvl, "text": htxt})
+        else:
+            let cleaned = try_extract_ref_def(raw_para, refs)
+            if cleaned.trim() != "":
+                bump_node(st)
+                blocks.push({"kind": "paragraph", "text": cleaned.trim()})
+    return blocks
+
+pub fn parse_blocks(src: str) -> map:
+    let norm = util.normalize_input(src)
+    let lines = norm.split("\n")
+    let refs = {}
+    let st = {"nodes": 0}
+    let children = parse_lines(lines, refs, st, 0)
+    return {"kind": "document", "children": children, "refs": refs}

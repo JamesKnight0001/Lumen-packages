@@ -1,0 +1,11 @@
+[package]
+name = "markdown"
+version = "0.1.0"
+description = "Pure Lumen CommonMark parser and HTML renderer ported from cmark 0.31.2"
+license = "BSD-2-Clause"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["markdown", "commonmark", "cmark", "html", "parser"]
+files = ["src/lib.lm", "src/util.lm", "src/blocks.lm", "src/inlines.lm", "src/html.lm"]
+
+[dependencies]

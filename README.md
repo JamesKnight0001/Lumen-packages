@@ -14,6 +14,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `csv` | `0.1.0` | RFC 4180 CSV parser (`csv.parse`), record mapper, writer | `lumen add csv` |
 | `yaml` | `0.1.0` | Pure Lumen YAML 1.1 parser & emitter ported from PyYAML 6.0.3 | `lumen add yaml` |
 | `jinja` | `0.1.0` | Pure Lumen template engine ported from Jinja2 3.1.6 | `lumen add jinja` |
+| `markdown` | `0.1.0` | Pure Lumen CommonMark parser & HTML renderer ported from cmark 0.31.2 | `lumen add markdown` |
 
 ## Search & Install
 

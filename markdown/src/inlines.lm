@@ -1,0 +1,522 @@
+# inlines.lm — Linear-time-guarded CommonMark inline parser
+# Ported from commonmark/cmark 0.31.2 (commit eec0eeba6d31189fd828314576494566d539b1e3, BSD-2-Clause).
+
+import .util
+
+fn is_punct_or_ws(ch: str) -> bool:
+    return util.is_ws_char(ch) or util.is_ascii_punct(ch)
+
+fn scan_link_dest(s: str, start: i64) -> map:
+    let n = len(s)
+    let p = start
+    while p < n and util.is_ws_char(s[p]):
+        p += 1
+    if p >= n:
+        return {"ok": false, "url": "", "end": start}
+    if s[p] == "<":
+        p += 1
+        let ustart = p
+        while p < n:
+            let ch = s[p]
+            if ch == "\\":
+                p += 2
+            elif ch == "\n":
+                return {"ok": false, "url": "", "end": start}
+            elif ch == ">":
+                return {"ok": true, "url": util.unescape_str(s[ustart:p]), "end": p + 1}
+            else:
+                p += 1
+        return {"ok": false, "url": "", "end": start}
+    let ustart = p
+    let depth = 0
+    while p < n:
+        let ch = s[p]
+        if ch == "\\" and p + 1 < n and util.is_ascii_punct(s[p + 1]):
+            p += 2
+        elif ch == "(":
+            depth += 1
+            p += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+            p += 1
+        elif util.is_ws_char(ch) or ord(ch) < 32:
+            break
+        else:
+            p += 1
+    if depth != 0:
+        return {"ok": false, "url": "", "end": start}
+    return {"ok": true, "url": util.unescape_str(s[ustart:p]), "end": p}
+
+fn scan_link_title(s: str, start: i64) -> map:
+    let n = len(s)
+    if start >= n:
+        return {"ok": false, "title": "", "end": start}
+    let opener = s[start]
+    let closer = opener
+    if opener == "(":
+        closer = ")"
+    elif opener != "\"" and opener != "'":
+        return {"ok": false, "title": "", "end": start}
+    let p = start + 1
+    let tstart = p
+    while p < n:
+        let ch = s[p]
+        if ch == "\\" and p + 1 < n and util.is_ascii_punct(s[p + 1]):
+            p += 2
+        elif ch == closer:
+            return {"ok": true, "title": util.unescape_str(s[tstart:p]), "end": p + 1}
+        else:
+            p += 1
+    return {"ok": false, "title": "", "end": start}
+
+fn parse_inline_link_tail(s: str, after_bracket: i64) -> map:
+    # Assumes s[after_bracket] == '('
+    let n = len(s)
+    let p = after_bracket + 1
+    while p < n and util.is_ws_char(s[p]):
+        p += 1
+    if p < n and s[p] == ")":
+        return {"ok": true, "url": "", "title": "", "end": p + 1}
+    let dest = scan_link_dest(s, p)
+    if not dest["ok"]:
+        return {"ok": false, "url": "", "title": "", "end": after_bracket}
+    p = dest["end"]
+    let had_ws = false
+    while p < n and util.is_ws_char(s[p]):
+        had_ws = true
+        p += 1
+    let title = ""
+    if had_ws and p < n and (s[p] == "\"" or s[p] == "'" or s[p] == "("):
+        let tr = scan_link_title(s, p)
+        if not tr["ok"]:
+            return {"ok": false, "url": "", "title": "", "end": after_bracket}
+        title = tr["title"]
+        p = tr["end"]
+        while p < n and util.is_ws_char(s[p]):
+            p += 1
+    if p >= n or s[p] != ")":
+        return {"ok": false, "url": "", "title": "", "end": after_bracket}
+    return {"ok": true, "url": dest["url"], "title": title, "end": p + 1}
+
+fn scan_ref_label(s: str, start: i64) -> map:
+    # Assumes s[start] == '['
+    let n = len(s)
+    let p = start + 1
+    let lstart = p
+    while p < n and (p - lstart) <= 999:
+        let ch = s[p]
+        if ch == "\\" and p + 1 < n and util.is_ascii_punct(s[p + 1]):
+            p += 2
+        elif ch == "[":
+            return {"ok": false, "label": "", "end": start}
+        elif ch == "]":
+            return {"ok": true, "label": s[lstart:p], "end": p + 1}
+        else:
+            p += 1
+    return {"ok": false, "label": "", "end": start}
+
+fn scan_autolink(s: str, start: i64) -> map:
+    # Assumes s[start] == '<'
+    let n = len(s)
+    let p = start + 1
+    let lstart = p
+    while p < n and (p - lstart) <= 512:
+        let ch = s[p]
+        if ch == ">" :
+            let inner = s[lstart:p]
+            if len(inner) == 0 or inner.contains(" ") or inner.contains("\t") or inner.contains("\n") or inner.contains("<"):
+                return {"ok": false, "end": start}
+            let colon = inner.find(":")
+            if colon >= 2 and colon <= 32 and util.is_ascii_alpha(inner[0]):
+                let valid_scheme = true
+                for k in 1..colon:
+                    let sc = inner[k]
+                    if not util.is_ascii_alnum(sc) and sc != "+" and sc != "." and sc != "-":
+                        valid_scheme = false
+                        break
+                if valid_scheme:
+                    return {"ok": true, "url": inner, "text": inner, "end": p + 1}
+            let at = inner.find("@")
+            if at > 0 and at < len(inner) - 1 and not inner.contains("/") and inner.find(".", at) > at + 1:
+                return {"ok": true, "url": "mailto:" + inner, "text": inner, "end": p + 1}
+            return {"ok": false, "end": start}
+        elif util.is_ws_char(ch) or ch == "<":
+            return {"ok": false, "end": start}
+        p += 1
+    return {"ok": false, "end": start}
+
+fn scan_inline_html(s: str, start: i64) -> i64:
+    # Returns end offset (> start) if valid inline HTML, else -1
+    let n = len(s)
+    if start + 2 >= n or s[start] != "<":
+        return -1
+    if s.starts_with("<!--") and start == 0:
+        let ce = s.find("-->", start + 4)
+        if ce >= 0:
+            return ce + 3
+        return -1
+    if start + 4 < n and s[start:(start + 4)] == "<!--":
+        let ce = s.find("-->", start + 4)
+        if ce >= 0:
+            return ce + 3
+        return -1
+    let p = start + 1
+    if s[p] == "/":
+        p += 1
+        if p >= n or not util.is_ascii_alpha(s[p]):
+            return -1
+        while p < n and (util.is_ascii_alnum(s[p]) or s[p] == "-"):
+            p += 1
+        while p < n and util.is_ws_char(s[p]):
+            p += 1
+        if p < n and s[p] == ">":
+            return p + 1
+        return -1
+    if util.is_ascii_alpha(s[p]):
+        let max_p = start + 256
+        if max_p > n:
+            max_p = n
+        while p < max_p and (util.is_ascii_alnum(s[p]) or s[p] == "-"):
+            p += 1
+        let in_sq = false
+        let in_dq = false
+        while p < max_p:
+            let ch = s[p]
+            if in_sq:
+                if ch == "'":
+                    in_sq = false
+            elif in_dq:
+                if ch == "\"":
+                    in_dq = false
+            else:
+                if ch == "'":
+                    in_sq = true
+                elif ch == "\"":
+                    in_dq = true
+                elif ch == ">":
+                    return p + 1
+            p += 1
+    return -1
+
+fn push_text(nodes: list, txt: str):
+    if len(txt) == 0:
+        return
+    if len(nodes) > 0 and nodes[len(nodes) - 1]["kind"] == "text" and not nodes[len(nodes) - 1].has("delim"):
+        nodes[len(nodes) - 1]["val"] = nodes[len(nodes) - 1]["val"] + txt
+    else:
+        nodes.push({"kind": "text", "val": txt})
+
+fn process_emphasis(nodes: list, delims: list, stack_bottom: i64):
+    # Match closing delimiters against earlier openers using CommonMark flanking rules.
+    let closer_idx = stack_bottom
+    let openers_bottom = {"*_0": stack_bottom, "*_1": stack_bottom, "*_2": stack_bottom, "__0": stack_bottom, "__1": stack_bottom, "__2": stack_bottom}
+
+    while closer_idx < len(delims):
+        let cl = delims[closer_idx]
+        if not cl["can_close"] or cl["count"] <= 0:
+            closer_idx += 1
+            continue
+        let ch = cl["ch"]
+        let bot_key = ch + "_" + str(cl["orig"] % 3)
+        let bot = openers_bottom[bot_key]
+        let opener_idx = closer_idx - 1
+        let found = false
+        while opener_idx >= bot:
+            let op = delims[opener_idx]
+            if op["ch"] == ch and op["can_open"] and op["count"] > 0:
+                let rule3 = false
+                if (op["can_close"] or cl["can_open"]) and (op["orig"] % 3 != 0 or cl["orig"] % 3 != 0):
+                    if (op["orig"] + cl["orig"]) % 3 == 0:
+                        rule3 = true
+                if not rule3:
+                    found = true
+                    break
+            opener_idx -= 1
+        if not found:
+            openers_bottom[bot_key] = closer_idx
+            if not cl["can_open"]:
+                cl["count"] = 0
+            closer_idx += 1
+            continue
+
+        let op = delims[opener_idx]
+        let use_count = 1
+        let tag = "emph"
+        if op["count"] >= 2 and cl["count"] >= 2:
+            use_count = 2
+            tag = "strong"
+        op["count"] = op["count"] - use_count
+        cl["count"] = cl["count"] - use_count
+
+        let op_node = nodes[op["node_idx"]]
+        let cl_node = nodes[cl["node_idx"]]
+        op_node["val"] = op_node["val"][0:(len(op_node["val"]) - use_count)]
+        cl_node["val"] = cl_node["val"][use_count:len(cl_node["val"])]
+
+        # Collect nodes between op["node_idx"] and cl["node_idx"] into a wrapper node
+        let op_pos = op["node_idx"]
+        let cl_pos = cl["node_idx"]
+        let inner = nodes[(op_pos + 1):cl_pos]
+        let wrap = {"kind": tag, "children": inner}
+
+        # Replace slice (op_pos+1)..cl_pos with wrap and update remaining indices
+        let new_nodes = []
+        for k in 0..(op_pos + 1):
+            new_nodes.push(nodes[k])
+        new_nodes.push(wrap)
+        for k in cl_pos..len(nodes):
+            new_nodes.push(nodes[k])
+        let delta = (cl_pos - (op_pos + 1)) - 1
+        nodes.clear()
+        for nd in new_nodes:
+            nodes.push(nd)
+
+        # Deactivate inner delimiters and shift later delimiter node indices
+        for di in (opener_idx + 1)..closer_idx:
+            delims[di]["count"] = 0
+            delims[di]["can_open"] = false
+            delims[di]["can_close"] = false
+        for di in closer_idx..len(delims):
+            delims[di]["node_idx"] = delims[di]["node_idx"] - delta
+
+        if op["count"] == 0:
+            op["can_open"] = false
+        if cl["count"] == 0:
+            cl["can_close"] = false
+            closer_idx += 1
+
+pub fn parse_inlines(raw_text: str, refs: map) -> list:
+    let s = raw_text.trim()
+    let n = len(s)
+    if n == 0:
+        return []
+    let nodes = []
+    let delims = []
+    let brackets = []
+    let failed_bt = {}
+    let i = 0
+
+    while i < n:
+        let ch = s[i]
+        if ch == "\\":
+            if i + 1 < n and s[i + 1] == "\n":
+                nodes.push({"kind": "linebreak"})
+                i += 2
+                while i < n and (s[i] == " " or s[i] == "\t"):
+                    i += 1
+            elif i + 1 < n and util.is_ascii_punct(s[i + 1]):
+                push_text(nodes, s[i + 1])
+                i += 2
+            else:
+                push_text(nodes, "\\")
+                i += 1
+        elif ch == "\n":
+            # Check for 2+ trailing spaces on previous text node -> hard linebreak
+            let is_hard = false
+            if len(nodes) > 0 and nodes[len(nodes) - 1]["kind"] == "text":
+                let prev = nodes[len(nodes) - 1]["val"]
+                let sp = 0
+                let k = len(prev) - 1
+                while k >= 0 and prev[k] == " ":
+                    sp += 1
+                    k -= 1
+                if sp >= 2:
+                    is_hard = true
+                    nodes[len(nodes) - 1]["val"] = prev[0:(len(prev) - sp)]
+                elif sp > 0:
+                    nodes[len(nodes) - 1]["val"] = prev[0:(len(prev) - sp)]
+            if is_hard:
+                nodes.push({"kind": "linebreak"})
+            else:
+                nodes.push({"kind": "softbreak"})
+            i += 1
+            while i < n and (s[i] == " " or s[i] == "\t"):
+                i += 1
+        elif ch == "`":
+            let rstart = i
+            while i < n and s[i] == "`":
+                i += 1
+            let rlen = i - rstart
+            let bt_key = str(rlen)
+            if failed_bt.has(bt_key):
+                push_text(nodes, "`".repeat(rlen))
+                continue
+            let p = i
+            let matched_start = -1
+            let matched_end = -1
+            while p < n:
+                if s[p] == "`":
+                    let cstart = p
+                    while p < n and s[p] == "`":
+                        p += 1
+                    if p - cstart == rlen:
+                        matched_start = cstart
+                        matched_end = p
+                        break
+                else:
+                    p += 1
+            if matched_start >= 0:
+                let code = s[i:matched_start].replace("\n", " ")
+                if len(code) >= 2 and code[0] == " " and code[len(code) - 1] == " ":
+                    let all_sp = true
+                    for ci in 0..len(code):
+                        if code[ci] != " ":
+                            all_sp = false
+                            break
+                    if not all_sp:
+                        code = code[1:(len(code) - 1)]
+                nodes.push({"kind": "code", "val": code})
+                i = matched_end
+            else:
+                failed_bt[bt_key] = true
+                push_text(nodes, "`".repeat(rlen))
+        elif ch == "*" or ch == "_":
+            let rstart = i
+            while i < n and s[i] == ch:
+                i += 1
+            let rlen = i - rstart
+            let before = "\n"
+            if rstart > 0:
+                before = s[rstart - 1]
+            let after = "\n"
+            if i < n:
+                after = s[i]
+            let before_ws = util.is_ws_char(before)
+            let after_ws = util.is_ws_char(after)
+            let before_p = util.is_ascii_punct(before)
+            let after_p = util.is_ascii_punct(after)
+            let left_flank = (not after_ws) and ((not after_p) or before_ws or before_p)
+            let right_flank = (not before_ws) and ((not before_p) or after_ws or after_p)
+            let can_open = left_flank
+            let can_close = right_flank
+            if ch == "_":
+                can_open = left_flank and ((not right_flank) or before_p)
+                can_close = right_flank and ((not left_flank) or after_p)
+            nodes.push({"kind": "text", "val": ch.repeat(rlen), "delim": true})
+            delims.push({
+                "ch": ch,
+                "count": rlen,
+                "orig": rlen,
+                "node_idx": len(nodes) - 1,
+                "can_open": can_open,
+                "can_close": can_close,
+            })
+        elif ch == "!":
+            if i + 1 < n and s[i + 1] == "[":
+                nodes.push({"kind": "text", "val": "![", "delim": true})
+                brackets.push({"image": true, "node_idx": len(nodes) - 1, "delim_idx": len(delims), "active": true, "pos": i})
+                i += 2
+            else:
+                push_text(nodes, "!")
+                i += 1
+        elif ch == "[":
+            nodes.push({"kind": "text", "val": "[", "delim": true})
+            brackets.push({"image": false, "node_idx": len(nodes) - 1, "delim_idx": len(delims), "active": true, "pos": i})
+            i += 1
+        elif ch == "]":
+            if len(brackets) == 0:
+                push_text(nodes, "]")
+                i += 1
+                continue
+            let br = brackets.pop()
+            if not br["active"]:
+                push_text(nodes, "]")
+                i += 1
+                continue
+            let matched = false
+            let url = ""
+            let title = ""
+            let end_pos = i + 1
+            if i + 1 < n and s[i + 1] == "(":
+                let tail = parse_inline_link_tail(s, i + 1)
+                if tail["ok"]:
+                    matched = true
+                    url = tail["url"]
+                    title = tail["title"]
+                    end_pos = tail["end"]
+            elif i + 1 < n and s[i + 1] == "[":
+                let ref_lbl = scan_ref_label(s, i + 1)
+                let self_off = 1
+                if br["image"]:
+                    self_off = 2
+                if ref_lbl["ok"]:
+                    let key_raw = ref_lbl["label"]
+                    if key_raw == "":
+                        key_raw = s[(br["pos"] + self_off):i]
+                    let key = util.normalize_label(key_raw)
+                    if refs.has(key):
+                        matched = true
+                        url = refs[key]["url"]
+                        title = refs[key]["title"]
+                        end_pos = ref_lbl["end"]
+            if not matched:
+                let self_off2 = 1
+                if br["image"]:
+                    self_off2 = 2
+                let self_lbl = s[(br["pos"] + self_off2):i]
+                let skey = util.normalize_label(self_lbl)
+                if refs.has(skey):
+                    matched = true
+                    url = refs[skey]["url"]
+                    title = refs[skey]["title"]
+                    end_pos = i + 1
+
+            if matched:
+                process_emphasis(nodes, delims, br["delim_idx"])
+                let op_idx = br["node_idx"]
+                let inner = nodes[(op_idx + 1):len(nodes)]
+                let kind = "link"
+                if br["image"]:
+                    kind = "image"
+                let wrap = {"kind": kind, "url": url, "title": title, "children": inner}
+                let kept = nodes[0:op_idx]
+                kept.push(wrap)
+                nodes.clear()
+                for nd in kept:
+                    nodes.push(nd)
+                # Trim delims added inside link/image
+                while len(delims) > br["delim_idx"]:
+                    delims.pop()
+                if not br["image"]:
+                    for bk in brackets:
+                        if not bk["image"]:
+                            bk["active"] = false
+                i = end_pos
+            else:
+                push_text(nodes, "]")
+                i += 1
+        elif ch == "<":
+            let auto = scan_autolink(s, i)
+            if auto["ok"]:
+                nodes.push({"kind": "link", "url": auto["url"], "title": "", "children": [{"kind": "text", "val": auto["text"]}]})
+                i = auto["end"]
+            else:
+                let hend = scan_inline_html(s, i)
+                if hend > i:
+                    nodes.push({"kind": "html_inline", "val": s[i:hend]})
+                    i = hend
+                else:
+                    push_text(nodes, "<")
+                    i += 1
+        elif ch == "&":
+            let ent = util.decode_entity(s, i)
+            if ent["ok"]:
+                push_text(nodes, ent["text"])
+                i += ent["len"]
+            else:
+                push_text(nodes, "&")
+                i += 1
+        else:
+            let start = i
+            i += 1
+            while i < n:
+                let c = s[i]
+                if c == "\\" or c == "\n" or c == "`" or c == "*" or c == "_" or c == "!" or c == "[" or c == "]" or c == "<" or c == "&":
+                    break
+                i += 1
+            push_text(nodes, s[start:i])
+
+    process_emphasis(nodes, delims, 0)
+    return nodes
