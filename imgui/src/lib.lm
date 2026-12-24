@@ -9,6 +9,8 @@ import .font
 import .context
 import .windows
 import .widgets
+import .widgets_extra
+import .tabs
 import .render
 
 # --- Core ImGuiCol_ constants (v1.92.9b, 0..60) ---
@@ -122,6 +124,8 @@ pub const ImGuiTreeNodeFlags_Framed = enums.ImGuiTreeNodeFlags_Framed
 pub const ImGuiTreeNodeFlags_DefaultOpen = enums.ImGuiTreeNodeFlags_DefaultOpen
 pub const ImGuiTreeNodeFlags_Leaf = enums.ImGuiTreeNodeFlags_Leaf
 pub const ImGuiTableFlags_None = enums.ImGuiTableFlags_None
+pub const ImGuiTableFlags_Resizable = enums.ImGuiTableFlags_Resizable
+pub const ImGuiTableFlags_Sortable = enums.ImGuiTableFlags_Sortable
 pub const ImGuiTableFlags_RowBg = enums.ImGuiTableFlags_RowBg
 pub const ImGuiTableFlags_BordersInnerH = enums.ImGuiTableFlags_BordersInnerH
 pub const ImGuiTableFlags_BordersOuterH = enums.ImGuiTableFlags_BordersOuterH
@@ -130,6 +134,15 @@ pub const ImGuiTableFlags_BordersOuterV = enums.ImGuiTableFlags_BordersOuterV
 pub const ImGuiTableFlags_BordersH = enums.ImGuiTableFlags_BordersH
 pub const ImGuiTableFlags_BordersV = enums.ImGuiTableFlags_BordersV
 pub const ImGuiTableFlags_Borders = enums.ImGuiTableFlags_Borders
+pub const ImGuiTableBgTarget_RowBg0 = enums.ImGuiTableBgTarget_RowBg0
+pub const ImGuiTableBgTarget_CellBg = enums.ImGuiTableBgTarget_CellBg
+pub const ImGuiTabBarFlags_None = enums.ImGuiTabBarFlags_None
+pub const ImGuiTabItemFlags_None = enums.ImGuiTabItemFlags_None
+pub const ImGuiTabItemFlags_SetSelected = enums.ImGuiTabItemFlags_SetSelected
+pub const ImGuiColorEditFlags_None = enums.ImGuiColorEditFlags_None
+pub const ImGuiColorEditFlags_NoAlpha = enums.ImGuiColorEditFlags_NoAlpha
+pub const ImGuiDragDropFlags_None = enums.ImGuiDragDropFlags_None
+pub const ImGuiPopupFlags_None = enums.ImGuiPopupFlags_None
 pub const ImGuiInputTextFlags_None = enums.ImGuiInputTextFlags_None
 pub const ImGuiInputTextFlags_CharsDecimal = enums.ImGuiInputTextFlags_CharsDecimal
 pub const ImGuiInputTextFlags_CharsUppercase = enums.ImGuiInputTextFlags_CharsUppercase
@@ -167,6 +180,12 @@ pub const ImGuiKey_Enter = enums.ImGuiKey_Enter
 pub const ImGuiKey_Escape = enums.ImGuiKey_Escape
 pub const ImGuiKey_LeftCtrl = enums.ImGuiKey_LeftCtrl
 pub const ImGuiKey_LeftShift = enums.ImGuiKey_LeftShift
+pub const ImGuiKey_A = enums.ImGuiKey_A
+pub const ImGuiKey_C = enums.ImGuiKey_C
+pub const ImGuiKey_V = enums.ImGuiKey_V
+pub const ImGuiKey_X = enums.ImGuiKey_X
+pub const ImGuiKey_Y = enums.ImGuiKey_Y
+pub const ImGuiKey_Z = enums.ImGuiKey_Z
 
 # Legacy short aliases
 pub const COL_TEXT = enums.COL_TEXT
@@ -359,6 +378,18 @@ pub fn SetNextWindowPos(ctx: map, x, y, cond: i64 = 0) = windows.set_next_window
 pub fn set_next_window_pos(ctx: map, x, y, cond: i64) = windows.set_next_window_pos(ctx, x, y, cond)
 pub fn SetNextWindowSize(ctx: map, w, h, cond: i64 = 0) = windows.set_next_window_size(ctx, w, h, cond)
 pub fn set_next_window_size(ctx: map, w, h, cond: i64) = windows.set_next_window_size(ctx, w, h, cond)
+pub fn SetNextWindowCollapsed(ctx: map, collapsed: bool, cond: i64 = 0) = windows.set_next_window_collapsed(ctx, collapsed, cond)
+pub fn set_next_window_collapsed(ctx: map, collapsed: bool, cond: i64) = windows.set_next_window_collapsed(ctx, collapsed, cond)
+pub fn SetNextWindowBgAlpha(ctx: map, alpha) = windows.set_next_window_bg_alpha(ctx, alpha)
+pub fn set_next_window_bg_alpha(ctx: map, alpha) = windows.set_next_window_bg_alpha(ctx, alpha)
+pub fn GetWindowPos(ctx: map) -> map = windows.get_window_pos(ctx)
+pub fn get_window_pos(ctx: map) -> map = windows.get_window_pos(ctx)
+pub fn GetWindowSize(ctx: map) -> map = windows.get_window_size(ctx)
+pub fn get_window_size(ctx: map) -> map = windows.get_window_size(ctx)
+pub fn IsWindowHovered(ctx: map) -> bool = windows.is_window_hovered(ctx)
+pub fn is_window_hovered(ctx: map) -> bool = windows.is_window_hovered(ctx)
+pub fn IsWindowFocused(ctx: map) -> bool = windows.is_window_focused(ctx)
+pub fn is_window_focused(ctx: map) -> bool = windows.is_window_focused(ctx)
 pub fn Begin(ctx: map, name: str, flags: i64 = 0) -> bool = windows.begin_window(ctx, name, flags)
 pub fn begin_window(ctx: map, name: str, flags: i64) -> bool = windows.begin_window(ctx, name, flags)
 pub fn End(ctx: map) = windows.end_window(ctx)
@@ -385,8 +416,14 @@ pub fn MenuItem(ctx: map, label: str, shortcut: str = "", selected: bool = false
 pub fn menu_item(ctx: map, label: str, shortcut: str, selected: bool) -> bool = windows.menu_item(ctx, label, shortcut, selected)
 pub fn OpenPopup(ctx: map, str_id: str) = windows.open_popup(ctx, str_id)
 pub fn open_popup(ctx: map, str_id: str) = windows.open_popup(ctx, str_id)
+pub fn CloseCurrentPopup(ctx: map) = windows.close_current_popup(ctx)
+pub fn close_current_popup(ctx: map) = windows.close_current_popup(ctx)
 pub fn BeginPopup(ctx: map, str_id: str) -> bool = windows.begin_popup(ctx, str_id)
 pub fn begin_popup(ctx: map, str_id: str) -> bool = windows.begin_popup(ctx, str_id)
+pub fn BeginPopupModal(ctx: map, name: str, flags: i64 = 0) -> bool = windows.begin_popup_modal(ctx, name, flags)
+pub fn begin_popup_modal(ctx: map, name: str, flags: i64) -> bool = windows.begin_popup_modal(ctx, name, flags)
+pub fn BeginPopupContextItem(ctx: map, str_id: str = "", popup_flags: i64 = 0) -> bool = windows.begin_popup_context_item(ctx, str_id, popup_flags)
+pub fn begin_popup_context_item(ctx: map, str_id: str, popup_flags: i64) -> bool = windows.begin_popup_context_item(ctx, str_id, popup_flags)
 pub fn EndPopup(ctx: map) = windows.end_popup(ctx)
 pub fn end_popup(ctx: map) = windows.end_popup(ctx)
 
@@ -438,6 +475,12 @@ pub fn BeginTable(ctx: map, str_id: str, column_count: i64, flags: i64 = 0) -> b
 pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool = widgets.begin_table(ctx, str_id, column_count, flags)
 pub fn TableSetupColumn(ctx: map, label: str) = widgets.table_setup_column(ctx, label)
 pub fn table_setup_column(ctx: map, label: str) = widgets.table_setup_column(ctx, label)
+pub fn TableSetupColumnEx(ctx: map, label: str, flags: i64 = 0, init_width = 0.0) = widgets.table_setup_column_ex(ctx, label, flags, init_width)
+pub fn table_setup_column_ex(ctx: map, label: str, flags: i64, init_width) = widgets.table_setup_column_ex(ctx, label, flags, init_width)
+pub fn TableSetBgColor(ctx: map, target: i64, col_u32: i64) = widgets.table_set_bg_color(ctx, target, col_u32)
+pub fn table_set_bg_color(ctx: map, target: i64, col_u32: i64) = widgets.table_set_bg_color(ctx, target, col_u32)
+pub fn TableGetSortSpecs(ctx: map) -> map = widgets.table_get_sort_specs(ctx)
+pub fn table_get_sort_specs(ctx: map) -> map = widgets.table_get_sort_specs(ctx)
 pub fn TableHeadersRow(ctx: map) = widgets.table_headers_row(ctx)
 pub fn table_headers_row(ctx: map) = widgets.table_headers_row(ctx)
 pub fn TableNextRow(ctx: map) = widgets.table_next_row(ctx)
@@ -449,9 +492,105 @@ pub fn table_set_column_index(ctx: map, col_idx: i64) -> bool = widgets.table_se
 pub fn EndTable(ctx: map) = widgets.end_table(ctx)
 pub fn end_table(ctx: map) = widgets.end_table(ctx)
 
+# --- Extended Widgets (Milestone 2) ---
+pub fn Bullet(ctx: map) = widgets_extra.bullet(ctx)
+pub fn bullet(ctx: map) = widgets_extra.bullet(ctx)
+pub fn SeparatorText(ctx: map, label: str) = widgets_extra.separator_text(ctx, label)
+pub fn separator_text(ctx: map, label: str) = widgets_extra.separator_text(ctx, label)
+pub fn InputTextMultiline(ctx: map, label: str, value: str, max_len: i64 = 1024, w = 0.0, h = 0.0, flags: i64 = 0) -> map = widgets_extra.input_text_multiline(ctx, label, value, max_len, w, h, flags)
+pub fn input_text_multiline(ctx: map, label: str, value: str, max_len: i64, w, h, flags: i64) -> map = widgets_extra.input_text_multiline(ctx, label, value, max_len, w, h, flags)
+pub fn InputFloat(ctx: map, label: str, value, step = 0.0, step_fast = 0.0) -> map = widgets_extra.input_float(ctx, label, value, step, step_fast)
+pub fn input_float(ctx: map, label: str, value, step, step_fast) -> map = widgets_extra.input_float(ctx, label, value, step, step_fast)
+pub fn InputInt(ctx: map, label: str, value: i64, step: i64 = 1, step_fast: i64 = 10) -> map = widgets_extra.input_int(ctx, label, value, step, step_fast)
+pub fn input_int(ctx: map, label: str, value: i64, step: i64, step_fast: i64) -> map = widgets_extra.input_int(ctx, label, value, step, step_fast)
+pub fn DragFloat(ctx: map, label: str, value, speed = 0.01, v_min = 0.0, v_max = 0.0) -> map = widgets_extra.drag_float(ctx, label, value, speed, v_min, v_max)
+pub fn drag_float(ctx: map, label: str, value, speed, v_min, v_max) -> map = widgets_extra.drag_float(ctx, label, value, speed, v_min, v_max)
+pub fn DragInt(ctx: map, label: str, value: i64, speed = 0.25, v_min: i64 = 0, v_max: i64 = 0) -> map = widgets_extra.drag_int(ctx, label, value, speed, v_min, v_max)
+pub fn drag_int(ctx: map, label: str, value: i64, speed, v_min: i64, v_max: i64) -> map = widgets_extra.drag_int(ctx, label, value, speed, v_min, v_max)
+pub fn DragFloat2(ctx: map, label: str, values: list, speed = 0.01, v_min = 0.0, v_max = 0.0) -> map = widgets_extra.drag_float_n(ctx, label, values, speed, v_min, v_max)
+pub fn DragFloat3(ctx: map, label: str, values: list, speed = 0.01, v_min = 0.0, v_max = 0.0) -> map = widgets_extra.drag_float_n(ctx, label, values, speed, v_min, v_max)
+pub fn DragFloat4(ctx: map, label: str, values: list, speed = 0.01, v_min = 0.0, v_max = 0.0) -> map = widgets_extra.drag_float_n(ctx, label, values, speed, v_min, v_max)
+pub fn SliderFloat2(ctx: map, label: str, values: list, v_min, v_max) -> map = slider_float_n(ctx, label, values, v_min, v_max)
+pub fn SliderFloat3(ctx: map, label: str, values: list, v_min, v_max) -> map = slider_float_n(ctx, label, values, v_min, v_max)
+pub fn SliderFloat4(ctx: map, label: str, values: list, v_min, v_max) -> map = slider_float_n(ctx, label, values, v_min, v_max)
+fn slider_float_n(ctx: map, label: str, values: list, v_min, v_max) -> map:
+    let n = len(values)
+    let full_w = context.calc_item_width(ctx)
+    let sp = ctx["style"]["item_inner_spacing"]["x"]
+    let each_w = types.max_f(20.0, (full_w - sp * float(n - 1)) / float(n))
+    let out = []
+    let any_changed = false
+    context.push_id(ctx, label)
+    for i in 0..n:
+        if i > 0:
+            context.same_line(ctx, 0.0, sp)
+        context.push_item_width(ctx, each_w)
+        let r = widgets.slider_float(ctx, "##s" + str(i), values[i], v_min, v_max)
+        context.pop_item_width(ctx)
+        out.push(r["value"])
+        if r["changed"]:
+            any_changed = true
+    context.pop_id(ctx)
+    let disp = types.find_rendered_text_end(label)
+    if len(disp) > 0:
+        context.same_line(ctx, 0.0, sp)
+        widgets.text(ctx, disp)
+    return {"values": out, "changed": any_changed}
+pub fn SliderAngle(ctx: map, label: str, v_rad, v_deg_min = -360.0, v_deg_max = 360.0) -> map = widgets_extra.slider_angle(ctx, label, v_rad, v_deg_min, v_deg_max)
+pub fn slider_angle(ctx: map, label: str, v_rad, v_deg_min, v_deg_max) -> map = widgets_extra.slider_angle(ctx, label, v_rad, v_deg_min, v_deg_max)
+pub fn VSliderFloat(ctx: map, label: str, w, h, value, v_min, v_max) -> map = widgets_extra.v_slider_float(ctx, label, w, h, value, v_min, v_max)
+pub fn v_slider_float(ctx: map, label: str, w, h, value, v_min, v_max) -> map = widgets_extra.v_slider_float(ctx, label, w, h, value, v_min, v_max)
+pub fn ColorButton(ctx: map, desc_id: str, col_vec4: map, flags: i64 = 0, w = 0.0, h = 0.0) -> bool = widgets_extra.color_button(ctx, desc_id, col_vec4, flags, w, h)
+pub fn color_button(ctx: map, desc_id: str, col_vec4: map, flags: i64, w, h) -> bool = widgets_extra.color_button(ctx, desc_id, col_vec4, flags, w, h)
+pub fn ColorEdit3(ctx: map, label: str, col_vec4: map, flags: i64 = 0) -> map = widgets_extra.color_edit3(ctx, label, col_vec4, flags)
+pub fn color_edit3(ctx: map, label: str, col_vec4: map, flags: i64) -> map = widgets_extra.color_edit3(ctx, label, col_vec4, flags)
+pub fn ColorEdit4(ctx: map, label: str, col_vec4: map, flags: i64 = 0) -> map = widgets_extra.color_edit4(ctx, label, col_vec4, flags)
+pub fn color_edit4(ctx: map, label: str, col_vec4: map, flags: i64) -> map = widgets_extra.color_edit4(ctx, label, col_vec4, flags)
+pub fn ColorPicker3(ctx: map, label: str, col_vec4: map, flags: i64 = 0) -> map = widgets_extra.color_picker3(ctx, label, col_vec4, flags)
+pub fn color_picker3(ctx: map, label: str, col_vec4: map, flags: i64) -> map = widgets_extra.color_picker3(ctx, label, col_vec4, flags)
+pub fn ColorPicker4(ctx: map, label: str, col_vec4: map, flags: i64 = 0) -> map = widgets_extra.color_picker4(ctx, label, col_vec4, flags)
+pub fn color_picker4(ctx: map, label: str, col_vec4: map, flags: i64) -> map = widgets_extra.color_picker4(ctx, label, col_vec4, flags)
+pub fn PlotLines(ctx: map, label: str, values: list, overlay_text: str = "", scale_min = 0.0, scale_max = 0.0, w = 0.0, h = 0.0) = widgets_extra.plot_lines(ctx, label, values, overlay_text, scale_min, scale_max, w, h)
+pub fn plot_lines(ctx: map, label: str, values: list, overlay_text: str, scale_min, scale_max, w, h) = widgets_extra.plot_lines(ctx, label, values, overlay_text, scale_min, scale_max, w, h)
+pub fn PlotHistogram(ctx: map, label: str, values: list, overlay_text: str = "", scale_min = 0.0, scale_max = 0.0, w = 0.0, h = 0.0) = widgets_extra.plot_histogram(ctx, label, values, overlay_text, scale_min, scale_max, w, h)
+pub fn plot_histogram(ctx: map, label: str, values: list, overlay_text: str, scale_min, scale_max, w, h) = widgets_extra.plot_histogram(ctx, label, values, overlay_text, scale_min, scale_max, w, h)
+
+# --- Tabs, Tooltips, DragDrop, ListClipper ---
+pub fn BeginTabBar(ctx: map, str_id: str, flags: i64 = 0) -> bool = tabs.begin_tab_bar(ctx, str_id, flags)
+pub fn begin_tab_bar(ctx: map, str_id: str, flags: i64) -> bool = tabs.begin_tab_bar(ctx, str_id, flags)
+pub fn EndTabBar(ctx: map) = tabs.end_tab_bar(ctx)
+pub fn end_tab_bar(ctx: map) = tabs.end_tab_bar(ctx)
+pub fn BeginTabItem(ctx: map, label: str, flags: i64 = 0) -> bool = tabs.begin_tab_item(ctx, label, flags)
+pub fn begin_tab_item(ctx: map, label: str, flags: i64) -> bool = tabs.begin_tab_item(ctx, label, flags)
+pub fn EndTabItem(ctx: map) = tabs.end_tab_item(ctx)
+pub fn end_tab_item(ctx: map) = tabs.end_tab_item(ctx)
+pub fn BeginTooltip(ctx: map) -> bool = tabs.begin_tooltip(ctx)
+pub fn begin_tooltip(ctx: map) -> bool = tabs.begin_tooltip(ctx)
+pub fn EndTooltip(ctx: map) = tabs.end_tooltip(ctx)
+pub fn end_tooltip(ctx: map) = tabs.end_tooltip(ctx)
+pub fn SetTooltip(ctx: map, text: str) = tabs.set_tooltip(ctx, text)
+pub fn set_tooltip(ctx: map, text: str) = tabs.set_tooltip(ctx, text)
+pub fn BeginDragDropSource(ctx: map, flags: i64 = 0) -> bool = tabs.begin_drag_drop_source(ctx, flags)
+pub fn begin_drag_drop_source(ctx: map, flags: i64) -> bool = tabs.begin_drag_drop_source(ctx, flags)
+pub fn SetDragDropPayload(ctx: map, payload_type: str, data) = tabs.set_drag_drop_payload(ctx, payload_type, data)
+pub fn set_drag_drop_payload(ctx: map, payload_type: str, data) = tabs.set_drag_drop_payload(ctx, payload_type, data)
+pub fn EndDragDropSource(ctx: map) = tabs.end_drag_drop_source(ctx)
+pub fn end_drag_drop_source(ctx: map) = tabs.end_drag_drop_source(ctx)
+pub fn BeginDragDropTarget(ctx: map) -> bool = tabs.begin_drag_drop_target(ctx)
+pub fn begin_drag_drop_target(ctx: map) -> bool = tabs.begin_drag_drop_target(ctx)
+pub fn AcceptDragDropPayload(ctx: map, payload_type: str) = tabs.accept_drag_drop_payload(ctx, payload_type)
+pub fn accept_drag_drop_payload(ctx: map, payload_type: str) = tabs.accept_drag_drop_payload(ctx, payload_type)
+pub fn EndDragDropTarget(ctx: map) = tabs.end_drag_drop_target(ctx)
+pub fn end_drag_drop_target(ctx: map) = tabs.end_drag_drop_target(ctx)
+pub fn ImGuiListClipper_New(items_count: i64, items_height) -> map = tabs.list_clipper_new(items_count, items_height)
+pub fn list_clipper_new(items_count: i64, items_height) -> map = tabs.list_clipper_new(items_count, items_height)
+pub fn ImGuiListClipper_Step(clipper: map, scroll_y, viewport_h) -> bool = tabs.list_clipper_step(clipper, scroll_y, viewport_h)
+pub fn list_clipper_step(clipper: map, scroll_y, viewport_h) -> bool = tabs.list_clipper_step(clipper, scroll_y, viewport_h)
+
 # --- Software renderer ---
 pub fn framebuffer_new(w: i64, h: i64, clear_col: i64) -> map = render.framebuffer_new(w, h, clear_col)
 pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures) = render.render_draw_data(fb, draw_data, atlas, textures)
+pub fn render_draw_data_ex(fb: map, draw_data: map, atlas: map, textures, bilinear: bool) = render.render_draw_data_ex(fb, draw_data, atlas, textures, bilinear)
 pub fn to_bmp(fb: map) -> list = render.to_bmp(fb)
 pub fn to_png(fb: map) -> list = render.to_png(fb)
 pub fn framebuffer_fnv1a(fb: map) -> i64 = render.framebuffer_fnv1a(fb)

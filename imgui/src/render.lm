@@ -56,7 +56,7 @@ fn blend_pixel(px: list, off: i64, sr, sg, sb, sa):
 fn edge(ax, ay, bx, by, px, py) -> f64:
     return (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 
-fn raster_tri(fb: map, atlas: map, clip: map, v0: list, v1: list, v2: list, tex_override):
+fn raster_tri(fb: map, atlas: map, clip: map, v0: list, v1: list, v2: list, tex_override, bilinear: bool):
     let w = fb["width"]
     let h = fb["height"]
     let px = fb["pixels"]
@@ -161,16 +161,38 @@ fn raster_tri(fb: map, atlas: map, clip: map, v0: list, v1: list, v2: list, tex_
                     let sa = a0 * b_0 + a1 * b_1 + a2 * b_2
                     let u = u0 * b_0 + u1 * b_1 + u2 * b_2
                     let v = vt0 * b_0 + vt1 * b_1 + vt2 * b_2
-                    let tx = types.clamp_i(int(u * float(tw)), 0, tw - 1)
-                    let ty = types.clamp_i(int(v * float(th)), 0, th - 1)
-                    let toff = (ty * tw + tx) * 4
-                    sr = sr * (float(tpx[toff]) / 255.0)
-                    sg = sg * (float(tpx[toff + 1]) / 255.0)
-                    sb = sb * (float(tpx[toff + 2]) / 255.0)
-                    sa = sa * (float(tpx[toff + 3]) / 255.0)
+                    if bilinear:
+                        let fx = types.clamp_f(u * float(tw) - 0.5, 0.0, float(tw - 1))
+                        let fy = types.clamp_f(v * float(th) - 0.5, 0.0, float(th - 1))
+                        let x_a = int(fx)
+                        let y_a = int(fy)
+                        let x_b = types.clamp_i(x_a + 1, 0, tw - 1)
+                        let y_b = types.clamp_i(y_a + 1, 0, th - 1)
+                        let tx_f = fx - float(x_a)
+                        let ty_f = fy - float(y_a)
+                        let o00 = (y_a * tw + x_a) * 4
+                        let o10 = (y_a * tw + x_b) * 4
+                        let o01 = (y_b * tw + x_a) * 4
+                        let o11 = (y_b * tw + x_b) * 4
+                        let tr = (float(tpx[o00]) * (1.0 - tx_f) + float(tpx[o10]) * tx_f) * (1.0 - ty_f) + (float(tpx[o01]) * (1.0 - tx_f) + float(tpx[o11]) * tx_f) * ty_f
+                        let tg = (float(tpx[o00 + 1]) * (1.0 - tx_f) + float(tpx[o10 + 1]) * tx_f) * (1.0 - ty_f) + (float(tpx[o01 + 1]) * (1.0 - tx_f) + float(tpx[o11 + 1]) * tx_f) * ty_f
+                        let tb = (float(tpx[o00 + 2]) * (1.0 - tx_f) + float(tpx[o10 + 2]) * tx_f) * (1.0 - ty_f) + (float(tpx[o01 + 2]) * (1.0 - tx_f) + float(tpx[o11 + 2]) * tx_f) * ty_f
+                        let ta = (float(tpx[o00 + 3]) * (1.0 - tx_f) + float(tpx[o10 + 3]) * tx_f) * (1.0 - ty_f) + (float(tpx[o01 + 3]) * (1.0 - tx_f) + float(tpx[o11 + 3]) * tx_f) * ty_f
+                        sr = sr * (tr / 255.0)
+                        sg = sg * (tg / 255.0)
+                        sb = sb * (tb / 255.0)
+                        sa = sa * (ta / 255.0)
+                    else:
+                        let tx = types.clamp_i(int(u * float(tw)), 0, tw - 1)
+                        let ty = types.clamp_i(int(v * float(th)), 0, th - 1)
+                        let toff = (ty * tw + tx) * 4
+                        sr = sr * (float(tpx[toff]) / 255.0)
+                        sg = sg * (float(tpx[toff + 1]) / 255.0)
+                        sb = sb * (float(tpx[toff + 2]) / 255.0)
+                        sa = sa * (float(tpx[toff + 3]) / 255.0)
                     blend_pixel(px, off, sr, sg, sb, sa)
 
-pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures):
+pub fn render_draw_data_ex(fb: map, draw_data: map, atlas: map, textures, bilinear: bool):
     if not draw_data["valid"]:
         return
     for dl in draw_data["cmd_lists"]:
@@ -191,8 +213,11 @@ pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures):
                 let a = idx[start + i]
                 let b = idx[start + i + 1]
                 let c = idx[start + i + 2]
-                raster_tri(fb, atlas, clip, vtx[a], vtx[b], vtx[c], tex_ov)
+                raster_tri(fb, atlas, clip, vtx[a], vtx[b], vtx[c], tex_ov, bilinear)
                 i = i + 3
+
+pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures):
+    render_draw_data_ex(fb, draw_data, atlas, textures, false)
 
 fn push_u32_le(buf, v: i64):
     bytes.buf_push(buf, v & 255)

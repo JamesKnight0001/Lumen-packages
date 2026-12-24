@@ -1,6 +1,8 @@
 import bytes
+import .enums
 import .types
 import .draw
+import .textedit
 import .font
 import .context
 import .windows
@@ -266,97 +268,140 @@ pub fn input_text(ctx: map, label: str, value: str, max_len: i64, flags: i64) ->
     let id = context.get_id_str(ctx, label)
     let skey = "input_" + str(id)
     if not ctx["widget_state"].has(skey):
-        ctx["widget_state"][skey] = {"cursor": len(value), "focused": false}
+        ctx["widget_state"][skey] = textedit.state_new(value)
     let st = ctx["widget_state"][skey]
+    if not st.has("select_start"):
+        st["select_start"] = st["cursor"]
+        st["select_end"] = st["cursor"]
+        st["undo_stack"] = []
+        st["redo_stack"] = []
     let mp = ctx["mouse_pos"]
     let hovered = types.rect_contains(types.rect_clip(bb, win["clip_rect"]), mp["x"], mp["y"])
     if ctx["mouse_clicked"][0]:
         if hovered:
             st["focused"] = true
-            st["cursor"] = len(value)
+            st["cursor"] = len(bytes.from_str(value))
+            textedit.clear_selection(st)
+            ctx["io"]["WantTextInput"] = true
         else:
             st["focused"] = false
 
-    let bs = bytes.from_str(value)
-    let cur = types.clamp_i(st["cursor"], 0, len(bs))
+    let cur_val = value
     let changed = false
     let submitted = false
-    let read_only = (flags & types.INPUT_READ_ONLY) != 0
+    let read_only = (flags & enums.ImGuiInputTextFlags_ReadOnly) != 0
+    let no_undo = (flags & enums.ImGuiInputTextFlags_NoUndoRedo) != 0
+    let chars_dec = (flags & enums.ImGuiInputTextFlags_CharsDecimal) != 0
+    let chars_up = (flags & enums.ImGuiInputTextFlags_CharsUppercase) != 0
 
     if st["focused"] and not read_only:
-        if context.is_key_pressed(ctx, types.KEY_LEFT_ARROW):
-            cur = types.clamp_i(cur - 1, 0, len(bs))
-        if context.is_key_pressed(ctx, types.KEY_RIGHT_ARROW):
-            cur = types.clamp_i(cur + 1, 0, len(bs))
-        if context.is_key_pressed(ctx, types.KEY_HOME):
-            cur = 0
-        if context.is_key_pressed(ctx, types.KEY_END):
-            cur = len(bs)
-        if context.is_key_pressed(ctx, types.KEY_BACKSPACE) and cur > 0:
-            let nb = []
-            for i in 0..len(bs):
-                if i != cur - 1:
-                    nb.push(bs[i])
-            bs = nb
-            cur = cur - 1
-            changed = true
-        if context.is_key_pressed(ctx, types.KEY_DELETE) and cur < len(bs):
-            let nb = []
-            for i in 0..len(bs):
-                if i != cur:
-                    nb.push(bs[i])
-            bs = nb
-            changed = true
-        for cp in ctx["input_chars"]:
-            if len(bs) < max_len:
-                let nb = []
-                for i in 0..cur:
-                    nb.push(bs[i])
-                nb.push(cp)
-                for i in cur..len(bs):
-                    nb.push(bs[i])
-                bs = nb
-                cur = cur + 1
+        ctx["io"]["WantTextInput"] = true
+        let ctrl = ctx["io"]["KeyCtrl"]
+        let shift = ctx["io"]["KeyShift"]
+        if context.is_key_pressed(ctx, enums.ImGuiKey_LeftArrow):
+            textedit.move_left(st, cur_val, shift, ctrl)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_RightArrow):
+            textedit.move_right(st, cur_val, shift, ctrl)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Home):
+            textedit.move_home(st, cur_val, shift, false)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_End):
+            textedit.move_end(st, cur_val, shift, false)
+        if ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_A):
+            textedit.select_all(st, cur_val)
+        elif ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_C):
+            context.set_clipboard_text(ctx, textedit.get_selected_text(st, cur_val))
+        elif ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_X):
+            context.set_clipboard_text(ctx, textedit.get_selected_text(st, cur_val))
+            let nv = textedit.delete_selection(st, cur_val, not no_undo)
+            if nv != cur_val:
+                cur_val = nv
                 changed = true
-        if context.is_key_pressed(ctx, types.KEY_ENTER):
+        elif ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_V):
+            let nv = textedit.insert_text(st, cur_val, context.get_clipboard_text(ctx), max_len, false)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        elif ctrl and not no_undo and context.is_key_pressed(ctx, enums.ImGuiKey_Z):
+            let nv = textedit.undo(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        elif ctrl and not no_undo and context.is_key_pressed(ctx, enums.ImGuiKey_Y):
+            let nv = textedit.redo(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Backspace):
+            let nv = textedit.backspace(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Delete):
+            let nv = textedit.delete_forward(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        if len(ctx["input_chars"]) > 0:
+            let buf = bytes.buf_new()
+            for cp in ctx["input_chars"]:
+                let c = cp
+                if chars_dec and not ((c >= 48 and c <= 57) or c == 46 or c == 45):
+                    continue
+                if chars_up and c >= 97 and c <= 122:
+                    c = c - 32
+                bytes.buf_push(buf, c)
+            let ins = bytes.to_str(bytes.buf_to_bytes(buf))
+            bytes.buf_free(buf)
+            if len(ins) > 0:
+                let nv = textedit.insert_text(st, cur_val, ins, max_len, false)
+                if nv != cur_val:
+                    cur_val = nv
+                    changed = true
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Enter):
             submitted = true
 
+    let out_val = cur_val
+    let out_len = len(bytes.from_str(out_val))
+    let cur = types.clamp_i(st["cursor"], 0, out_len)
     st["cursor"] = cur
-    let buf = bytes.buf_new()
-    for i in 0..len(bs):
-        bytes.buf_push(buf, bs[i])
-    let out_val = bytes.to_str(bytes.buf_to_bytes(buf))
-    bytes.buf_free(buf)
 
     let disp_val = out_val
-    if (flags & types.INPUT_PASSWORD) != 0:
+    if (flags & enums.ImGuiInputTextFlags_Password) != 0:
         let pw = ""
-        for _ in 0..len(bs):
+        for _ in 0..out_len:
             pw = pw + "*"
         disp_val = pw
 
-    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    let fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBg)
     if st["focused"]:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_ACTIVE)
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgActive)
     elif hovered:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
-    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, fcol)
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgHovered)
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + w, y0 + h, fcol, style["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
     draw.push_clip_rect(dl, types.rect(x0 + 2.0, y0, x0 + w - 2.0, y0 + h), true)
-    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp_val)
+    if st["focused"] and textedit.has_selection(st):
+        let sr = textedit.get_selection_range(st)
+        let s0 = types.clamp_i(sr["start"], 0, len(disp_val))
+        let s1 = types.clamp_i(sr["end"], 0, len(disp_val))
+        let px0 = x0 + fp["x"] + context.calc_text_size(ctx, disp_val[0:s0])["x"]
+        let px1 = x0 + fp["x"] + context.calc_text_size(ctx, disp_val[0:s1])["x"]
+        draw.add_rect_filled(dl, px0, y0 + 2.0, px1, y0 + h - 2.0, context.get_color_u32(ctx, enums.ImGuiCol_TextSelectedBg))
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp_val)
     if st["focused"]:
         let prefix = disp_val[0:cur]
         let ps = context.calc_text_size(ctx, prefix)
         let cx_pos = x0 + fp["x"] + ps["x"]
-        draw.add_line(dl, cx_pos, y0 + 2.0, cx_pos, y0 + h - 2.0, context.get_color_u32(ctx, types.COL_INPUT_TEXT_CURSOR), 1.0)
+        draw.add_line(dl, cx_pos, y0 + 2.0, cx_pos, y0 + h - 2.0, context.get_color_u32(ctx, enums.ImGuiCol_InputTextCursor), 1.0)
     draw.pop_clip_rect(dl)
 
     let disp = types.find_rendered_text_end(label)
     let total_w = w
     if len(disp) > 0:
         let ls = context.calc_text_size(ctx, disp)
-        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + w + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + w + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
         total_w = w + style["item_inner_spacing"]["x"] + ls["x"]
     context.item_size(ctx, total_w, h)
+    ctx["last_item_edited"] = changed
     return {"value": out_val, "changed": changed, "submitted": submitted}
 
 pub fn begin_combo(ctx: map, label: str, preview_value: str) -> bool:
@@ -480,12 +525,30 @@ pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool
         raise "imgui: table column_count must be in 1..64"
     let win = context.current_window(ctx)
     let avail = context.get_content_region_avail(ctx)
-    let cw = avail["x"] / float(column_count)
+    let tid = context.get_id_str(ctx, str_id)
+    let skey = "table_" + str(tid)
+    if not ctx["widget_state"].has(skey):
+        let widths = []
+        let def_w = avail["x"] / float(column_count)
+        for _ in 0..column_count:
+            widths.push(def_w)
+        ctx["widget_state"][skey] = {"widths": widths, "sort_col": -1, "sort_asc": true, "sort_dirty": false}
+    let tst = ctx["widget_state"][skey]
+    let widths = tst["widths"]
+    if len(widths) != column_count:
+        widths = []
+        let def_w = avail["x"] / float(column_count)
+        for _ in 0..column_count:
+            widths.push(def_w)
+        tst["widths"] = widths
+    let cx = win["cursor_x"]
     let cols = []
     for i in 0..column_count:
-        cols.push({"label": "", "x": win["cursor_x"] + cw * float(i), "w": cw})
+        cols.push({"label": "", "x": cx, "w": widths[i], "flags": 0})
+        cx = cx + widths[i]
     let tb = {
-        "id": context.get_id_str(ctx, str_id),
+        "id": tid,
+        "skey": skey,
         "flags": flags,
         "col_count": column_count,
         "cols": cols,
@@ -501,15 +564,53 @@ pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool
     win["tables"].push(tb)
     return true
 
-pub fn table_setup_column(ctx: map, label: str):
+pub fn table_setup_column_ex(ctx: map, label: str, flags: i64, init_width):
     let win = context.current_window(ctx)
     let ts = win["tables"]
     if len(ts) == 0:
         return
     let tb = ts[len(ts) - 1]
-    if tb["setup_idx"] < tb["col_count"]:
-        tb["cols"][tb["setup_idx"]]["label"] = label
-        tb["setup_idx"] = tb["setup_idx"] + 1
+    let idx = tb["setup_idx"]
+    if idx < tb["col_count"]:
+        tb["cols"][idx]["label"] = label
+        tb["cols"][idx]["flags"] = flags
+        if float(init_width) > 0.0 and not ctx["widget_state"][tb["skey"]].has("init_done_" + str(idx)):
+            ctx["widget_state"][tb["skey"]]["widths"][idx] = float(init_width)
+            ctx["widget_state"][tb["skey"]]["init_done_" + str(idx)] = true
+            # recompute column x offsets
+            let cx = tb["x0"]
+            for i in 0..tb["col_count"]:
+                tb["cols"][i]["x"] = cx
+                tb["cols"][i]["w"] = ctx["widget_state"][tb["skey"]]["widths"][i]
+                cx = cx + tb["cols"][i]["w"]
+        tb["setup_idx"] = idx + 1
+
+pub fn table_setup_column(ctx: map, label: str):
+    table_setup_column_ex(ctx, label, 0, 0.0)
+
+pub fn table_set_bg_color(ctx: map, target: i64, col_u32: i64):
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return
+    let tb = ts[len(ts) - 1]
+    let fh = context.get_font_size(ctx) + ctx["style"]["cell_padding"]["y"] * 2.0
+    if target == enums.ImGuiTableBgTarget_CellBg and tb["cur_col"] >= 0:
+        let col = tb["cols"][tb["cur_col"]]
+        draw.add_rect_filled(win["draw_list"], col["x"], tb["row_y"], col["x"] + col["w"], tb["row_y"] + fh, col_u32)
+    else:
+        draw.add_rect_filled(win["draw_list"], tb["x0"], tb["row_y"], tb["x0"] + tb["total_w"], tb["row_y"] + fh, col_u32)
+
+pub fn table_get_sort_specs(ctx: map) -> map:
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return {"col_index": -1, "ascending": true, "dirty": false}
+    let tb = ts[len(ts) - 1]
+    let tst = ctx["widget_state"][tb["skey"]]
+    let dirty = tst["sort_dirty"]
+    tst["sort_dirty"] = false
+    return {"col_index": tst["sort_col"], "ascending": tst["sort_asc"], "dirty": dirty}
 
 fn finish_table_row(ctx: map, win: map, tb: map):
     if tb["row_idx"] < 0:
@@ -569,12 +670,35 @@ pub fn table_headers_row(ctx: map):
     if len(ts) == 0:
         return
     let tb = ts[len(ts) - 1]
+    let tst = ctx["widget_state"][tb["skey"]]
+    let sortable = (tb["flags"] & enums.ImGuiTableFlags_Sortable) != 0
     let fh = context.get_font_size(ctx) + ctx["style"]["cell_padding"]["y"] * 2.0
-    draw.add_rect_filled(win["draw_list"], tb["x0"], tb["row_y"], tb["x0"] + tb["total_w"], tb["row_y"] + fh, context.get_color_u32(ctx, types.COL_TABLE_HEADER_BG))
+    draw.add_rect_filled(win["draw_list"], tb["x0"], tb["row_y"], tb["x0"] + tb["total_w"], tb["row_y"] + fh, context.get_color_u32(ctx, enums.ImGuiCol_TableHeaderBg))
     tb["row_idx"] = 0
     for i in 0..tb["col_count"]:
+        let col = tb["cols"][i]
         table_set_column_index(ctx, i)
-        font.render_text(win["draw_list"], ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], context.get_color_u32(ctx, types.COL_TEXT), tb["cols"][i]["label"])
+        if sortable:
+            let hbb = types.rect(col["x"], tb["row_y"], col["x"] + col["w"] - 4.0, tb["row_y"] + fh)
+            let hres = context.button_behavior(ctx, hbb, types.hash_int(100 + i, tb["id"]))
+            if hres["hovered"]:
+                draw.add_rect_filled(win["draw_list"], hbb["x0"], hbb["y0"], hbb["x1"], hbb["y1"], context.get_color_u32(ctx, enums.ImGuiCol_HeaderHovered))
+            if hres["pressed"]:
+                if tst["sort_col"] == i:
+                    tst["sort_asc"] = not tst["sort_asc"]
+                else:
+                    tst["sort_col"] = i
+                    tst["sort_asc"] = true
+                tst["sort_dirty"] = true
+        font.render_text(win["draw_list"], ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), col["label"])
+        if sortable and tst["sort_col"] == i:
+            let tx = col["x"] + col["w"] - 10.0
+            let ty = tb["row_y"] + fh * 0.5
+            let tc = context.get_color_u32(ctx, enums.ImGuiCol_Text)
+            if tst["sort_asc"]:
+                draw.add_triangle_filled(win["draw_list"], tx - 4.0, ty + 2.0, tx + 4.0, ty + 2.0, tx, ty - 3.0, tc)
+            else:
+                draw.add_triangle_filled(win["draw_list"], tx - 4.0, ty - 2.0, tx + 4.0, ty - 2.0, tx, ty + 3.0, tc)
     tb["row_h"] = fh
     finish_table_row(ctx, win, tb)
     tb["row_idx"] = -1
@@ -589,10 +713,23 @@ pub fn end_table(ctx: map):
     let y1 = tb["row_y"]
     if (tb["flags"] & types.TABLE_BORDERS_OUTER_H) != 0 or (tb["flags"] & types.TABLE_BORDERS_OUTER_V) != 0:
         draw.add_rect(win["draw_list"], tb["x0"], tb["y0"], tb["x0"] + tb["total_w"], y1, context.get_color_u32(ctx, types.COL_TABLE_BORDER_STRONG), 1.0)
-    if (tb["flags"] & types.TABLE_BORDERS_INNER_V) != 0:
+    let resizable = (tb["flags"] & enums.ImGuiTableFlags_Resizable) != 0
+    let tst = ctx["widget_state"][tb["skey"]]
+    if (tb["flags"] & types.TABLE_BORDERS_INNER_V) != 0 or resizable:
         for i in 1..tb["col_count"]:
             let vx = tb["cols"][i]["x"]
-            draw.add_line(win["draw_list"], vx, tb["y0"], vx, y1, context.get_color_u32(ctx, types.COL_TABLE_BORDER_LIGHT), 1.0)
+            let lcol = context.get_color_u32(ctx, types.COL_TABLE_BORDER_LIGHT)
+            if resizable:
+                let rbb = types.rect(vx - 3.0, tb["y0"], vx + 3.0, y1)
+                let rres = context.button_behavior(ctx, rbb, types.hash_int(500 + i, tb["id"]))
+                if rres["held"]:
+                    let dx = ctx["mouse_delta"]["x"]
+                    let nw = types.max_f(24.0, tst["widths"][i - 1] + dx)
+                    tst["widths"][i - 1] = nw
+                    lcol = context.get_color_u32(ctx, enums.ImGuiCol_SeparatorActive)
+                elif rres["hovered"]:
+                    lcol = context.get_color_u32(ctx, enums.ImGuiCol_SeparatorHovered)
+            draw.add_line(win["draw_list"], vx, tb["y0"], vx, y1, lcol, 1.0)
     win["cursor_x"] = tb["x0"]
     win["cursor_y"] = y1 + ctx["style"]["item_spacing"]["y"]
     let max_y = win["cursor_y"] - win["content_origin_y"] + win["scroll_y"]

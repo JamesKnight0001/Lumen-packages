@@ -16,6 +16,8 @@ files = [
     "src/context.lm",
     "src/windows.lm",
     "src/widgets.lm",
+    "src/widgets_extra.lm",
+    "src/tabs.lm",
     "src/render.lm",
 ]
 

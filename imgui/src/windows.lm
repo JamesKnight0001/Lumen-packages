@@ -1,3 +1,4 @@
+import .enums
 import .types
 import .draw
 import .font
@@ -10,6 +11,30 @@ pub fn set_next_window_pos(ctx: map, x, y, cond: i64):
 pub fn set_next_window_size(ctx: map, w, h, cond: i64):
     ctx["next_win_size"] = types.vec2(w, h)
     ctx["next_win_size_cond"] = cond
+
+pub fn set_next_window_collapsed(ctx: map, collapsed: bool, cond: i64):
+    ctx["next_win_collapsed"] = collapsed
+    ctx["next_win_collapsed_cond"] = cond
+
+pub fn set_next_window_bg_alpha(ctx: map, alpha):
+    ctx["next_win_bg_alpha"] = float(alpha)
+
+pub fn get_window_pos(ctx: map) -> map:
+    let w = context.current_window(ctx)
+    return types.vec2(w["x"], w["y"])
+
+pub fn get_window_size(ctx: map) -> map:
+    let w = context.current_window(ctx)
+    return types.vec2(w["w"], w["h"])
+
+pub fn is_window_hovered(ctx: map) -> bool:
+    let w = context.current_window(ctx)
+    let mp = ctx["mouse_pos"]
+    return types.rect_contains(types.rect(w["x"], w["y"], w["x"] + w["w"], w["y"] + w["h"]), mp["x"], mp["y"])
+
+pub fn is_window_focused(ctx: map) -> bool:
+    let w = context.current_window(ctx)
+    return ctx.has("focused_window") and ctx["focused_window"] == w["name"]
 
 fn get_or_create_window(ctx: map, name: str, flags: i64) -> map:
     let wins = ctx["windows"]
@@ -95,6 +120,12 @@ fn apply_next_window_hints(ctx: map, win: map):
             win["h"] = types.max_f(min_sz["y"], ctx["next_win_size"]["y"])
         ctx["next_win_size"] = nil
         ctx["next_win_size_cond"] = 0
+    if ctx.has("next_win_collapsed") and ctx["next_win_collapsed"] != nil:
+        let cond = ctx["next_win_collapsed_cond"]
+        if cond == 0 or cond == types.COND_ALWAYS or (cond == types.COND_FIRST_USE_EVER and first) or (cond == types.COND_ONCE and first):
+            win["collapsed"] = ctx["next_win_collapsed"]
+        ctx["next_win_collapsed"] = nil
+        ctx["next_win_collapsed_cond"] = 0
     win["first_use"] = false
 
 fn update_window_interactions(ctx: map, win: map, title_h, flags: i64):
@@ -197,13 +228,26 @@ pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
 
     # Window background & border
     let no_bg = (flags & types.WIN_NO_BACKGROUND) != 0
+    let bg_alpha = -1.0
+    if ctx.has("next_win_bg_alpha") and ctx["next_win_bg_alpha"] != nil:
+        bg_alpha = ctx["next_win_bg_alpha"]
+        ctx["next_win_bg_alpha"] = nil
     if not no_bg:
         let bg_col = context.get_color_u32(ctx, types.COL_WINDOW_BG)
         if (flags & types.WIN_POPUP) != 0:
             bg_col = context.get_color_u32(ctx, types.COL_POPUP_BG)
         elif (flags & types.WIN_CHILD) != 0:
             bg_col = context.get_color_u32(ctx, types.COL_CHILD_BG)
-        draw.add_rect_filled(dl, wx, wy, wx + ww, wy + wh, bg_col)
+        if bg_alpha >= 0.0:
+            let a_i = types.clamp_i(int(bg_alpha * 255.0 + 0.5), 0, 255)
+            bg_col = (bg_col & 0x00FFFFFF) | (a_i << 24)
+        draw.add_rect_filled_ex(dl, wx, wy, wx + ww, wy + wh, bg_col, style["window_rounding"], enums.ImDrawFlags_RoundCornersAll)
+
+    # Window focus tracking on click
+    if ctx["mouse_clicked"][0]:
+        let mp_f = ctx["mouse_pos"]
+        if types.rect_contains(types.rect(wx, wy, wx + ww, wy + wh), mp_f["x"], mp_f["y"]):
+            ctx["focused_window"] = name
 
     # Title bar
     if not no_title:
@@ -248,26 +292,37 @@ pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
     let sb_size = style["scrollbar_size"]
     let no_scroll = (flags & types.WIN_NO_SCROLLBAR) != 0
     let body_y0 = wy + title_h + menu_h
+    let avail_w = ww - wp["x"] * 2.0
     let avail_h = wh - title_h - menu_h - wp["y"] * 2.0
     let need_sb_y = (not no_scroll) and (win["content_prev_y"] > avail_h + 1.0)
+    let want_sb_x = (flags & enums.ImGuiWindowFlags_HorizontalScrollbar) != 0
+    let need_sb_x = (not no_scroll) and want_sb_x and (win["content_prev_x"] > avail_w + 1.0)
     let sb_w = 0.0
     if need_sb_y:
         sb_w = sb_size
+    let sb_h = 0.0
+    if need_sb_x:
+        sb_h = sb_size
 
     let inner_x0 = wx + wp["x"]
     let inner_y0 = body_y0 + wp["y"]
     let inner_x1 = wx + ww - wp["x"] - sb_w
-    let inner_y1 = wy + wh - wp["y"]
+    let inner_y1 = wy + wh - wp["y"] - sb_h
 
+    win["scroll_max_x"] = types.max_f(0.0, win["content_prev_x"] - types.max_f(0.0, inner_x1 - inner_x0))
+    win["scroll_x"] = types.clamp_f(win["scroll_x"], 0.0, win["scroll_max_x"])
     win["scroll_max_y"] = types.max_f(0.0, win["content_prev_y"] - types.max_f(0.0, inner_y1 - inner_y0))
     win["scroll_y"] = types.clamp_f(win["scroll_y"], 0.0, win["scroll_max_y"])
 
     # Mouse wheel scrolling when hovered over window body
     let body_rect = types.rect(wx, body_y0, wx + ww, wy + wh)
     let mp = ctx["mouse_pos"]
-    if (not no_scroll) and types.rect_contains(body_rect, mp["x"], mp["y"]) and ctx["mouse_wheel"] != 0.0:
+    if (not no_scroll) and types.rect_contains(body_rect, mp["x"], mp["y"]):
         let step = font_h * 3.0
-        win["scroll_y"] = types.clamp_f(win["scroll_y"] - ctx["mouse_wheel"] * step, 0.0, win["scroll_max_y"])
+        if ctx["mouse_wheel"] != 0.0:
+            win["scroll_y"] = types.clamp_f(win["scroll_y"] - ctx["mouse_wheel"] * step, 0.0, win["scroll_max_y"])
+        if ctx["mouse_wheel_h"] != 0.0:
+            win["scroll_x"] = types.clamp_f(win["scroll_x"] - ctx["mouse_wheel_h"] * step, 0.0, win["scroll_max_x"])
 
     win["inner_x0"] = inner_x0
     win["inner_y0"] = inner_y0
@@ -286,12 +341,14 @@ pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
     win["content_max_y"] = 0.0
     win["same_line_active"] = false
 
-    let content_clip = types.rect_clip(full, types.rect(wx + bsz, body_y0, wx + ww - sb_w - bsz, wy + wh - bsz))
+    let content_clip = types.rect_clip(full, types.rect(wx + bsz, body_y0, wx + ww - sb_w - bsz, wy + wh - sb_h - bsz))
     win["clip_rect"] = content_clip
     draw.push_clip_rect(dl, content_clip, false)
 
     win["has_sb_y"] = need_sb_y
-    win["sb_y_rect"] = types.rect(wx + ww - sb_size, body_y0, wx + ww, wy + wh)
+    win["sb_y_rect"] = types.rect(wx + ww - sb_size, body_y0, wx + ww, wy + wh - sb_h)
+    win["has_sb_x"] = need_sb_x
+    win["sb_x_rect"] = types.rect(wx, wy + wh - sb_size, wx + ww - sb_w, wy + wh)
     return true
 
 pub fn end_window(ctx: map):
@@ -330,6 +387,19 @@ pub fn end_window(ctx: map):
             elif sb["hovered"]:
                 gcol = context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB_HOVERED)
             draw.add_rect_filled(dl, grab_rect["x0"], grab_rect["y0"], grab_rect["x1"], grab_rect["y1"], gcol)
+
+        # Render horizontal scrollbar if active
+        if win.has("has_sb_x") and win["has_sb_x"]:
+            let sr = win["sb_x_rect"]
+            let pad = ctx["style"]["scrollbar_padding"]
+            draw.add_rect_filled(dl, sr["x0"], sr["y0"], sr["x1"], sr["y1"], context.get_color_u32(ctx, types.COL_SCROLLBAR_BG))
+            let track_w = types.max_f(1.0, sr["x1"] - sr["x0"] - pad * 2.0)
+            let total_w = types.max_f(1.0, win["content_prev_x"])
+            let vis_w = types.max_f(1.0, win["inner_x1"] - win["inner_x0"])
+            let grab_w = types.max_f(ctx["style"]["grab_min_size"], track_w * types.min_f(1.0, vis_w / total_w))
+            let max_sx = types.max_f(1.0, win["scroll_max_x"])
+            let grab_x = sr["x0"] + pad + (track_w - grab_w) * (win["scroll_x"] / max_sx)
+            draw.add_rect_filled(dl, grab_x, sr["y0"] + pad, grab_x + grab_w, sr["y1"] - pad, context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB))
 
         # Resize grip triangle
         if (win["flags"] & types.WIN_NO_RESIZE) == 0 and (win["flags"] & types.WIN_CHILD) == 0 and (win["flags"] & types.WIN_POPUP) == 0:
@@ -433,6 +503,25 @@ pub fn begin_popup(ctx: map, str_id: str) -> bool:
         return false
     let flags = types.WIN_POPUP | types.WIN_NO_TITLE_BAR | types.WIN_NO_RESIZE | types.WIN_NO_MOVE | types.WIN_AUTO_RESIZE
     return begin_window(ctx, "##popup_" + str_id, flags)
+
+pub fn begin_popup_modal(ctx: map, name: str, flags: i64) -> bool:
+    if not is_popup_open(ctx, name):
+        return false
+    let ds = ctx["display_size"]
+    let dim_col = context.get_color_u32(ctx, enums.ImGuiCol_ModalWindowDimBg)
+    draw.add_rect_filled(ctx["fg_draw_list"], 0.0, 0.0, ds["x"], ds["y"], dim_col)
+    set_next_window_pos(ctx, ds["x"] * 0.5 - 150.0, ds["y"] * 0.5 - 80.0, enums.ImGuiCond_FirstUseEver)
+    let mflags = flags | types.WIN_POPUP | types.WIN_NO_COLLAPSE
+    return begin_window(ctx, name, mflags)
+
+pub fn begin_popup_context_item(ctx: map, str_id: str, popup_flags: i64) -> bool:
+    let _ = popup_flags
+    let pid = str_id
+    if len(pid) == 0:
+        pid = "ctx_" + str(ctx["last_item_id"])
+    if ctx["last_item_hovered"] and ctx["mouse_clicked"][1]:
+        open_popup(ctx, pid)
+    return begin_popup(ctx, pid)
 
 pub fn end_popup(ctx: map):
     end_window(ctx)

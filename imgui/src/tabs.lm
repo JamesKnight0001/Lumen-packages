@@ -1,0 +1,206 @@
+# Pure-Lumen TabBar, Tooltip, DragDrop, and ImGuiListClipper (Dear ImGui v1.92.9b)
+
+import .enums
+import .types
+import .draw
+import .font
+import .context
+import .windows
+
+# --- TabBar / TabItem ---
+pub fn begin_tab_bar(ctx: map, str_id: str, flags: i64) -> bool:
+    let win = context.current_window(ctx)
+    let id = context.get_id_str(ctx, str_id)
+    let skey = "tabbar_" + str(id)
+    if not ctx["widget_state"].has(skey):
+        ctx["widget_state"][skey] = {"active_tab_id": 0, "next_active_tab_id": 0, "first_tab_id": 0}
+    let st = ctx["widget_state"][skey]
+    if st["next_active_tab_id"] != 0:
+        st["active_tab_id"] = st["next_active_tab_id"]
+        st["next_active_tab_id"] = 0
+    let fp = ctx["style"]["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let bar_h = fh + fp["y"] * 2.0
+    let tb = {
+        "id": id,
+        "skey": skey,
+        "flags": flags,
+        "x0": win["cursor_x"],
+        "y0": win["cursor_y"],
+        "cur_x": win["cursor_x"],
+        "bar_h": bar_h,
+        "total_w": context.get_content_region_avail(ctx)["x"],
+        "saw_first": false,
+        "active_id": st["active_tab_id"],
+        "prev_active_id": st["active_tab_id"],
+    }
+    if not ctx.has("tab_bar_stack"):
+        ctx["tab_bar_stack"] = []
+    ctx["tab_bar_stack"].push(tb)
+    return true
+
+pub fn begin_tab_item(ctx: map, label: str, flags: i64) -> bool:
+    if not ctx.has("tab_bar_stack") or len(ctx["tab_bar_stack"]) == 0:
+        raise "imgui: begin_tab_item called outside begin_tab_bar"
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let tb = ctx["tab_bar_stack"][len(ctx["tab_bar_stack"]) - 1]
+    let st = ctx["widget_state"][tb["skey"]]
+    let fp = ctx["style"]["frame_padding"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let id = types.hash_str(label, tb["id"])
+    if not tb["saw_first"]:
+        tb["saw_first"] = true
+        st["first_tab_id"] = id
+        if st["active_tab_id"] == 0:
+            st["active_tab_id"] = id
+            tb["active_id"] = id
+    if (flags & enums.ImGuiTabItemFlags_SetSelected) != 0:
+        st["active_tab_id"] = id
+        tb["active_id"] = id
+
+    let tw = ts["x"] + fp["x"] * 2.5
+    let th = tb["bar_h"]
+    let x0 = tb["cur_x"]
+    let y0 = tb["y0"]
+    let bb = types.rect(x0, y0, x0 + tw, y0 + th)
+    let res = context.button_behavior(ctx, bb, id)
+    if res["pressed"]:
+        st["next_active_tab_id"] = id
+    let selected = (st["active_tab_id"] == id)
+
+    let col = context.get_color_u32(ctx, enums.ImGuiCol_Tab)
+    if res["hovered"]:
+        col = context.get_color_u32(ctx, enums.ImGuiCol_TabHovered)
+    elif selected:
+        col = context.get_color_u32(ctx, enums.ImGuiCol_TabSelected)
+
+    let rnd = ctx["style"]["tab_rounding"]
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + tw, y0 + th, col, rnd, enums.ImDrawFlags_RoundCornersTop)
+    if selected:
+        draw.add_line(dl, x0, y0 + 1.0, x0 + tw, y0 + 1.0, context.get_color_u32(ctx, enums.ImGuiCol_TabSelectedOverline), 2.0)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (tw - ts["x"]) * 0.5, y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+    tb["cur_x"] = x0 + tw + 2.0
+
+    if selected:
+        win["cursor_x"] = tb["x0"]
+        win["cursor_y"] = tb["y0"] + tb["bar_h"] + ctx["style"]["item_spacing"]["y"]
+        return true
+    return false
+
+pub fn end_tab_item(ctx: map):
+    # Layout cursor is finalized by end_tab_bar for non-overlapping tab content.
+    let _ = ctx
+
+pub fn end_tab_bar(ctx: map):
+    if not ctx.has("tab_bar_stack") or len(ctx["tab_bar_stack"]) == 0:
+        raise "imgui: end_tab_bar without matching begin_tab_bar"
+    let tb = ctx["tab_bar_stack"].pop()
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let line_y = tb["y0"] + tb["bar_h"]
+    draw.add_line(dl, tb["x0"], line_y, tb["x0"] + tb["total_w"], line_y, context.get_color_u32(ctx, enums.ImGuiCol_TabSelected), 1.0)
+    if win["cursor_y"] < line_y + ctx["style"]["item_spacing"]["y"]:
+        win["cursor_y"] = line_y + ctx["style"]["item_spacing"]["y"]
+    win["cursor_x"] = tb["x0"]
+    let max_y = win["cursor_y"] - win["content_origin_y"] + win["scroll_y"]
+    if max_y > win["content_max_y"]:
+        win["content_max_y"] = max_y
+
+# --- Tooltips ---
+pub fn begin_tooltip(ctx: map) -> bool:
+    let mp = ctx["mouse_pos"]
+    windows.set_next_window_pos(ctx, mp["x"] + 16.0, mp["y"] + 12.0, enums.ImGuiCond_Always)
+    let flags = enums.ImGuiWindowFlags_NoTitleBar | enums.ImGuiWindowFlags_NoResize | enums.ImGuiWindowFlags_NoMove | enums.ImGuiWindowFlags_AlwaysAutoResize | enums.ImGuiWindowFlags_NoScrollbar | types.WIN_POPUP
+    return windows.begin_window(ctx, "##tooltip", flags)
+
+pub fn end_tooltip(ctx: map):
+    windows.end_window(ctx)
+
+pub fn set_tooltip(ctx: map, text: str):
+    if begin_tooltip(ctx):
+        let win = context.current_window(ctx)
+        let dl = win["draw_list"]
+        let ts = context.calc_text_size(ctx, text)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), text)
+        context.item_size(ctx, ts["x"], ts["y"])
+    end_tooltip(ctx)
+
+# --- Drag and Drop ---
+pub fn begin_drag_drop_source(ctx: map, flags: i64) -> bool:
+    let _ = flags
+    let id = ctx["last_item_id"]
+    if id == 0:
+        return false
+    if ctx["last_item_active"] and ctx["mouse_down"][0]:
+        ctx["drag_drop_active"] = true
+        ctx["drag_drop_source_id"] = id
+        return true
+    if ctx["drag_drop_active"] and ctx.has("drag_drop_source_id") and ctx["drag_drop_source_id"] == id and ctx["mouse_down"][0]:
+        return true
+    return false
+
+pub fn set_drag_drop_payload(ctx: map, payload_type: str, data):
+    ctx["drag_drop_payload_type"] = payload_type
+    ctx["drag_drop_payload"] = data
+
+pub fn end_drag_drop_source(ctx: map):
+    let _ = ctx
+
+pub fn begin_drag_drop_target(ctx: map) -> bool:
+    if not ctx["drag_drop_active"]:
+        return false
+    if not ctx["last_item_hovered"]:
+        return false
+    let win = context.current_window(ctx)
+    let r = ctx["last_item_rect"]
+    draw.add_rect(win["draw_list"], r["x0"], r["y0"], r["x1"], r["y1"], context.get_color_u32(ctx, enums.ImGuiCol_DragDropTarget), 2.0)
+    return true
+
+pub fn accept_drag_drop_payload(ctx: map, payload_type: str):
+    if not ctx["drag_drop_active"]:
+        return nil
+    if ctx["drag_drop_payload_type"] != payload_type:
+        return nil
+    if ctx["mouse_released"][0]:
+        let data = ctx["drag_drop_payload"]
+        ctx["drag_drop_active"] = false
+        ctx["drag_drop_payload_type"] = ""
+        ctx["drag_drop_payload"] = nil
+        return {"type": payload_type, "data": data, "delivery": true}
+    return {"type": payload_type, "data": ctx["drag_drop_payload"], "delivery": false}
+
+pub fn end_drag_drop_target(ctx: map):
+    let _ = ctx
+
+# --- ImGuiListClipper (virtualized scrolling range calculator) ---
+pub fn list_clipper_new(items_count: i64, items_height) -> map:
+    if items_count < 0:
+        raise "imgui: list clipper items_count must be >= 0"
+    return {
+        "items_count": items_count,
+        "items_height": float(items_height),
+        "display_start": 0,
+        "display_end": 0,
+        "step_no": 0,
+    }
+
+pub fn list_clipper_step(clipper: map, scroll_y, viewport_h) -> bool:
+    if clipper["step_no"] > 0 or clipper["items_count"] == 0:
+        return false
+    let h = clipper["items_height"]
+    if h <= 0.0:
+        clipper["display_start"] = 0
+        clipper["display_end"] = clipper["items_count"]
+    else:
+        let s = int(float(scroll_y) / h)
+        let e = int((float(scroll_y) + float(viewport_h)) / h) + 2
+        if s < 0:
+            s = 0
+        if e > clipper["items_count"]:
+            e = clipper["items_count"]
+        clipper["display_start"] = s
+        clipper["display_end"] = e
+    clipper["step_no"] = clipper["step_no"] + 1
+    return true

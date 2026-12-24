@@ -417,9 +417,37 @@ pub fn render(ctx: map) -> map:
         total_vtx = total_vtx + len(bg["vtx"])
         total_idx = total_idx + len(bg["idx"])
 
+    let focused = ""
+    if ctx.has("focused_window"):
+        focused = ctx["focused_window"]
+    let normal_names = []
+    let focused_names = []
+    let popup_names = []
     for name in ctx["frame_windows"]:
         let win = ctx["windows"][name]
-        let dl = win["draw_list"]
+        if (win["flags"] & types.WIN_POPUP) != 0:
+            popup_names.push(name)
+        elif name == focused:
+            focused_names.push(name)
+        else:
+            normal_names.push(name)
+
+    for name in normal_names:
+        let dl = ctx["windows"][name]["draw_list"]
+        if len(dl["idx"]) > 0:
+            lists.push(dl)
+            total_vtx = total_vtx + len(dl["vtx"])
+            total_idx = total_idx + len(dl["idx"])
+
+    for name in focused_names:
+        let dl = ctx["windows"][name]["draw_list"]
+        if len(dl["idx"]) > 0:
+            lists.push(dl)
+            total_vtx = total_vtx + len(dl["vtx"])
+            total_idx = total_idx + len(dl["idx"])
+
+    for name in popup_names:
+        let dl = ctx["windows"][name]["draw_list"]
         if len(dl["idx"]) > 0:
             lists.push(dl)
             total_vtx = total_vtx + len(dl["vtx"])
