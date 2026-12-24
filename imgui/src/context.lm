@@ -10,7 +10,7 @@ const MAX_INPUT_QUEUE = 1024
 
 pub fn create_context() -> map:
     let atlas = font.font_atlas_new()
-    font.add_font_default(atlas, 2)
+    font.add_font_default(atlas, 1)
     font.build_atlas(atlas)
     let style = types.style_dark()
     let io = {

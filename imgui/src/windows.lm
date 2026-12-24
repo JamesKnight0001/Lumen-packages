@@ -86,6 +86,7 @@ fn get_or_create_window(ctx: map, name: str, flags: i64) -> map:
         "in_menu_bar": false,
         "saved_cursor_x": 0.0,
         "saved_cursor_y": 0.0,
+        "has_border": true,
         "tables": [],
     }
     let ini = ctx["ini_settings"]
@@ -226,13 +227,20 @@ pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
         win["w"] = ww
         win["h"] = wh
 
-    # Window background & border
+    # Window background (exact imgui.cpp:7296-7330 — body starts below title bar so they never double-blend)
+    let is_focused = (not ctx.has("focused_window")) or ctx["focused_window"] == "" or ctx["focused_window"] == name
+    let win_rnd = style["window_rounding"]
+    if (flags & types.WIN_CHILD) != 0:
+        win_rnd = style["child_rounding"]
+    elif (flags & types.WIN_POPUP) != 0:
+        win_rnd = style["popup_rounding"]
+
     let no_bg = (flags & types.WIN_NO_BACKGROUND) != 0
     let bg_alpha = -1.0
     if ctx.has("next_win_bg_alpha") and ctx["next_win_bg_alpha"] != nil:
         bg_alpha = ctx["next_win_bg_alpha"]
         ctx["next_win_bg_alpha"] = nil
-    if not no_bg:
+    if (not win["collapsed"]) and (not no_bg):
         let bg_col = context.get_color_u32(ctx, types.COL_WINDOW_BG)
         if (flags & types.WIN_POPUP) != 0:
             bg_col = context.get_color_u32(ctx, types.COL_POPUP_BG)
@@ -241,7 +249,10 @@ pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
         if bg_alpha >= 0.0:
             let a_i = types.clamp_i(int(bg_alpha * 255.0 + 0.5), 0, 255)
             bg_col = (bg_col & 0x00FFFFFF) | (a_i << 24)
-        draw.add_rect_filled_ex(dl, wx, wy, wx + ww, wy + wh, bg_col, style["window_rounding"], enums.ImDrawFlags_RoundCornersAll)
+        let bg_rnd_flags = enums.ImDrawFlags_RoundCornersBottom
+        if no_title:
+            bg_rnd_flags = enums.ImDrawFlags_RoundCornersAll
+        draw.add_rect_filled_ex(dl, wx, wy + title_h, wx + ww, wy + wh, bg_col, win_rnd, bg_rnd_flags)
 
     # Window focus tracking on click
     if ctx["mouse_clicked"][0]:
@@ -249,41 +260,61 @@ pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
         if types.rect_contains(types.rect(wx, wy, wx + ww, wy + wh), mp_f["x"], mp_f["y"]):
             ctx["focused_window"] = name
 
-    # Title bar
+    # Title bar (exact imgui.cpp:7296-7330 & RenderWindowTitleBarContents)
     if not no_title:
-        let tcol = context.get_color_u32(ctx, types.COL_TITLE_BG_ACTIVE)
+        let tcol = context.get_color_u32(ctx, enums.ImGuiCol_TitleBg)
         if win["collapsed"]:
-            tcol = context.get_color_u32(ctx, types.COL_TITLE_BG_COLLAPSED)
-        draw.add_rect_filled(dl, wx, wy, wx + ww, wy + title_h, tcol)
-        let text_x = wx + wp["x"]
+            tcol = context.get_color_u32(ctx, enums.ImGuiCol_TitleBgCollapsed)
+        elif is_focused:
+            tcol = context.get_color_u32(ctx, enums.ImGuiCol_TitleBgActive)
+        let title_rnd_flags = enums.ImDrawFlags_RoundCornersTop
+        if win["collapsed"]:
+            title_rnd_flags = enums.ImDrawFlags_RoundCornersAll
+        draw.add_rect_filled_ex(dl, wx, wy, wx + ww, wy + title_h, tcol, win_rnd, title_rnd_flags)
+        let text_x = wx + fp["x"]
         if (flags & types.WIN_NO_COLLAPSE) == 0:
-            let cx_mid = wx + title_h * 0.5
-            let cy_mid = wy + title_h * 0.5
-            let tri_col = context.get_color_u32(ctx, types.COL_TEXT)
+            let cbtn_r = font_h * 0.5
+            let cbtn_cx = wx + fp["x"] + cbtn_r
+            let cbtn_cy = wy + fp["y"] + cbtn_r
+            let mp_t = ctx["mouse_pos"]
+            let cbtn_bb = types.rect(wx + fp["x"], wy + fp["y"], wx + fp["x"] + font_h, wy + fp["y"] + font_h)
+            if types.rect_contains(cbtn_bb, mp_t["x"], mp_t["y"]):
+                let hcol = context.get_color_u32(ctx, enums.ImGuiCol_ButtonHovered)
+                if ctx["mouse_down"][0]:
+                    hcol = context.get_color_u32(ctx, enums.ImGuiCol_ButtonActive)
+                draw.add_circle_filled(dl, cbtn_cx, cbtn_cy, cbtn_r + 1.0, hcol, 12)
+            let dir = enums.ImGuiDir_Down
             if win["collapsed"]:
-                draw.add_triangle_filled(dl, cx_mid - 3.0, cy_mid - 4.0, cx_mid - 3.0, cy_mid + 4.0, cx_mid + 4.0, cy_mid, tri_col)
-            else:
-                draw.add_triangle_filled(dl, cx_mid - 4.0, cy_mid - 3.0, cx_mid + 4.0, cy_mid - 3.0, cx_mid, cy_mid + 4.0, tri_col)
-            text_x = wx + title_h + 2.0
+                dir = enums.ImGuiDir_Right
+            draw.render_arrow(dl, wx + fp["x"], wy + fp["y"], font_h, context.get_color_u32(ctx, enums.ImGuiCol_Text), dir, 0.70)
+            text_x = wx + fp["x"] + font_h + style["item_inner_spacing"]["x"] * 2.0
         let disp = types.find_rendered_text_end(name)
         font.render_text(dl, atlas, ctx["font_id"], text_x, wy + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
 
-    # Border
+    # Border (exact imgui.cpp:7335)
     let bsz = style["window_border_size"]
     if (flags & types.WIN_CHILD) != 0:
-        bsz = style["child_border_size"]
+        if win["has_border"]:
+            bsz = style["child_border_size"]
+        else:
+            bsz = 0.0
     elif (flags & types.WIN_POPUP) != 0:
         bsz = style["popup_border_size"]
     if bsz > 0.0:
-        draw.add_rect(dl, wx, wy, wx + ww, wy + wh, context.get_color_u32(ctx, types.COL_BORDER), bsz)
+        draw.add_rect_ex(dl, wx, wy, wx + ww, wy + wh, context.get_color_u32(ctx, types.COL_BORDER), win_rnd, enums.ImDrawFlags_RoundCornersAll, bsz)
 
     if win["collapsed"]:
         return false
 
-    # Menu bar background strip
+    # Menu bar background strip (exact imgui.cpp:7335-7341)
     if has_menu_bar:
         let my = wy + title_h
-        draw.add_rect_filled(dl, wx + bsz, my, wx + ww - bsz, my + menu_h, context.get_color_u32(ctx, types.COL_MENU_BAR_BG))
+        let mb_rnd = 0.0
+        if no_title:
+            mb_rnd = win_rnd
+        draw.add_rect_filled_ex(dl, wx + bsz, my, wx + ww - bsz, my + menu_h, context.get_color_u32(ctx, types.COL_MENU_BAR_BG), mb_rnd, enums.ImDrawFlags_RoundCornersTop)
+        if style["frame_border_size"] > 0.0 or bsz > 0.0:
+            draw.add_line(dl, wx + bsz * 0.5, my + menu_h, wx + ww - bsz * 0.5, my + menu_h, context.get_color_u32(ctx, types.COL_BORDER), 1.0)
         win["menu_bar_x"] = wx + wp["x"]
         win["menu_bar_y"] = my
         win["menu_bar_h"] = menu_h
@@ -386,7 +417,7 @@ pub fn end_window(ctx: map):
                 gcol = context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB_ACTIVE)
             elif sb["hovered"]:
                 gcol = context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB_HOVERED)
-            draw.add_rect_filled(dl, grab_rect["x0"], grab_rect["y0"], grab_rect["x1"], grab_rect["y1"], gcol)
+            draw.add_rect_filled_ex(dl, grab_rect["x0"], grab_rect["y0"], grab_rect["x1"], grab_rect["y1"], gcol, ctx["style"]["scrollbar_rounding"], enums.ImDrawFlags_RoundCornersAll)
 
         # Render horizontal scrollbar if active
         if win.has("has_sb_x") and win["has_sb_x"]:
@@ -399,14 +430,21 @@ pub fn end_window(ctx: map):
             let grab_w = types.max_f(ctx["style"]["grab_min_size"], track_w * types.min_f(1.0, vis_w / total_w))
             let max_sx = types.max_f(1.0, win["scroll_max_x"])
             let grab_x = sr["x0"] + pad + (track_w - grab_w) * (win["scroll_x"] / max_sx)
-            draw.add_rect_filled(dl, grab_x, sr["y0"] + pad, grab_x + grab_w, sr["y1"] - pad, context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB))
+            draw.add_rect_filled_ex(dl, grab_x, sr["y0"] + pad, grab_x + grab_w, sr["y1"] - pad, context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB), ctx["style"]["scrollbar_rounding"], enums.ImDrawFlags_RoundCornersAll)
 
-        # Resize grip triangle
+        # Resize grip triangle with hover/active highlight
         if (win["flags"] & types.WIN_NO_RESIZE) == 0 and (win["flags"] & types.WIN_CHILD) == 0 and (win["flags"] & types.WIN_POPUP) == 0:
             let gx = win["x"] + win["w"]
             let gy = win["y"] + win["h"]
             let gsz = 12.0
-            draw.add_triangle_filled(dl, gx - gsz, gy - 1.0, gx - 1.0, gy - 1.0, gx - 1.0, gy - gsz, context.get_color_u32(ctx, types.COL_RESIZE_GRIP))
+            let grip_col = context.get_color_u32(ctx, enums.ImGuiCol_ResizeGrip)
+            let res_id = types.hash_str("#RESIZE", win["id"])
+            let mp_g = ctx["mouse_pos"]
+            if ctx["active_id"] == res_id:
+                grip_col = context.get_color_u32(ctx, enums.ImGuiCol_ResizeGripActive)
+            elif types.rect_contains(types.rect(gx - 14.0, gy - 14.0, gx, gy), mp_g["x"], mp_g["y"]):
+                grip_col = context.get_color_u32(ctx, enums.ImGuiCol_ResizeGripHovered)
+            draw.add_triangle_filled(dl, gx - gsz, gy - 1.0, gx - 1.0, gy - 1.0, gx - 1.0, gy - gsz, grip_col)
 
     draw.pop_clip_rect(dl)
     st.pop()
@@ -433,13 +471,12 @@ pub fn begin_child(ctx: map, str_id: str, w, h, border: bool, flags: i64) -> boo
     let cx0 = parent["cursor_x"]
     let cy0 = parent["cursor_y"]
     let child_name = parent["name"] + "/##" + str_id
+    let child_obj = get_or_create_window(ctx, child_name, flags | types.WIN_CHILD)
+    child_obj["has_border"] = border
     set_next_window_pos(ctx, cx0, cy0, types.COND_ALWAYS)
     set_next_window_size(ctx, cw, ch, types.COND_ALWAYS)
     let cflags = flags | types.WIN_CHILD | types.WIN_NO_TITLE_BAR | types.WIN_NO_MOVE | types.WIN_NO_RESIZE
-    let ok = begin_window(ctx, child_name, cflags)
-    if not border:
-        context.current_window(ctx)["flags"] = cflags
-    return ok
+    return begin_window(ctx, child_name, cflags)
 
 pub fn end_child(ctx: map):
     let child = context.current_window(ctx)

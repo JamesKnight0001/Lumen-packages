@@ -57,17 +57,17 @@ pub fn button_ex(ctx: map, label: str, w, h) -> bool:
     let bb = types.rect(x0, y0, x0 + bw, y0 + bh)
     let id = context.get_id_str(ctx, label)
     let res = context.button_behavior(ctx, bb, id)
-    let col = context.get_color_u32(ctx, types.COL_BUTTON)
+    let col = context.get_color_u32(ctx, enums.ImGuiCol_Button)
     if res["held"]:
-        col = context.get_color_u32(ctx, types.COL_BUTTON_ACTIVE)
+        col = context.get_color_u32(ctx, enums.ImGuiCol_ButtonActive)
     elif res["hovered"]:
-        col = context.get_color_u32(ctx, types.COL_BUTTON_HOVERED)
-    draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], col)
-    if ctx["style"]["frame_border_size"] > 0.0:
-        draw.add_rect(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_BORDER), ctx["style"]["frame_border_size"])
-    let tx = x0 + (bw - ts["x"]) * 0.5
-    let ty = y0 + (bh - ts["y"]) * 0.5
-    font.render_text(dl, ctx["atlas"], ctx["font_id"], tx, ty, context.get_color_u32(ctx, types.COL_TEXT), disp)
+        col = context.get_color_u32(ctx, enums.ImGuiCol_ButtonHovered)
+    let st = ctx["style"]
+    draw.render_frame(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], col, context.get_color_u32(ctx, enums.ImGuiCol_Border), context.get_color_u32(ctx, enums.ImGuiCol_BorderShadow), st["frame_border_size"], st["frame_rounding"])
+    let bta = st["button_text_align"]
+    let tx = x0 + (bw - ts["x"]) * bta["x"]
+    let ty = y0 + (bh - ts["y"]) * bta["y"]
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], tx, ty, context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
     context.item_size(ctx, bw, bh)
     return res["pressed"]
 
@@ -112,17 +112,17 @@ pub fn checkbox(ctx: map, label: str, value: bool) -> map:
     if res["pressed"]:
         val = not val
         changed = true
-    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
-    if res["held"]:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_ACTIVE)
+    let fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBg)
+    if res["held"] and res["hovered"]:
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgActive)
     elif res["hovered"]:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
-    draw.add_rect_filled(dl, x0, y0, x0 + sq, y0 + sq, fcol)
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgHovered)
+    elif val:
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_CheckboxSelectedBg)
+    draw.render_frame(dl, x0, y0, x0 + sq, y0 + sq, fcol, context.get_color_u32(ctx, enums.ImGuiCol_Border), context.get_color_u32(ctx, enums.ImGuiCol_BorderShadow), style["frame_border_size"], style["frame_rounding"])
     if val:
-        let pad = types.max_f(2.0, sq * 0.2)
-        let cm = context.get_color_u32(ctx, types.COL_CHECK_MARK)
-        draw.add_line(dl, x0 + pad, y0 + sq * 0.55, x0 + sq * 0.42, y0 + sq - pad, cm, 2.0)
-        draw.add_line(dl, x0 + sq * 0.42, y0 + sq - pad, x0 + sq - pad, y0 + pad, cm, 2.0)
+        let pad = types.max_f(1.0, float(int(sq / 6.0)))
+        draw.render_check_mark(dl, x0 + pad, y0 + pad, context.get_color_u32(ctx, enums.ImGuiCol_CheckMark), sq - pad * 2.0)
     if len(disp) > 0:
         font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + sq + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
     context.item_size(ctx, total_w, sq)
@@ -201,20 +201,20 @@ pub fn slider_float(ctx: map, label: str, value, v_min, v_max) -> map:
         if nv != val:
             val = nv
             changed = true
-    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    let fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBg)
     if res["held"]:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_ACTIVE)
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgActive)
     elif res["hovered"]:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
-    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, fcol)
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgHovered)
+    draw.render_frame(dl, x0, y0, x0 + w, y0 + h, fcol, context.get_color_u32(ctx, enums.ImGuiCol_Border), context.get_color_u32(ctx, enums.ImGuiCol_BorderShadow), style["frame_border_size"], style["frame_rounding"])
     let norm = 0.0
     if hi > lo:
         norm = types.clamp_f((val - lo) / (hi - lo), 0.0, 1.0)
     let gx = x0 + 2.0 + norm * usable
-    let gcol = context.get_color_u32(ctx, types.COL_SLIDER_GRAB)
+    let gcol = context.get_color_u32(ctx, enums.ImGuiCol_SliderGrab)
     if res["held"]:
-        gcol = context.get_color_u32(ctx, types.COL_SLIDER_GRAB_ACTIVE)
-    draw.add_rect_filled(dl, gx, y0 + 2.0, gx + grab_w, y0 + h - 2.0, gcol)
+        gcol = context.get_color_u32(ctx, enums.ImGuiCol_SliderGrabActive)
+    draw.add_rect_filled_ex(dl, gx, y0 + 2.0, gx + grab_w, y0 + h - 2.0, gcol, style["grab_rounding"], enums.ImDrawFlags_RoundCornersAll)
     let vtxt = types.format_float(val, 2)
     let vs = context.calc_text_size(ctx, vtxt)
     font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (w - vs["x"]) * 0.5, y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), vtxt)
@@ -244,9 +244,10 @@ pub fn progress_bar(ctx: map, fraction, overlay: str):
     let x0 = win["cursor_x"]
     let y0 = win["cursor_y"]
     let frac = types.clamp_f(fraction, 0.0, 1.0)
-    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, context.get_color_u32(ctx, types.COL_FRAME_BG))
+    let st = ctx["style"]
+    draw.render_frame(dl, x0, y0, x0 + w, y0 + h, context.get_color_u32(ctx, enums.ImGuiCol_FrameBg), context.get_color_u32(ctx, enums.ImGuiCol_Border), context.get_color_u32(ctx, enums.ImGuiCol_BorderShadow), st["frame_border_size"], st["frame_rounding"])
     if frac > 0.0:
-        draw.add_rect_filled(dl, x0, y0, x0 + w * frac, y0 + h, context.get_color_u32(ctx, types.COL_PLOT_HISTOGRAM))
+        draw.add_rect_filled_ex(dl, x0, y0, x0 + w * frac, y0 + h, context.get_color_u32(ctx, enums.ImGuiCol_PlotHistogram), st["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
     let txt = overlay
     if len(txt) == 0:
         txt = str(int(frac * 100.0 + 0.5)) + "%"
@@ -423,15 +424,18 @@ pub fn begin_combo(ctx: map, label: str, preview_value: str) -> bool:
             windows.close_current_popup(ctx)
         else:
             windows.open_popup(ctx, pkey)
-    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    let fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBg)
     if res["hovered"]:
-        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
-    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, fcol)
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgHovered)
     let arrow_w = h
-    draw.add_rect_filled(dl, x0 + w - arrow_w, y0, x0 + w, y0 + h, context.get_color_u32(ctx, types.COL_BUTTON))
-    let ax = x0 + w - arrow_w * 0.5
-    let ay = y0 + h * 0.5
-    draw.add_triangle_filled(dl, ax - 4.0, ay - 2.0, ax + 4.0, ay - 2.0, ax, ay + 3.0, context.get_color_u32(ctx, types.COL_TEXT))
+    let val_x2 = types.max_f(x0, x0 + w - arrow_w)
+    draw.add_rect_filled_ex(dl, x0, y0, val_x2, y0 + h, fcol, style["frame_rounding"], enums.ImDrawFlags_RoundCornersLeft)
+    let bcol = context.get_color_u32(ctx, enums.ImGuiCol_Button)
+    if res["hovered"] or windows.is_popup_open(ctx, pkey):
+        bcol = context.get_color_u32(ctx, enums.ImGuiCol_ButtonHovered)
+    draw.add_rect_filled_ex(dl, val_x2, y0, x0 + w, y0 + h, bcol, style["frame_rounding"], enums.ImDrawFlags_RoundCornersRight)
+    draw.render_arrow(dl, val_x2 + fp["y"], y0 + fp["y"], fh, context.get_color_u32(ctx, enums.ImGuiCol_Text), enums.ImGuiDir_Down, 1.0)
+    draw.render_frame_border(dl, x0, y0, x0 + w, y0 + h, context.get_color_u32(ctx, enums.ImGuiCol_Border), context.get_color_u32(ctx, enums.ImGuiCol_BorderShadow), style["frame_border_size"], style["frame_rounding"])
     font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), preview_value)
     let disp = types.find_rendered_text_end(label)
     let total_w = w
@@ -488,19 +492,17 @@ pub fn tree_node_ex(ctx: map, label: str, flags: i64) -> bool:
     if res["pressed"] and (flags & types.TREE_LEAF) == 0:
         st["open"] = not st["open"]
     if (flags & types.TREE_FRAMED) != 0 or res["hovered"] or (flags & types.TREE_SELECTED) != 0:
-        let col = context.get_color_u32(ctx, types.COL_HEADER)
+        let col = context.get_color_u32(ctx, enums.ImGuiCol_Header)
         if res["hovered"]:
-            col = context.get_color_u32(ctx, types.COL_HEADER_HOVERED)
-        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], col)
-    let text_x = x0 + 16.0
+            col = context.get_color_u32(ctx, enums.ImGuiCol_HeaderHovered)
+        draw.add_rect_filled_ex(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], col, ctx["style"]["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
+    let fh_t = context.get_font_size(ctx)
+    let text_x = x0 + fh_t + fp["x"] * 2.0
     if (flags & types.TREE_LEAF) == 0:
-        let ax = x0 + 7.0
-        let ay = y0 + h * 0.5
-        let tc = context.get_color_u32(ctx, types.COL_TEXT)
+        let dir = enums.ImGuiDir_Right
         if st["open"]:
-            draw.add_triangle_filled(dl, ax - 4.0, ay - 2.0, ax + 4.0, ay - 2.0, ax, ay + 4.0, tc)
-        else:
-            draw.add_triangle_filled(dl, ax - 2.0, ay - 4.0, ax - 2.0, ay + 4.0, ax + 4.0, ay, tc)
+            dir = enums.ImGuiDir_Down
+        draw.render_arrow(dl, x0 + fp["x"], y0 + (h - fh_t) * 0.5, fh_t, context.get_color_u32(ctx, enums.ImGuiCol_Text), dir, 0.70)
     let ty = y0 + (h - ts["y"]) * 0.5
     font.render_text(dl, ctx["atlas"], ctx["font_id"], text_x, ty, context.get_color_u32(ctx, types.COL_TEXT), disp)
     context.item_size(ctx, w, h)

@@ -2,6 +2,7 @@ import bytes
 import stb_rect_pack as rp
 import stb_truetype as tt
 import .draw
+import .proggy_font
 
 # Built-in crisp 5x7 ASCII bitmap font (codes 32..126), each glyph = 7 rows of 5-bit masks
 fn builtin_font_table() -> list:
@@ -127,10 +128,8 @@ pub fn add_font_default(atlas: map, pixel_scale: i64) -> i64:
         sc = 1
     if sc > 4:
         sc = 4
-    let id = len(atlas["sources"])
-    atlas["sources"].push({"kind": "builtin", "scale": sc})
-    atlas["built"] = false
-    return id
+    let ttf_bytes = proggy_font.proggy_clean_ttf()
+    return add_font_ttf(atlas, ttf_bytes, 13.0 * float(sc))
 
 pub fn add_font_ttf(atlas: map, ttf_bytes: list, pixel_height) -> i64:
     let ph = float(pixel_height)
@@ -221,8 +220,8 @@ pub fn build_atlas(atlas: map) -> map:
                     "w": gw,
                     "h": gh,
                     "xoff": float(bmp["xoff"]),
-                    "yoff": ascent + float(bmp["yoff"]),
-                    "advance": adv,
+                    "yoff": float(int(ascent + 0.5)) + float(bmp["yoff"]),
+                    "advance": float(int(adv + 0.5)),
                     "pixels": bmp["pixels"],
                 })
         fonts_meta.push(meta)

@@ -12,6 +12,7 @@ files = [
     "src/types.lm",
     "src/draw.lm",
     "src/textedit.lm",
+    "src/proggy_font.lm",
     "src/font.lm",
     "src/context.lm",
     "src/windows.lm",

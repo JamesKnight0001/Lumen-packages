@@ -386,6 +386,7 @@ fn test_textedit_io_ini_and_pascal_sdk():
     let io = ig.GetIO(ctx)
     let alpha_tex = ig.GetTexDataAsAlpha8(ctx["atlas"])
     let rgba_tex = ig.GetTexDataAsRGBA32(ctx["atlas"])
+    assert(ctx["atlas"]["fonts"][0]["font_size"] == 13.0)
     assert(alpha_tex["bytes_per_pixel"] == 1)
     assert(rgba_tex["bytes_per_pixel"] == 4)
     assert(len(rgba_tex["pixels"]) == len(alpha_tex["pixels"]) * 4)
