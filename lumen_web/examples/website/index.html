@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lumen Web Starter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>Lumen Web Starter</span>
+    </div>
+    <nav class="nav">
+      <a class="active" href="/">Tasks</a>
+      <a href="/about">About</a>
+      <a href="/docs">OpenAPI Docs</a>
+      <a href="/api/info">JSON Info</a>
+      <a href="/health">Health</a>
+      <a href="/metrics">Metrics</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div>
+        <h1>Pure-Lumen Website &amp; REST API</h1>
+        <p class="subtitle">Served straight from <code>examples/website/</code> alongside a validated JSON API, OpenAPI 3.0 docs, and Prometheus metrics.</p>
+      </div>
+      <div class="status-card" id="status-card">
+        <div class="pill" id="status-pill">Connecting...</div>
+        <div class="stats" id="server-stats">Loading <code>/api/info</code></div>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="card">
+        <div class="card-header">
+          <h2>Tasks</h2>
+          <div class="filters" role="group" aria-label="Filter tasks">
+            <button type="button" class="filter-btn active" data-filter="all">All</button>
+            <button type="button" class="filter-btn" data-filter="open">Open</button>
+            <button type="button" class="filter-btn" data-filter="done">Done</button>
+          </div>
+        </div>
+
+        <form id="task-form" class="task-form">
+          <input id="task-title" type="text" maxlength="120" placeholder="Add a new task..." required>
+          <input id="task-tag" type="text" maxlength="32" placeholder="tag (e.g. api)">
+          <button type="submit" class="btn-primary">Add</button>
+        </form>
+
+        <div id="form-error" class="form-error" hidden></div>
+        <ul id="task-list" class="task-list"></ul>
+        <p id="empty-state" class="empty-state" hidden>No tasks match this filter.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>API Inspector</h2>
+          <span class="meta" id="api-meta">Ready</span>
+        </div>
+        <pre id="api-output" class="code-box">Waiting for first request...</pre>
+        <div class="endpoints">
+          <h3>Available Endpoints</h3>
+          <ul>
+            <li><code>GET /api/info</code> — server metadata &amp; counts</li>
+            <li><code>GET /api/items</code> — list tasks (<code>?done=true|false</code>)</li>
+            <li><code>GET /api/items/:id</code> — fetch one task</li>
+            <li><code>POST /api/items</code> — create task (validated JSON)</li>
+            <li><code>PATCH /api/items/:id</code> — update <code>done</code>, <code>title</code>, or <code>tag</code></li>
+            <li><code>DELETE /api/items/:id</code> — delete task</li>
+          </ul>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

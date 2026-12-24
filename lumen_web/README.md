@@ -54,9 +54,13 @@ Run bundled examples:
 
 ```sh
 lumen run examples\demo.lm
+lumen run examples\website_app.lm            # live website + REST API on http://127.0.0.1:8080
+lumen run examples\website_app.lm -- --check # run built-in website & API self-check
 lumen build examples\full_site.lm --backend llvm -o full_site.exe
 lumen build examples\reverse_proxy.lm --backend llvm -o reverse_proxy.exe
 ```
+
+`examples\website_app.lm` serves the static multi-page site in `examples\website\` (`index.html`, `about.html`, `styles.css`, `app.js`) alongside a validated REST API (`/api/info`, `/api/items` CRUD), `/docs`, `/openapi.json`, `/health`, and `/metrics`.
 
 ## Supported features (14 modules)
 
