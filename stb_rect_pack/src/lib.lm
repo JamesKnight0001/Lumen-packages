@@ -1,0 +1,275 @@
+# lib.lm — Pure Lumen Skyline Rectangle Packer
+# Ported from nothings/stb stb_rect_pack.h v1.02 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7, MIT / Public Domain).
+
+const MAX_TARGET_DIM = 65536
+const MAX_RECTS = 100000
+const INF_COORD = 1073741824
+const UNPACKED_COORD = 2147483647
+
+pub const HEURISTIC_BL = 0
+pub const HEURISTIC_BF = 1
+
+pub fn rect(id: i64, w: i64, h: i64) -> map:
+    if w < 0 or h < 0:
+        raise f"stb_rect_pack: rect dimensions must be non-negative, got {w}x{h}"
+    return {
+        "id": id,
+        "w": w,
+        "h": h,
+        "x": 0,
+        "y": 0,
+        "was_packed": false,
+    }
+
+pub fn init_target(width: i64, height: i64, heuristic: i64 = 0) -> map:
+    if width <= 0 or height <= 0:
+        raise f"stb_rect_pack: target dimensions must be positive, got {width}x{height}"
+    if width > MAX_TARGET_DIM or height > MAX_TARGET_DIM:
+        raise f"stb_rect_pack: target dimensions {width}x{height} exceed max {MAX_TARGET_DIM}"
+    if heuristic != HEURISTIC_BL and heuristic != HEURISTIC_BF:
+        raise f"stb_rect_pack: invalid heuristic {heuristic} (expected 0=BL or 1=BF)"
+    # Skyline stored as sorted list of {"x": i64, "y": i64} ending with sentinel at x = width
+    return {
+        "width": width,
+        "height": height,
+        "heuristic": heuristic,
+        "skyline": [
+            {"x": 0, "y": 0},
+            {"x": width, "y": INF_COORD},
+        ],
+    }
+
+pub fn setup_heuristic(ctx: map, heuristic: i64):
+    if heuristic != HEURISTIC_BL and heuristic != HEURISTIC_BF:
+        raise f"stb_rect_pack: invalid heuristic {heuristic} (expected 0=BL or 1=BF)"
+    ctx["heuristic"] = heuristic
+
+fn find_min_y(sky: list, start_idx: i64, x0: i64, width: i64) -> map:
+    let x1 = x0 + width
+    let min_y = 0
+    let waste = 0
+    let visited_w = 0
+    let i = start_idx
+    while sky[i]["x"] < x1:
+        let cur = sky[i]
+        let next_x = sky[i + 1]["x"]
+        if cur["y"] > min_y:
+            waste += visited_w * (cur["y"] - min_y)
+            min_y = cur["y"]
+            if cur["x"] < x0:
+                visited_w += next_x - x0
+            else:
+                visited_w += next_x - cur["x"]
+        else:
+            let under_w = next_x - cur["x"]
+            if under_w + visited_w > width:
+                under_w = width - visited_w
+            waste += under_w * (min_y - cur["y"])
+            visited_w += under_w
+        i += 1
+    return {"y": min_y, "waste": waste}
+
+fn find_best_pos(ctx: map, w: i64, h: i64) -> map:
+    let tw = ctx["width"]
+    let th = ctx["height"]
+    if w > tw or h > th:
+        return {"ok": false, "x": 0, "y": 0, "idx": -1}
+    let sky = ctx["skyline"]
+    let heur = ctx["heuristic"]
+    let best_y = INF_COORD
+    let best_waste = INF_COORD
+    let best_x = 0
+    let best_idx = -1
+    let n = len(sky) - 1
+
+    # Left-aligned candidates at every skyline node
+    let i = 0
+    while i < n and sky[i]["x"] + w <= tw:
+        let x0 = sky[i]["x"]
+        let res = find_min_y(sky, i, x0, w)
+        let y = res["y"]
+        let waste = res["waste"]
+        if heur == HEURISTIC_BL:
+            if y < best_y:
+                best_y = y
+                best_x = x0
+                best_idx = i
+        else:
+            if y + h <= th:
+                if y < best_y or (y == best_y and waste < best_waste):
+                    best_y = y
+                    best_waste = waste
+                    best_x = x0
+                    best_idx = i
+        i += 1
+
+    # Right-aligned candidates for Best-Fit (BF) heuristic
+    if heur == HEURISTIC_BF:
+        let tail = 0
+        while tail <= n and sky[tail]["x"] < w:
+            tail += 1
+        let node = 0
+        while tail <= n:
+            let xpos = sky[tail]["x"] - w
+            while node < n and sky[node + 1]["x"] <= xpos:
+                node += 1
+            let res = find_min_y(sky, node, xpos, w)
+            let y = res["y"]
+            let waste = res["waste"]
+            if y + h <= th:
+                if y < best_y or (y == best_y and waste < best_waste):
+                    best_y = y
+                    best_waste = waste
+                    best_x = xpos
+                    best_idx = node
+            tail += 1
+
+    if best_idx < 0 or best_y + h > th:
+        return {"ok": false, "x": 0, "y": 0, "idx": -1}
+    return {"ok": true, "x": best_x, "y": best_y, "idx": best_idx}
+
+fn insert_skyline(ctx: map, x: i64, y: i64, w: i64, h: i64):
+    let sky = ctx["skyline"]
+    let x1 = x + w
+    let top_y = y + h
+    let out = []
+    let inserted = false
+    let n = len(sky) - 1
+
+    for i in 0..n:
+        let cur = sky[i]
+        let nx = sky[i + 1]["x"]
+        if nx <= x:
+            out.push(cur)
+        elif cur["x"] >= x1:
+            if not inserted:
+                out.push({"x": x, "y": top_y})
+                inserted = true
+            out.push(cur)
+        else:
+            if cur["x"] < x:
+                out.push(cur)
+            if not inserted:
+                out.push({"x": x, "y": top_y})
+                inserted = true
+            if nx > x1:
+                out.push({"x": x1, "y": cur["y"]})
+
+    if not inserted:
+        out.push({"x": x, "y": top_y})
+    out.push(sky[n])
+
+    # Merge adjacent nodes with identical y height
+    let merged = [out[0]]
+    for i in 1..len(out):
+        let prev = merged[len(merged) - 1]
+        let cur = out[i]
+        if cur["y"] != prev["y"]:
+            merged.push(cur)
+    ctx["skyline"] = merged
+
+fn rect_order_key(r: map) -> i64:
+    # Sort descending by h, then descending by w (using negative compound key)
+    return 0 - (r["h"] * 1000000 + r["w"])
+
+fn sort_indices_by_height(rects: list) -> list:
+    # Merge sort indices stably to preserve original order for equal (h, w)
+    let n = len(rects)
+    let idxs = range(n)
+    if n <= 1:
+        return idxs
+    let tmp = range(n)
+    let width = 1
+    while width < n:
+        let left = 0
+        while left < n:
+            let mid = left + width
+            if mid > n:
+                mid = n
+            let right = left + width * 2
+            if right > n:
+                right = n
+            let i = left
+            let j = mid
+            let k = left
+            while i < mid and j < right:
+                let ri = rects[idxs[i]]
+                let rj = rects[idxs[j]]
+                let take_left = false
+                if ri["h"] > rj["h"]:
+                    take_left = true
+                elif ri["h"] == rj["h"] and ri["w"] >= rj["w"]:
+                    take_left = true
+                if take_left:
+                    tmp[k] = idxs[i]
+                    i += 1
+                else:
+                    tmp[k] = idxs[j]
+                    j += 1
+                k += 1
+            while i < mid:
+                tmp[k] = idxs[i]
+                i += 1
+                k += 1
+            while j < right:
+                tmp[k] = idxs[j]
+                j += 1
+                k += 1
+            left += width * 2
+        for t in 0..n:
+            idxs[t] = tmp[t]
+        width *= 2
+    return idxs
+
+pub fn pack_rects(ctx: map, rects: list) -> bool:
+    let n = len(rects)
+    if n > MAX_RECTS:
+        raise f"stb_rect_pack: rect count {n} exceeds max {MAX_RECTS}"
+    if n == 0:
+        return true
+    for i in 0..n:
+        let r = rects[i]
+        if r["w"] < 0 or r["h"] < 0:
+            raise f"stb_rect_pack: rect {i} has negative dimensions {r['w']}x{r['h']}"
+
+    let order = sort_indices_by_height(rects)
+    let all_packed = true
+    for oi in 0..n:
+        let r = rects[order[oi]]
+        let rw = r["w"]
+        let rh = r["h"]
+        if rw == 0 or rh == 0:
+            r["x"] = 0
+            r["y"] = 0
+            r["was_packed"] = true
+            continue
+        let pos = find_best_pos(ctx, rw, rh)
+        if pos["ok"]:
+            r["x"] = pos["x"]
+            r["y"] = pos["y"]
+            r["was_packed"] = true
+            insert_skyline(ctx, pos["x"], pos["y"], rw, rh)
+        else:
+            r["x"] = UNPACKED_COORD
+            r["y"] = UNPACKED_COORD
+            r["was_packed"] = false
+            all_packed = false
+    return all_packed
+
+pub fn verify_packing(width: i64, height: i64, rects: list) -> bool:
+    let packed = []
+    for r in rects:
+        if r["was_packed"] and r["w"] > 0 and r["h"] > 0:
+            if r["x"] < 0 or r["y"] < 0 or r["x"] + r["w"] > width or r["y"] + r["h"] > height:
+                return false
+            packed.push(r)
+    let m = len(packed)
+    for i in 0..m:
+        let a = packed[i]
+        for j in (i + 1)..m:
+            let b = packed[j]
+            let overlap_x = a["x"] < b["x"] + b["w"] and a["x"] + a["w"] > b["x"]
+            let overlap_y = a["y"] < b["y"] + b["h"] and a["y"] + a["h"] > b["y"]
+            if overlap_x and overlap_y:
+                return false
+    return true

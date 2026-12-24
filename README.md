@@ -18,6 +18,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `msgpack` | `0.1.0` | Pure Lumen MessagePack serializer ported from msgpack-python v1.2.4 | `lumen add msgpack` |
 | `linmath` | `0.1.0` | Pure Lumen 2D/3D linear algebra ported from cglm v0.9.7 | `lumen add linmath` |
 | `stb_image` | `0.1.0` | Pure Lumen image decoder (PNG, BMP, TGA, PNM) ported from `stb_image.h` v2.34 | `lumen add stb_image` |
+| `stb_rect_pack` | `0.1.0` | Pure Lumen skyline rectangle packer ported from `stb_rect_pack.h` v1.02 | `lumen add stb_rect_pack` |
 
 ## Search & Install
 

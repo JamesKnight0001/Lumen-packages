@@ -90,6 +90,15 @@
       "files": ["src/lib.lm", "src/common.lm", "src/png.lm", "src/bmp.lm", "src/tga.lm", "src/pnm.lm"],
       "sha256": "c8226ba401932c6ebb2609fb0aa6ffcb6828aad300c9e1da309c442c4d4bcdff",
       "keywords": ["image", "png", "bmp", "tga", "pnm", "decoder", "stb_image"]
+    },
+    {
+      "name": "stb_rect_pack",
+      "version": "0.1.0",
+      "description": "Pure Lumen skyline rectangle packer ported from nothings/stb stb_rect_pack.h v1.02",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm"],
+      "sha256": "655c838a5b2239c354fe79eb73c512d151a1a1df2ff96cfa243829af5401319d",
+      "keywords": ["rect", "pack", "atlas", "skyline", "font", "stb_rect_pack"]
     }
   ]
 }
