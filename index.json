@@ -72,6 +72,15 @@
       "files": ["src/lib.lm", "src/packer.lm", "src/unpacker.lm"],
       "sha256": "3101f20a65103df5ddd7422dacffb1b15ab2c0d516f796c12099690edaa9ed3a",
       "keywords": ["msgpack", "binary", "serialization", "rpc"]
+    },
+    {
+      "name": "linmath",
+      "version": "0.1.0",
+      "description": "Pure Lumen 2D/3D linear algebra library ported from cglm v0.9.7 (vec2/3/4, mat3/4, quaternions, camera, AABB)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/vec.lm", "src/mat.lm", "src/quat.lm"],
+      "sha256": "29321f9b96b4fe4b034e2c12caeb949721adfacb50e54dc9bf1eced7510b4da9",
+      "keywords": ["math", "linalg", "vector", "matrix", "quaternion", "3d", "cglm"]
     }
   ]
 }

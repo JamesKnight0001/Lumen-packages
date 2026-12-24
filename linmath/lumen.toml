@@ -1,0 +1,11 @@
+[package]
+name = "linmath"
+version = "0.1.0"
+description = "Pure Lumen 2D/3D linear algebra library ported from cglm v0.9.7 (vec2/3/4, mat3/4, quaternions, camera, AABB)"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["math", "linalg", "vector", "matrix", "quaternion", "3d", "cglm"]
+files = ["src/lib.lm", "src/vec.lm", "src/mat.lm", "src/quat.lm"]
+
+[dependencies]

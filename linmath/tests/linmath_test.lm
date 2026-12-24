@@ -1,0 +1,142 @@
+import linmath as lm
+import math
+
+fn near(a: f64, b: f64, eps: f64 = 0.0001) -> bool:
+    return abs(a - b) <= eps
+
+fn vec_near(a: list, b: list, eps: f64 = 0.0001):
+    if len(a) != len(b):
+        raise f"length mismatch: {len(a)} vs {len(b)}"
+    for i in 0..len(a):
+        if not near(a[i], b[i], eps):
+            raise f"element {i} mismatch: got {a[i]}, exp {b[i]}"
+
+fn must_fail_m4(m: list, label: str):
+    let failed = false
+    try:
+        lm.mat4_inv(m)
+    catch e:
+        failed = true
+    assert(failed)
+
+# Expected values below were generated directly by cglm v0.9.7 compiled with clang -O2
+# (commit 888aca08d5bdf38e873ec23d6cac42d7f23a669c).
+
+@test
+fn test_vectors_and_zero_cases():
+    vec_near(lm.vec2_add(lm.vec2(1.0, 2.0), lm.vec2(3.0, -1.0)), [4.0, 1.0])
+    assert(near(lm.vec2_cross(lm.vec2(1.0, 0.0), lm.vec2(0.0, 1.0)), 1.0))
+    vec_near(lm.vec2_normalize(lm.vec2_zero()), [0.0, 0.0])
+    vec_near(lm.vec3_cross(lm.vec3(1.0, 0.0, 0.0), lm.vec3(0.0, 1.0, 0.0)), [0.0, 0.0, 1.0])
+    vec_near(lm.vec3_normalize(lm.vec3_zero()), [0.0, 0.0, 0.0])
+    assert(near(lm.vec3_distance(lm.vec3(1.0, 2.0, 3.0), lm.vec3(4.0, 6.0, 3.0)), 5.0))
+    vec_near(lm.vec3_reflect(lm.vec3(1.0, -1.0, 0.0), lm.vec3(0.0, 1.0, 0.0)), [1.0, 1.0, 0.0])
+    assert(near(lm.vec3_angle(lm.vec3(1.0, 0.0, 0.0), lm.vec3(0.0, 1.0, 0.0)), math.pi() * 0.5))
+    vec_near(lm.vec4_lerp(lm.vec4_zero(), lm.vec4(2.0, 4.0, 6.0, 8.0), 0.5), [1.0, 2.0, 3.0, 4.0])
+
+@test
+fn test_matrices_and_cglm_reference():
+    let proj = lm.perspective(lm.rad(60.0), 16.0 / 9.0, 0.1, 100.0)
+    vec_near(proj, [0.974279, 0.0, 0.0, 0.0, 0.0, 1.732051, 0.0, 0.0, 0.0, 0.0, -1.002002, -1.0, 0.0, 0.0, -0.200200, 0.0])
+
+    let proj_zo = lm.perspective_rh_zo(lm.rad(60.0), 16.0 / 9.0, 0.1, 100.0)
+    vec_near(proj_zo, [0.974279, 0.0, 0.0, 0.0, 0.0, 1.732051, 0.0, 0.0, 0.0, 0.0, -1.001001, -1.0, 0.0, 0.0, -0.100100, 0.0])
+
+    let ortho = lm.ortho(-10.0, 10.0, -5.0, 5.0, 0.1, 100.0)
+    vec_near(ortho, [0.1, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, -0.020020, 0.0, 0.0, 0.0, -1.002002, 1.0])
+
+    let view = lm.lookat(lm.vec3(0.0, 2.0, 5.0), lm.vec3(0.0, 0.0, 0.0), lm.vec3(0.0, 1.0, 0.0))
+    vec_near(view, [1.0, 0.0, 0.0, 0.0, 0.0, 0.928477, 0.371391, 0.0, 0.0, -0.371391, 0.928477, 0.0, 0.0, 0.0, -5.385165, 1.0])
+
+    let model = lm.mat4_identity()
+    model = lm.mat4_translate(model, lm.vec3(1.0, 2.0, 3.0))
+    model = lm.mat4_rotate(model, lm.rad(45.0), lm.vec3(0.0, 1.0, 0.0))
+    model = lm.mat4_scale(model, lm.vec3(2.0, 3.0, 4.0))
+    vec_near(model, [1.414214, 0.0, -1.414214, 0.0, 0.0, 3.0, 0.0, 0.0, 2.828427, 0.0, 2.828427, 0.0, 1.0, 2.0, 3.0, 1.0])
+    assert(near(lm.mat4_det(model), 24.0))
+
+    let inv = lm.mat4_inv(model)
+    vec_near(inv, [0.353553, 0.0, 0.176777, 0.0, 0.0, 0.333333, 0.0, 0.0, -0.353553, 0.0, 0.176777, 0.0, 0.707107, -0.666667, -0.707107, 1.0])
+    vec_near(lm.mat4_mul(model, inv), lm.mat4_identity())
+
+    let pv = lm.mat4_mul(proj, view)
+    let mvp = lm.mat4_mul(pv, model)
+    vec_near(lm.mat4_mulv(mvp, lm.vec4(0.5, -0.5, 1.0, 1.0)), [4.418873, -2.490295, 0.245133, 0.444443])
+
+    let vp = lm.vec4(0.0, 0.0, 800.0, 600.0)
+    let win = lm.project(lm.vec3(1.0, 0.5, -1.0), pv, vp)
+    vec_near(win, [463.595764, 370.856598, 0.984666])
+    vec_near(lm.unproject(win, pv, vp), [1.0, 0.5, -1.0])
+
+    let planes = lm.frustum_planes(pv)
+    vec_near(planes[0], [0.697835, -0.266012, -0.665029, 3.857169])
+    vec_near(planes[4], [0.0, -0.371391, -0.928477, 5.285165])
+
+@test
+fn test_mat3_and_quaternions_and_aabb():
+    let m3 = [2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0]
+    assert(near(lm.mat3_det(m3), 24.0))
+    vec_near(lm.mat3_mul(m3, lm.mat3_inv(m3)), lm.mat3_identity())
+
+    let q1 = lm.quat_from_axis_angle(lm.rad(90.0), lm.vec3(0.0, 1.0, 0.0))
+    let q2 = lm.quat_from_axis_angle(lm.rad(45.0), lm.vec3(1.0, 0.0, 0.0))
+    vec_near(q1, [0.0, 0.707107, 0.0, 0.707107])
+    vec_near(lm.quat_mul(q1, q2), [0.270598, 0.653281, -0.270598, 0.653281])
+    vec_near(lm.quat_slerp(q1, q2, 0.5), [0.210451, 0.388863, 0.0, 0.896937])
+    vec_near(lm.quat_rotate_vec3(q1, lm.vec3(1.0, 0.0, 0.0)), [0.0, 0.0, -1.0])
+    vec_near(lm.mat4_to_quat(lm.quat_to_mat4(q1)), q1)
+
+    assert(lm.aabb_intersects(lm.vec3(0.0, 0.0, 0.0), lm.vec3(2.0, 2.0, 2.0), lm.vec3(1.0, 1.0, 1.0), lm.vec3(3.0, 3.0, 3.0)))
+    assert(not lm.aabb_intersects(lm.vec3(0.0, 0.0, 0.0), lm.vec3(1.0, 1.0, 1.0), lm.vec3(2.0, 2.0, 2.0), lm.vec3(3.0, 3.0, 3.0)))
+    assert(lm.ray_intersects_aabb(lm.vec3(0.0, 0.0, -5.0), lm.vec3(1000000.0, 1000000.0, 1.0), lm.vec3(-1.0, -1.0, -1.0), lm.vec3(1.0, 1.0, 1.0)))
+
+@test
+fn test_large_vertex_transform():
+    let proj = lm.perspective(lm.rad(60.0), 1.0, 0.1, 100.0)
+    let view = lm.lookat(lm.vec3(0.0, 0.0, 10.0), lm.vec3(0.0, 0.0, 0.0), lm.vec3(0.0, 1.0, 0.0))
+    let mvp = lm.mat4_mul(proj, view)
+    let last_w = 0.0
+    for i in 0..5000:
+        let v = lm.vec4(float(i % 10), float((i / 10) % 10), 0.0, 1.0)
+        let r = lm.mat4_mulv(mvp, v)
+        last_w = r[3]
+    assert(near(last_w, 10.0))
+
+@test
+fn test_broken_and_degenerate_inputs():
+    must_fail_m4(lm.mat4_zero(), "zero mat4")
+
+    let bad_m3 = false
+    try:
+        lm.mat3_inv(lm.mat3_zero())
+    catch e:
+        bad_m3 = true
+    assert(bad_m3)
+
+    let bad_vec = false
+    try:
+        lm.vec3_add([1.0, 2.0], [1.0, 2.0, 3.0])
+    catch e:
+        bad_vec = true
+    assert(bad_vec)
+
+    let bad_persp = false
+    try:
+        lm.perspective(0.0, 1.5, 0.1, 100.0)
+    catch e:
+        bad_persp = true
+    assert(bad_persp)
+
+    let bad_ortho = false
+    try:
+        lm.ortho(1.0, 1.0, -1.0, 1.0, 0.1, 10.0)
+    catch e:
+        bad_ortho = true
+    assert(bad_ortho)
+
+    let bad_q = false
+    try:
+        lm.quat_inv(lm.quat(0.0, 0.0, 0.0, 0.0))
+    catch e:
+        bad_q = true
+    assert(bad_q)

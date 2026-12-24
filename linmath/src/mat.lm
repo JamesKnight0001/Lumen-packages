@@ -1,0 +1,461 @@
+# mat.lm — Column-major mat3/mat4, transforms, camera, and projections matching cglm v0.9.7 (MIT)
+# Upstream commit: 888aca08d5bdf38e873ec23d6cac42d7f23a669c.
+
+import math
+import .vec
+
+fn check_m3(m: list, name: str):
+    if len(m) != 9:
+        raise f"linmath: {name} expected mat3 of length 9, got {len(m)}"
+
+fn check_m4(m: list, name: str):
+    if len(m) != 16:
+        raise f"linmath: {name} expected mat4 of length 16, got {len(m)}"
+
+pub fn mat3_identity() -> list:
+    return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+pub fn mat3_zero() -> list:
+    return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+pub fn mat3_mul(a: list, b: list) -> list:
+    check_m3(a, "mat3_mul")
+    check_m3(b, "mat3_mul")
+    let a00 = a[0]
+    let a01 = a[1]
+    let a02 = a[2]
+    let a10 = a[3]
+    let a11 = a[4]
+    let a12 = a[5]
+    let a20 = a[6]
+    let a21 = a[7]
+    let a22 = a[8]
+    return [
+        a00 * b[0] + a10 * b[1] + a20 * b[2],
+        a01 * b[0] + a11 * b[1] + a21 * b[2],
+        a02 * b[0] + a12 * b[1] + a22 * b[2],
+        a00 * b[3] + a10 * b[4] + a20 * b[5],
+        a01 * b[3] + a11 * b[4] + a21 * b[5],
+        a02 * b[3] + a12 * b[4] + a22 * b[5],
+        a00 * b[6] + a10 * b[7] + a20 * b[8],
+        a01 * b[6] + a11 * b[7] + a21 * b[8],
+        a02 * b[6] + a12 * b[7] + a22 * b[8],
+    ]
+
+pub fn mat3_mulv(m: list, v: list) -> list:
+    check_m3(m, "mat3_mulv")
+    if len(v) != 3:
+        raise f"linmath: mat3_mulv expected vec3 of length 3, got {len(v)}"
+    return [
+        m[0] * v[0] + m[3] * v[1] + m[6] * v[2],
+        m[1] * v[0] + m[4] * v[1] + m[7] * v[2],
+        m[2] * v[0] + m[5] * v[1] + m[8] * v[2],
+    ]
+
+pub fn mat3_transpose(m: list) -> list:
+    check_m3(m, "mat3_transpose")
+    return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]
+
+pub fn mat3_det(m: list) -> f64:
+    check_m3(m, "mat3_det")
+    let a = m[0]
+    let b = m[1]
+    let c = m[2]
+    let d = m[3]
+    let e = m[4]
+    let f = m[5]
+    let g = m[6]
+    let h = m[7]
+    let i = m[8]
+    return a * (e * i - f * h) - d * (b * i - c * h) + g * (b * f - c * e)
+
+pub fn mat3_inv(m: list) -> list:
+    let det = mat3_det(m)
+    if abs(det) < 0.000000000001:
+        raise "linmath: mat3 is singular and cannot be inverted"
+    let inv_d = 1.0 / det
+    let a = m[0]
+    let b = m[1]
+    let c = m[2]
+    let d = m[3]
+    let e = m[4]
+    let f = m[5]
+    let g = m[6]
+    let h = m[7]
+    let i = m[8]
+    return [
+        (e * i - f * h) * inv_d,
+        (c * h - b * i) * inv_d,
+        (b * f - c * e) * inv_d,
+        (f * g - d * i) * inv_d,
+        (a * i - c * g) * inv_d,
+        (c * d - a * f) * inv_d,
+        (d * h - e * g) * inv_d,
+        (b * g - a * h) * inv_d,
+        (a * e - b * d) * inv_d,
+    ]
+
+pub fn mat3_scale(m: list, s) -> list:
+    check_m3(m, "mat3_scale")
+    let sf = float(s)
+    return [m[0] * sf, m[1] * sf, m[2] * sf, m[3] * sf, m[4] * sf, m[5] * sf, m[6] * sf, m[7] * sf, m[8] * sf]
+
+pub fn mat4_identity() -> list:
+    return [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+pub fn mat4_zero() -> list:
+    return [
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+    ]
+
+pub fn mat4_mul(m1: list, m2: list) -> list:
+    check_m4(m1, "mat4_mul")
+    check_m4(m2, "mat4_mul")
+    let a00 = m1[0]
+    let a01 = m1[1]
+    let a02 = m1[2]
+    let a03 = m1[3]
+    let a10 = m1[4]
+    let a11 = m1[5]
+    let a12 = m1[6]
+    let a13 = m1[7]
+    let a20 = m1[8]
+    let a21 = m1[9]
+    let a22 = m1[10]
+    let a23 = m1[11]
+    let a30 = m1[12]
+    let a31 = m1[13]
+    let a32 = m1[14]
+    let a33 = m1[15]
+
+    let b00 = m2[0]
+    let b01 = m2[1]
+    let b02 = m2[2]
+    let b03 = m2[3]
+    let b10 = m2[4]
+    let b11 = m2[5]
+    let b12 = m2[6]
+    let b13 = m2[7]
+    let b20 = m2[8]
+    let b21 = m2[9]
+    let b22 = m2[10]
+    let b23 = m2[11]
+    let b30 = m2[12]
+    let b31 = m2[13]
+    let b32 = m2[14]
+    let b33 = m2[15]
+
+    return [
+        a00 * b00 + a10 * b01 + a20 * b02 + a30 * b03,
+        a01 * b00 + a11 * b01 + a21 * b02 + a31 * b03,
+        a02 * b00 + a12 * b01 + a22 * b02 + a32 * b03,
+        a03 * b00 + a13 * b01 + a23 * b02 + a33 * b03,
+        a00 * b10 + a10 * b11 + a20 * b12 + a30 * b13,
+        a01 * b10 + a11 * b11 + a21 * b12 + a31 * b13,
+        a02 * b10 + a12 * b11 + a22 * b12 + a32 * b13,
+        a03 * b10 + a13 * b11 + a23 * b12 + a33 * b13,
+        a00 * b20 + a10 * b21 + a20 * b22 + a30 * b23,
+        a01 * b20 + a11 * b21 + a21 * b22 + a31 * b23,
+        a02 * b20 + a12 * b21 + a22 * b22 + a32 * b23,
+        a03 * b20 + a13 * b21 + a23 * b22 + a33 * b23,
+        a00 * b30 + a10 * b31 + a20 * b32 + a30 * b33,
+        a01 * b30 + a11 * b31 + a21 * b32 + a31 * b33,
+        a02 * b30 + a12 * b31 + a22 * b32 + a32 * b33,
+        a03 * b30 + a13 * b31 + a23 * b32 + a33 * b33,
+    ]
+
+pub fn mat4_mulv(m: list, v: list) -> list:
+    check_m4(m, "mat4_mulv")
+    if len(v) != 4:
+        raise f"linmath: mat4_mulv expected vec4 of length 4, got {len(v)}"
+    let x = v[0]
+    let y = v[1]
+    let z = v[2]
+    let w = v[3]
+    return [
+        m[0] * x + m[4] * y + m[8] * z + m[12] * w,
+        m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+        m[2] * x + m[6] * y + m[10] * z + m[14] * w,
+        m[3] * x + m[7] * y + m[11] * z + m[15] * w,
+    ]
+
+pub fn mat4_mulv3(m: list, v: list, last) -> list:
+    if len(v) != 3:
+        raise f"linmath: mat4_mulv3 expected vec3 of length 3, got {len(v)}"
+    let res = mat4_mulv(m, [v[0], v[1], v[2], float(last)])
+    return [res[0], res[1], res[2]]
+
+pub fn mat4_transpose(m: list) -> list:
+    check_m4(m, "mat4_transpose")
+    return [
+        m[0], m[4], m[8], m[12],
+        m[1], m[5], m[9], m[13],
+        m[2], m[6], m[10], m[14],
+        m[3], m[7], m[11], m[15],
+    ]
+
+pub fn mat4_pick3(m: list) -> list:
+    check_m4(m, "mat4_pick3")
+    return [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]
+
+pub fn mat4_det(m: list) -> f64:
+    check_m4(m, "mat4_det")
+    let t0 = m[10] * m[15] - m[14] * m[11]
+    let t1 = m[6] * m[15] - m[14] * m[7]
+    let t2 = m[6] * m[11] - m[10] * m[7]
+    let t3 = m[2] * m[15] - m[14] * m[3]
+    let t4 = m[2] * m[11] - m[10] * m[3]
+    let t5 = m[2] * m[7] - m[6] * m[3]
+    let c0 = m[5] * t0 - m[9] * t1 + m[13] * t2
+    let c1 = 0.0 - (m[1] * t0 - m[9] * t3 + m[13] * t4)
+    let c2 = m[1] * t1 - m[5] * t3 + m[13] * t5
+    let c3 = 0.0 - (m[1] * t2 - m[5] * t4 + m[9] * t5)
+    return m[0] * c0 + m[4] * c1 + m[8] * c2 + m[12] * c3
+
+pub fn mat4_inv(m: list) -> list:
+    check_m4(m, "mat4_inv")
+    let s0 = m[0] * m[5] - m[4] * m[1]
+    let s1 = m[0] * m[6] - m[4] * m[2]
+    let s2 = m[0] * m[7] - m[4] * m[3]
+    let s3 = m[1] * m[6] - m[5] * m[2]
+    let s4 = m[1] * m[7] - m[5] * m[3]
+    let s5 = m[2] * m[7] - m[6] * m[3]
+
+    let c5 = m[10] * m[15] - m[14] * m[11]
+    let c4 = m[9] * m[15] - m[13] * m[11]
+    let c3 = m[9] * m[14] - m[13] * m[10]
+    let c2 = m[8] * m[15] - m[12] * m[11]
+    let c1 = m[8] * m[14] - m[12] * m[10]
+    let c0 = m[8] * m[13] - m[12] * m[9]
+
+    let det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+    if abs(det) < 0.000000000001:
+        raise "linmath: mat4 is singular and cannot be inverted"
+    let id = 1.0 / det
+
+    return [
+        (m[5] * c5 - m[6] * c4 + m[7] * c3) * id,
+        (0.0 - m[1] * c5 + m[2] * c4 - m[3] * c3) * id,
+        (m[13] * s5 - m[14] * s4 + m[15] * s3) * id,
+        (0.0 - m[9] * s5 + m[10] * s4 - m[11] * s3) * id,
+        (0.0 - m[4] * c5 + m[6] * c2 - m[7] * c1) * id,
+        (m[0] * c5 - m[2] * c2 + m[3] * c1) * id,
+        (0.0 - m[12] * s5 + m[14] * s2 - m[15] * s1) * id,
+        (m[8] * s5 - m[10] * s2 + m[11] * s1) * id,
+        (m[4] * c4 - m[5] * c2 + m[7] * c0) * id,
+        (0.0 - m[0] * c4 + m[1] * c2 - m[3] * c0) * id,
+        (m[12] * s4 - m[13] * s2 + m[15] * s0) * id,
+        (0.0 - m[8] * s4 + m[9] * s2 - m[11] * s0) * id,
+        (0.0 - m[4] * c3 + m[5] * c1 - m[6] * c0) * id,
+        (m[0] * c3 - m[1] * c1 + m[2] * c0) * id,
+        (0.0 - m[12] * s3 + m[13] * s1 - m[14] * s0) * id,
+        (m[8] * s3 - m[9] * s1 + m[10] * s0) * id,
+    ]
+
+pub fn mat4_translate(m: list, v: list) -> list:
+    check_m4(m, "mat4_translate")
+    if len(v) != 3:
+        raise f"linmath: mat4_translate expected vec3 of length 3, got {len(v)}"
+    let out = m.copy()
+    let x = v[0]
+    let y = v[1]
+    let z = v[2]
+    out[12] = m[0] * x + m[4] * y + m[8] * z + m[12]
+    out[13] = m[1] * x + m[5] * y + m[9] * z + m[13]
+    out[14] = m[2] * x + m[6] * y + m[10] * z + m[14]
+    out[15] = m[3] * x + m[7] * y + m[11] * z + m[15]
+    return out
+
+pub fn mat4_scale(m: list, v: list) -> list:
+    check_m4(m, "mat4_scale")
+    if len(v) != 3:
+        raise f"linmath: mat4_scale expected vec3 of length 3, got {len(v)}"
+    let x = v[0]
+    let y = v[1]
+    let z = v[2]
+    return [
+        m[0] * x, m[1] * x, m[2] * x, m[3] * x,
+        m[4] * y, m[5] * y, m[6] * y, m[7] * y,
+        m[8] * z, m[9] * z, m[10] * z, m[11] * z,
+        m[12], m[13], m[14], m[15],
+    ]
+
+pub fn mat4_rotate_make(angle, axis: list) -> list:
+    let a = vec.vec3_normalize(axis)
+    if vec.vec3_norm2(a) == 0.0:
+        return mat4_identity()
+    let af = float(angle)
+    let c = math.cos(af)
+    let s = math.sin(af)
+    let ic = 1.0 - c
+    let x = a[0]
+    let y = a[1]
+    let z = a[2]
+    return [
+        c + ic * x * x, ic * x * y + s * z, ic * x * z - s * y, 0.0,
+        ic * y * x - s * z, c + ic * y * y, ic * y * z + s * x, 0.0,
+        ic * z * x + s * y, ic * z * y - s * x, c + ic * z * z, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+pub fn mat4_rotate(m: list, angle, axis: list) -> list:
+    return mat4_mul(m, mat4_rotate_make(angle, axis))
+
+pub fn mat4_rotate_x(m: list, angle) -> list:
+    return mat4_rotate(m, angle, [1.0, 0.0, 0.0])
+
+pub fn mat4_rotate_y(m: list, angle) -> list:
+    return mat4_rotate(m, angle, [0.0, 1.0, 0.0])
+
+pub fn mat4_rotate_z(m: list, angle) -> list:
+    return mat4_rotate(m, angle, [0.0, 0.0, 1.0])
+
+pub fn perspective(fovy, aspect, near_z, far_z) -> list:
+    let fy = float(fovy)
+    let asp = float(aspect)
+    let nz = float(near_z)
+    let fz = float(far_z)
+    if fy <= 0.0 or fy >= math.pi():
+        raise "linmath: perspective fovy must be in (0, pi)"
+    if asp == 0.0:
+        raise "linmath: perspective aspect must not be zero"
+    if nz == fz:
+        raise "linmath: perspective near and far must not be equal"
+    let f = 1.0 / math.tan(fy * 0.5)
+    let fn_inv = 1.0 / (nz - fz)
+    return [
+        f / asp, 0.0, 0.0, 0.0,
+        0.0, f, 0.0, 0.0,
+        0.0, 0.0, (nz + fz) * fn_inv, -1.0,
+        0.0, 0.0, 2.0 * nz * fz * fn_inv, 0.0,
+    ]
+
+pub fn perspective_rh_zo(fovy, aspect, near_z, far_z) -> list:
+    let fy = float(fovy)
+    let asp = float(aspect)
+    let nz = float(near_z)
+    let fz = float(far_z)
+    if fy <= 0.0 or fy >= math.pi():
+        raise "linmath: perspective_rh_zo fovy must be in (0, pi)"
+    if asp == 0.0:
+        raise "linmath: perspective_rh_zo aspect must not be zero"
+    if nz == fz:
+        raise "linmath: perspective_rh_zo near and far must not be equal"
+    let f = 1.0 / math.tan(fy * 0.5)
+    let fn_inv = 1.0 / (nz - fz)
+    return [
+        f / asp, 0.0, 0.0, 0.0,
+        0.0, f, 0.0, 0.0,
+        0.0, 0.0, fz * fn_inv, -1.0,
+        0.0, 0.0, nz * fz * fn_inv, 0.0,
+    ]
+
+pub fn ortho(left, right, bottom, top, near_z, far_z) -> list:
+    let l = float(left)
+    let r = float(right)
+    let b = float(bottom)
+    let t = float(top)
+    let nz = float(near_z)
+    let fz = float(far_z)
+    if l == r or b == t or nz == fz:
+        raise "linmath: ortho bounds must have non-zero width, height, and depth"
+    let rl = 1.0 / (r - l)
+    let tb = 1.0 / (t - b)
+    let fn_inv = 0.0 - 1.0 / (fz - nz)
+    return [
+        2.0 * rl, 0.0, 0.0, 0.0,
+        0.0, 2.0 * tb, 0.0, 0.0,
+        0.0, 0.0, 2.0 * fn_inv, 0.0,
+        0.0 - (r + l) * rl, 0.0 - (t + b) * tb, (fz + nz) * fn_inv, 1.0,
+    ]
+
+pub fn ortho_rh_zo(left, right, bottom, top, near_z, far_z) -> list:
+    let l = float(left)
+    let r = float(right)
+    let b = float(bottom)
+    let t = float(top)
+    let nz = float(near_z)
+    let fz = float(far_z)
+    if l == r or b == t or nz == fz:
+        raise "linmath: ortho_rh_zo bounds must have non-zero width, height, and depth"
+    let rl = 1.0 / (r - l)
+    let tb = 1.0 / (t - b)
+    let fn_inv = 0.0 - 1.0 / (fz - nz)
+    return [
+        2.0 * rl, 0.0, 0.0, 0.0,
+        0.0, 2.0 * tb, 0.0, 0.0,
+        0.0, 0.0, fn_inv, 0.0,
+        0.0 - (r + l) * rl, 0.0 - (t + b) * tb, nz * fn_inv, 1.0,
+    ]
+
+pub fn lookat(eye: list, center: list, up: list) -> list:
+    let f = vec.vec3_normalize(vec.vec3_sub(center, eye))
+    if vec.vec3_norm2(f) == 0.0:
+        raise "linmath: lookat eye and center must not coincide"
+    let s = vec.vec3_normalize(vec.vec3_cross(f, up))
+    if vec.vec3_norm2(s) == 0.0:
+        raise "linmath: lookat up vector must not be zero or parallel to view direction"
+    let u = vec.vec3_cross(s, f)
+    return [
+        s[0], u[0], 0.0 - f[0], 0.0,
+        s[1], u[1], 0.0 - f[1], 0.0,
+        s[2], u[2], 0.0 - f[2], 0.0,
+        0.0 - vec.vec3_dot(s, eye),
+        0.0 - vec.vec3_dot(u, eye),
+        vec.vec3_dot(f, eye),
+        1.0,
+    ]
+
+pub fn project(pos: list, m: list, vp: list) -> list:
+    let v = mat4_mulv(m, [pos[0], pos[1], pos[2], 1.0])
+    if v[3] == 0.0:
+        raise "linmath: project produced zero w component"
+    let inv_w = 1.0 / v[3]
+    let nx = v[0] * inv_w * 0.5 + 0.5
+    let ny = v[1] * inv_w * 0.5 + 0.5
+    let nz = v[2] * inv_w * 0.5 + 0.5
+    return [
+        nx * vp[2] + vp[0],
+        ny * vp[3] + vp[1],
+        nz,
+    ]
+
+pub fn unproject(pos: list, m: list, vp: list) -> list:
+    let inv = mat4_inv(m)
+    let x = (pos[0] - vp[0]) / vp[2] * 2.0 - 1.0
+    let y = (pos[1] - vp[1]) / vp[3] * 2.0 - 1.0
+    let z = pos[2] * 2.0 - 1.0
+    let v = mat4_mulv(inv, [x, y, z, 1.0])
+    if v[3] == 0.0:
+        raise "linmath: unproject produced zero w component"
+    let inv_w = 1.0 / v[3]
+    return [v[0] * inv_w, v[1] * inv_w, v[2] * inv_w]
+
+fn norm_plane(p: list) -> list:
+    let n = math.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
+    if n == 0.0:
+        return [0.0, 0.0, 0.0, 0.0]
+    return [p[0] / n, p[1] / n, p[2] / n, p[3] / n]
+
+pub fn frustum_planes(m: list) -> list:
+    let t = mat4_transpose(m)
+    let r0 = [t[0], t[1], t[2], t[3]]
+    let r1 = [t[4], t[5], t[6], t[7]]
+    let r2 = [t[8], t[9], t[10], t[11]]
+    let r3 = [t[12], t[13], t[14], t[15]]
+    return [
+        norm_plane(vec.vec4_add(r3, r0)),
+        norm_plane(vec.vec4_sub(r3, r0)),
+        norm_plane(vec.vec4_add(r3, r1)),
+        norm_plane(vec.vec4_sub(r3, r1)),
+        norm_plane(vec.vec4_add(r3, r2)),
+        norm_plane(vec.vec4_sub(r3, r2)),
+    ]

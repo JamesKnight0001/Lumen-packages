@@ -1,0 +1,180 @@
+# quat.lm — Quaternion (versor [x, y, z, w]) operations matching cglm v0.9.7 (MIT)
+# Upstream commit: 888aca08d5bdf38e873ec23d6cac42d7f23a669c.
+
+import math
+import .vec
+
+fn check_q(q: list, name: str):
+    if len(q) != 4:
+        raise f"linmath: {name} expected quat of length 4, got {len(q)}"
+
+pub fn quat(x, y, z, w) -> list:
+    return [float(x), float(y), float(z), float(w)]
+
+pub fn quat_identity() -> list:
+    return [0.0, 0.0, 0.0, 1.0]
+
+pub fn quat_from_axis_angle(angle, axis: list) -> list:
+    let a = vec.vec3_normalize(axis)
+    if vec.vec3_norm2(a) == 0.0:
+        return quat_identity()
+    let half = float(angle) * 0.5
+    let s = math.sin(half)
+    return [a[0] * s, a[1] * s, a[2] * s, math.cos(half)]
+
+pub fn quat_from_euler_xyz(rx, ry, rz) -> list:
+    let qx = quat_from_axis_angle(rx, [1.0, 0.0, 0.0])
+    let qy = quat_from_axis_angle(ry, [0.0, 1.0, 0.0])
+    let qz = quat_from_axis_angle(rz, [0.0, 0.0, 1.0])
+    return quat_mul(quat_mul(qx, qy), qz)
+
+pub fn quat_mul(p: list, q: list) -> list:
+    check_q(p, "quat_mul")
+    check_q(q, "quat_mul")
+    return [
+        p[3] * q[0] + p[0] * q[3] + p[1] * q[2] - p[2] * q[1],
+        p[3] * q[1] - p[0] * q[2] + p[1] * q[3] + p[2] * q[0],
+        p[3] * q[2] + p[0] * q[1] - p[1] * q[0] + p[2] * q[3],
+        p[3] * q[3] - p[0] * q[0] - p[1] * q[1] - p[2] * q[2],
+    ]
+
+pub fn quat_conj(q: list) -> list:
+    check_q(q, "quat_conj")
+    return [0.0 - q[0], 0.0 - q[1], 0.0 - q[2], q[3]]
+
+pub fn quat_dot(a: list, b: list) -> f64:
+    check_q(a, "quat_dot")
+    check_q(b, "quat_dot")
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+
+pub fn quat_norm(q: list) -> f64:
+    return math.sqrt(quat_dot(q, q))
+
+pub fn quat_normalize(q: list) -> list:
+    let n = quat_norm(q)
+    if n == 0.0:
+        return quat_identity()
+    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+
+pub fn quat_inv(q: list) -> list:
+    let d = quat_dot(q, q)
+    if d == 0.0:
+        raise "linmath: cannot invert zero-norm quaternion"
+    return [0.0 - q[0] / d, 0.0 - q[1] / d, 0.0 - q[2] / d, q[3] / d]
+
+pub fn quat_rotate_vec3(q: list, v: list) -> list:
+    let p = quat_normalize(q)
+    let u = [p[0], p[1], p[2]]
+    let s = p[3]
+    let t1 = vec.vec3_scale(u, 2.0 * vec.vec3_dot(u, v))
+    let t2 = vec.vec3_scale(v, s * s - vec.vec3_dot(u, u))
+    let t3 = vec.vec3_scale(vec.vec3_cross(u, v), 2.0 * s)
+    return vec.vec3_add(vec.vec3_add(t1, t2), t3)
+
+pub fn quat_nlerp(a: list, b: list, t) -> list:
+    check_q(a, "quat_nlerp")
+    check_q(b, "quat_nlerp")
+    let tf = float(t)
+    let d = quat_dot(a, b)
+    let target = b
+    if d < 0.0:
+        target = [0.0 - b[0], 0.0 - b[1], 0.0 - b[2], 0.0 - b[3]]
+    return quat_normalize([
+        a[0] + (target[0] - a[0]) * tf,
+        a[1] + (target[1] - a[1]) * tf,
+        a[2] + (target[2] - a[2]) * tf,
+        a[3] + (target[3] - a[3]) * tf,
+    ])
+
+pub fn quat_slerp(a: list, b: list, t) -> list:
+    check_q(a, "quat_slerp")
+    check_q(b, "quat_slerp")
+    let q1 = quat_normalize(a)
+    let q2 = quat_normalize(b)
+    let cos_t = quat_dot(q1, q2)
+    if cos_t < 0.0:
+        cos_t = 0.0 - cos_t
+        q2 = [0.0 - q2[0], 0.0 - q2[1], 0.0 - q2[2], 0.0 - q2[3]]
+    if abs(cos_t) >= 0.999999:
+        return quat_nlerp(q1, q2, t)
+    let sin_t = math.sqrt(1.0 - cos_t * cos_t)
+    let angle = math.atan2(sin_t, cos_t)
+    let tf = float(t)
+    let w1 = math.sin((1.0 - tf) * angle) / sin_t
+    let w2 = math.sin(tf * angle) / sin_t
+    return quat_normalize([
+        q1[0] * w1 + q2[0] * w2,
+        q1[1] * w1 + q2[1] * w2,
+        q1[2] * w1 + q2[2] * w2,
+        q1[3] * w1 + q2[3] * w2,
+    ])
+
+pub fn quat_to_mat3(q: list) -> list:
+    let n = quat_normalize(q)
+    let x = n[0]
+    let y = n[1]
+    let z = n[2]
+    let w = n[3]
+    let xx = x * x
+    let yy = y * y
+    let zz = z * z
+    let xy = x * y
+    let xz = x * z
+    let yz = y * z
+    let wx = w * x
+    let wy = w * y
+    let wz = w * z
+    return [
+        1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy),
+        2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx),
+        2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy),
+    ]
+
+pub fn quat_to_mat4(q: list) -> list:
+    let m3 = quat_to_mat3(q)
+    return [
+        m3[0], m3[1], m3[2], 0.0,
+        m3[3], m3[4], m3[5], 0.0,
+        m3[6], m3[7], m3[8], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+pub fn mat4_to_quat(m: list) -> list:
+    if len(m) != 16:
+        raise f"linmath: mat4_to_quat expected mat4 of length 16, got {len(m)}"
+    let trace = m[0] + m[5] + m[10]
+    if trace >= 0.0:
+        let s = math.sqrt(trace + 1.0)
+        let r = 0.5 / s
+        return [
+            (m[6] - m[9]) * r,
+            (m[8] - m[2]) * r,
+            (m[1] - m[4]) * r,
+            0.5 * s,
+        ]
+    if m[0] >= m[5] and m[0] >= m[10]:
+        let s = math.sqrt(1.0 + m[0] - m[5] - m[10])
+        let r = 0.5 / s
+        return [
+            0.5 * s,
+            (m[1] + m[4]) * r,
+            (m[2] + m[8]) * r,
+            (m[6] - m[9]) * r,
+        ]
+    if m[5] >= m[10]:
+        let s = math.sqrt(1.0 + m[5] - m[0] - m[10])
+        let r = 0.5 / s
+        return [
+            (m[1] + m[4]) * r,
+            0.5 * s,
+            (m[6] + m[9]) * r,
+            (m[8] - m[2]) * r,
+        ]
+    let s = math.sqrt(1.0 + m[10] - m[0] - m[5])
+    let r = 0.5 / s
+    return [
+        (m[2] + m[8]) * r,
+        (m[6] + m[9]) * r,
+        0.5 * s,
+        (m[1] - m[4]) * r,
+    ]

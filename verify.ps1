@@ -13,7 +13,7 @@ if (-not (Test-Path $LumenBin)) {
 Write-Host "Using compiler: $LumenBin"
 & $LumenBin --version
 
-$pkgs = @('strutil', 'testkit', 'url', 'csv', 'yaml', 'jinja', 'markdown', 'msgpack')
+$pkgs = @('strutil', 'testkit', 'url', 'csv', 'yaml', 'jinja', 'markdown', 'msgpack', 'linmath')
 foreach ($p in $pkgs) {
   $dir = Join-Path $PSScriptRoot $p
   Write-Host "`n=== Verifying package: $p ==="
