@@ -19,9 +19,9 @@ fn main():
         ig.NewFrame(ctx)
         ig.ShowDemoWindow(ctx, demo)
         let dd = ig.Render(ctx)
-        ig.ImGui_ImplOpenGL3_Clear(0.11, 0.13, 0.16, 1.0)
+        ig.ImGui_ImplOpenGL3_ClearState(gl, 0.11, 0.13, 0.16, 1.0)
         ig.ImGui_ImplOpenGL3_RenderDrawData(dd, gl)
-        ig.ImGui_ImplOpenGL3_SwapBuffers(win["hdc"])
+        ig.ImGui_ImplOpenGL3_SwapBuffersState(gl)
 
     ig.ImGui_ImplOpenGL3_Shutdown(gl)
     ig.ImGui_ImplWin32_Shutdown(ctx, win)

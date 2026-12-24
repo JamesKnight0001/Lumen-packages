@@ -1,5 +1,7 @@
 # Pure-Lumen Win32 platform backend (matching backends/imgui_impl_win32.cpp).
-# 100% dynamic cffi.dlopen / dlsym / call_raw — zero static link deps and no Windows callback gate.
+# Uses dynamic cffi.dlopen / dlsym / call_raw (workaround for Lumen 0.90.0 bug:
+# plan/workbench/packages/bugs/2026-12-24-submodule-extern-dll-not-linked.md).
+# Pre-allocates reusable cbufs and closes DLL handles cleanly on shutdown.
 
 import cffi
 import .enums
@@ -121,15 +123,21 @@ fn vk_to_imgui_key(vk: i64) -> i64:
         return enums.ImGuiKey_Z
     return 0
 
-fn qpc_now(api: map) -> i64:
-    let b = cffi.cbuf(8)
+fn qpc_now_buf(api: map, b) -> i64:
     cffi.call_raw(api["QueryPerformanceCounter"], [cffi.addr(b)], 0)
     return cffi.get_i64(b, 0)
 
-fn qpf_freq(api: map) -> i64:
-    let b = cffi.cbuf(8)
+fn qpf_freq_buf(api: map, b) -> i64:
     cffi.call_raw(api["QueryPerformanceFrequency"], [cffi.addr(b)], 0)
     return cffi.get_i64(b, 0)
+
+fn win32_close_api(api: map):
+    if api.has("u32") and api["u32"] != 0:
+        cffi.dlclose(api["u32"])
+        api["u32"] = 0
+    if api.has("k32") and api["k32"] != 0:
+        cffi.dlclose(api["k32"])
+        api["k32"] = 0
 
 pub fn win32_create_window(title: str, width: i64, height: i64) -> map:
     let api = win32_load_api()
@@ -166,12 +174,14 @@ pub fn win32_create_window(title: str, width: i64, height: i64) -> map:
     let hdc = cffi.call_raw(api["GetDC"], [hwnd], 0)
     cffi.call_raw(api["ShowWindow"], [hwnd, 5], 0)
     cffi.call_raw(api["UpdateWindow"], [hwnd], 0)
+    let qpc_buf = cffi.cbuf(8)
     return {
         "api": api,
         "hwnd": hwnd,
         "hdc": hdc,
-        "freq": qpf_freq(api),
-        "last_time": qpc_now(api),
+        "qpc_buf": qpc_buf,
+        "freq": qpf_freq_buf(api, qpc_buf),
+        "last_time": qpc_now_buf(api, qpc_buf),
         "msg_buf": cffi.cbuf(48),
         "rect_buf": cffi.cbuf(16),
         "pt_buf": cffi.cbuf(8),
@@ -180,11 +190,13 @@ pub fn win32_create_window(title: str, width: i64, height: i64) -> map:
 pub fn impl_win32_init(ctx: map, hwnd: i64) -> map:
     let _ = ctx
     let api = win32_load_api()
+    let qpc_buf = cffi.cbuf(8)
     return {
         "api": api,
         "hwnd": hwnd,
-        "freq": qpf_freq(api),
-        "last_time": qpc_now(api),
+        "qpc_buf": qpc_buf,
+        "freq": qpf_freq_buf(api, qpc_buf),
+        "last_time": qpc_now_buf(api, qpc_buf),
         "msg_buf": cffi.cbuf(48),
         "rect_buf": cffi.cbuf(16),
         "pt_buf": cffi.cbuf(8),
@@ -243,7 +255,7 @@ pub fn impl_win32_new_frame(ctx: map, win: map):
         let ch = cffi.get_i32(rb, 12) - cffi.get_i32(rb, 4)
         if cw > 0 and ch > 0:
             context.set_display_size(ctx, float(cw), float(ch))
-    let now = qpc_now(api)
+    let now = qpc_now_buf(api, win["qpc_buf"])
     let freq = win["freq"]
     if freq > 0:
         let dt = float(now - win["last_time"]) / float(freq)
@@ -263,8 +275,11 @@ pub fn impl_win32_new_frame(ctx: map, win: map):
 pub fn impl_win32_shutdown(ctx: map, win: map):
     let _ = ctx
     let api = win["api"]
-    if win.has("hdc") and win["hdc"] != 0:
+    if win.has("hdc") and win["hdc"] != 0 and api["u32"] != 0:
         cffi.call_raw(api["ReleaseDC"], [win["hwnd"], win["hdc"]], 0)
         win["hdc"] = 0
-    if cffi.call_raw(api["IsWindow"], [win["hwnd"]], 0) != 0:
-        cffi.call_raw(api["DestroyWindow"], [win["hwnd"]], 0)
+    if win["hwnd"] != 0 and api["u32"] != 0:
+        if cffi.call_raw(api["IsWindow"], [win["hwnd"]], 0) != 0:
+            cffi.call_raw(api["DestroyWindow"], [win["hwnd"]], 0)
+        win["hwnd"] = 0
+    win32_close_api(api)

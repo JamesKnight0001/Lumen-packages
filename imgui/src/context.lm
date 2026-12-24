@@ -402,6 +402,13 @@ pub fn end_frame(ctx: map):
     io["MouseWheelH"] = 0.0
     ctx["keys_pressed"] = {}
     ctx["input_chars"] = []
+    ctx["next_win_pos"] = nil
+    ctx["next_win_pos_cond"] = 0
+    ctx["next_win_size"] = nil
+    ctx["next_win_size_cond"] = 0
+    ctx["next_win_collapsed"] = nil
+    ctx["next_win_collapsed_cond"] = 0
+    ctx["next_win_bg_alpha"] = nil
     ctx["in_frame"] = false
 
 pub fn render(ctx: map) -> map:
@@ -605,14 +612,14 @@ pub fn set_cursor_screen_pos(ctx: map, x, y):
 pub fn get_cursor_pos(ctx: map) -> map:
     let win = current_window(ctx)
     return types.vec2(
-        win["cursor_x"] - win["content_origin_x"] + win["scroll_x"],
-        win["cursor_y"] - win["content_origin_y"] + win["scroll_y"],
+        win["cursor_x"] - win["x"] + win["scroll_x"],
+        win["cursor_y"] - win["y"] + win["scroll_y"],
     )
 
 pub fn set_cursor_pos(ctx: map, x, y):
     let win = current_window(ctx)
-    win["cursor_x"] = win["content_origin_x"] - win["scroll_x"] + float(x)
-    win["cursor_y"] = win["content_origin_y"] - win["scroll_y"] + float(y)
+    win["cursor_x"] = win["x"] + float(x) - win["scroll_x"]
+    win["cursor_y"] = win["y"] + float(y) - win["scroll_y"]
 
 pub fn get_content_region_avail(ctx: map) -> map:
     let win = current_window(ctx)
@@ -741,6 +748,18 @@ pub fn get_item_rect_max(ctx: map) -> map:
 pub fn get_item_rect_size(ctx: map) -> map:
     let r = ctx["last_item_rect"]
     return types.vec2(r["x1"] - r["x0"], r["y1"] - r["y0"])
+
+pub fn get_frame_height(ctx: map) -> f64:
+    return get_font_size(ctx) + ctx["style"]["frame_padding"]["y"] * 2.0
+
+pub fn get_frame_height_with_spacing(ctx: map) -> f64:
+    return get_frame_height(ctx) + ctx["style"]["item_spacing"]["y"]
+
+pub fn align_text_to_frame_padding(ctx: map):
+    let win = current_window(ctx)
+    let fp_y = ctx["style"]["frame_padding"]["y"]
+    if win["curr_line_h"] < get_font_size(ctx) + fp_y * 2.0:
+        win["cursor_y"] = win["cursor_y"] + fp_y
 
 pub fn get_window_count(ctx: map) -> i64 = len(ctx["frame_windows"])
 pub fn get_max_windows() -> i64 = MAX_WINDOWS

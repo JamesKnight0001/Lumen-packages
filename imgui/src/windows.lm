@@ -87,6 +87,7 @@ fn get_or_create_window(ctx: map, name: str, flags: i64) -> map:
         "saved_cursor_x": 0.0,
         "saved_cursor_y": 0.0,
         "has_border": true,
+        "has_close_button": false,
         "tables": [],
     }
     let ini = ctx["ini_settings"]
@@ -145,13 +146,23 @@ fn update_window_interactions(ctx: map, win: map, title_h, flags: i64):
             if cb["pressed"]:
                 win["collapsed"] = not win["collapsed"]
         if not no_move:
+            let move_x1 = win["x"] + win["w"]
+            if win.has("has_close_button") and win["has_close_button"]:
+                move_x1 = move_x1 - (ctx["style"]["frame_padding"]["x"] + context.get_font_size(ctx) + 2.0)
+            let move_rect = types.rect(win["x"], win["y"], move_x1, win["y"] + title_h)
             let move_id = types.hash_str("#MOVE", win["id"])
-            if types.rect_contains(title_rect, mp["x"], mp["y"]) and ctx["mouse_clicked"][0] and ctx["active_id"] == 0:
+            if types.rect_contains(move_rect, mp["x"], mp["y"]) and ctx["mouse_clicked"][0] and ctx["active_id"] == 0:
                 ctx["active_id"] = move_id
             if ctx["active_id"] == move_id:
                 if ctx["mouse_down"][0]:
-                    win["x"] = win["x"] + ctx["mouse_delta"]["x"]
-                    win["y"] = win["y"] + ctx["mouse_delta"]["y"]
+                    let pad = ctx["style"]["display_window_padding"]
+                    let ds = ctx["display_size"]
+                    let nx = win["x"] + ctx["mouse_delta"]["x"]
+                    let ny = win["y"] + ctx["mouse_delta"]["y"]
+                    nx = types.clamp_f(nx, pad["x"] - win["w"], ds["x"] - pad["x"])
+                    ny = types.clamp_f(ny, 0.0, ds["y"] - pad["y"])
+                    win["x"] = nx
+                    win["y"] = ny
                 else:
                     ctx["active_id"] = 0
 
@@ -535,8 +546,69 @@ pub fn is_popup_open(ctx: map, str_id: str) -> bool:
             return true
     return false
 
+pub fn begin_window_open(ctx: map, name: str, is_open: bool, flags: i64) -> map:
+    if not is_open:
+        return {"visible": false, "open": false}
+    let pre_win = get_or_create_window(ctx, name, flags)
+    pre_win["has_close_button"] = true
+    let vis = begin_window(ctx, name, flags)
+    let win = context.current_window(ctx)
+    let open = true
+    if (flags & types.WIN_NO_TITLE_BAR) == 0:
+        let style = ctx["style"]
+        let fp = style["frame_padding"]
+        let font_h = context.get_font_size(ctx)
+        let bx0 = win["x"] + win["w"] - fp["x"] - font_h
+        let by0 = win["y"] + fp["y"]
+        let bx1 = bx0 + font_h
+        let by1 = by0 + font_h
+        let bb = types.rect(bx0, by0, bx1, by1)
+        let saved_clip = win["clip_rect"]
+        let ds = ctx["display_size"]
+        win["clip_rect"] = types.rect(0.0, 0.0, ds["x"], ds["y"])
+        let close_id = types.hash_str("#CLOSE", win["id"])
+        let res = context.button_behavior(ctx, bb, close_id)
+        win["clip_rect"] = saved_clip
+        if res["pressed"]:
+            open = false
+        let dl = win["draw_list"]
+        let r_mid = font_h * 0.5
+        if res["hovered"]:
+            let hcol = context.get_color_u32(ctx, enums.ImGuiCol_ButtonHovered)
+            if res["held"]:
+                hcol = context.get_color_u32(ctx, enums.ImGuiCol_ButtonActive)
+            draw.add_circle_filled(dl, bx0 + r_mid, by0 + r_mid, r_mid + 1.0, hcol, 12)
+        let pad = types.max_f(2.0, font_h * 0.25)
+        let tc = context.get_color_u32(ctx, enums.ImGuiCol_Text)
+        draw.add_line(dl, bx0 + pad, by0 + pad, bx1 - pad, by1 - pad, tc, 1.5)
+        draw.add_line(dl, bx0 + pad, by1 - pad, bx1 - pad, by0 + pad, tc, 1.5)
+    return {"visible": vis, "open": open}
+
+pub fn begin_main_menu_bar(ctx: map) -> bool:
+    let ds = ctx["display_size"]
+    let fp = ctx["style"]["frame_padding"]
+    let bar_h = context.get_font_size(ctx) + fp["y"] * 2.0
+    set_next_window_pos(ctx, 0.0, 0.0, types.COND_ALWAYS)
+    set_next_window_size(ctx, ds["x"], bar_h, types.COND_ALWAYS)
+    let flags = types.WIN_NO_TITLE_BAR | types.WIN_NO_RESIZE | types.WIN_NO_MOVE | types.WIN_NO_SCROLLBAR | types.WIN_NO_COLLAPSE | types.WIN_MENU_BAR
+    if not begin_window(ctx, "##MainMenuBar", flags):
+        end_window(ctx)
+        return false
+    let win = context.current_window(ctx)
+    win["menu_bar_x"] = ctx["style"]["window_padding"]["x"]
+    win["menu_bar_y"] = 0.0
+    win["menu_bar_h"] = bar_h
+    return begin_menu_bar(ctx)
+
+pub fn end_main_menu_bar(ctx: map):
+    end_menu_bar(ctx)
+    end_window(ctx)
+
 pub fn begin_popup(ctx: map, str_id: str) -> bool:
     if not is_popup_open(ctx, str_id):
+        return false
+    if context.is_key_pressed(ctx, enums.ImGuiKey_Escape):
+        close_current_popup(ctx)
         return false
     let flags = types.WIN_POPUP | types.WIN_NO_TITLE_BAR | types.WIN_NO_RESIZE | types.WIN_NO_MOVE | types.WIN_AUTO_RESIZE
     return begin_window(ctx, "##popup_" + str_id, flags)

@@ -308,6 +308,46 @@ pub fn slider_angle(ctx: map, label: str, v_rad, v_deg_min, v_deg_max) -> map:
     let r = drag_float(ctx, label, deg, 1.0, v_deg_min, v_deg_max)
     return {"value": r["value"] * (PI / 180.0), "changed": r["changed"]}
 
+pub fn text_wrapped(ctx: map, text: str):
+    let win = context.current_window(ctx)
+    let avail_w = context.get_content_region_avail(ctx)["x"]
+    let lines = font.calc_word_wrap_lines(ctx["atlas"], ctx["font_id"], text, avail_w)
+    let fh = context.get_font_size(ctx)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    font.render_text_wrapped(win["draw_list"], ctx["atlas"], ctx["font_id"], x0, y0, context.get_color_u32(ctx, enums.ImGuiCol_Text), text, avail_w)
+    context.item_size(ctx, avail_w, fh * float(len(lines)))
+
+fn draw_alpha_checkerboard(dl: map, x0, y0, x1, y1, cell):
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    let sz = float(cell)
+    if sz < 2.0:
+        sz = 4.0
+    let c_light = types.col32(204, 204, 204, 255)
+    let c_dark = types.col32(128, 128, 128, 255)
+    draw.add_rect_filled(dl, fx0, fy0, fx1, fy1, c_dark)
+    let row = 0
+    let y = fy0
+    while y < fy1:
+        let ye = y + sz
+        if ye > fy1:
+            ye = fy1
+        let col_idx = row & 1
+        let x = fx0
+        while x < fx1:
+            let xe = x + sz
+            if xe > fx1:
+                xe = fx1
+            if col_idx == 0:
+                draw.add_rect_filled(dl, x, y, xe, ye, c_light)
+            col_idx = 1 - col_idx
+            x = x + sz
+        row = row + 1
+        y = y + sz
+
 pub fn color_button(ctx: map, desc_id: str, col_vec4: map, flags: i64, w, h) -> bool:
     let _ = flags
     let win = context.current_window(ctx)
@@ -324,6 +364,8 @@ pub fn color_button(ctx: map, desc_id: str, col_vec4: map, flags: i64, w, h) -> 
     let bb = types.rect(x0, y0, x0 + bw, y0 + bh)
     let id = context.get_id_str(ctx, desc_id)
     let res = context.button_behavior(ctx, bb, id)
+    if col_vec4["w"] < 0.999:
+        draw_alpha_checkerboard(dl, x0, y0, x0 + bw, y0 + bh, types.max_f(4.0, bh * 0.25))
     draw.add_rect_filled_ex(dl, x0, y0, x0 + bw, y0 + bh, types.color_float4_to_u32(col_vec4), ctx["style"]["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
     draw.add_rect_ex(dl, x0, y0, x0 + bw, y0 + bh, context.get_color_u32(ctx, enums.ImGuiCol_Border), ctx["style"]["frame_rounding"], enums.ImDrawFlags_RoundCornersAll, 1.0)
     context.item_size(ctx, bw, bh)
@@ -392,6 +434,7 @@ pub fn color_picker4(ctx: map, label: str, col_vec4: map, flags: i64) -> map:
         let ax0 = hx0 + bar_w + 6.0
         let nrgb = types.color_hsv_to_rgb(h_val, s_val, v_val)
         let opaque = types.color_float4_to_u32(types.vec4(nrgb["r"], nrgb["g"], nrgb["b"], 1.0))
+        draw_alpha_checkerboard(dl, ax0, y0, ax0 + bar_w, y0 + sv_sz, 6.0)
         draw.add_rect_filled_multicolor(dl, ax0, y0, ax0 + bar_w, y0 + sv_sz, opaque, opaque, col_black_t, col_black_t)
         let a_bb = types.rect(ax0, y0, ax0 + bar_w, y0 + sv_sz)
         let a_res = context.button_behavior(ctx, a_bb, types.hash_int(3, id))
@@ -418,7 +461,21 @@ pub fn color_edit4(ctx: map, label: str, col_vec4: map, flags: i64) -> map:
     if not no_alpha:
         vals.push(col_vec4["w"])
     context.push_id(ctx, label)
+    let win_m = context.current_window(ctx)
+    let start_x = win_m["cursor_x"]
+    let start_y = win_m["cursor_y"]
+    let full_w = context.calc_item_width(ctx)
     let r = drag_float_n(ctx, "##rgb", vals, 0.005, 0.0, 1.0)
+    let msz = ctx["style"]["color_marker_size"]
+    if msz > 0.0:
+        let sp = ctx["style"]["item_inner_spacing"]["x"]
+        let nc = len(vals)
+        let each_w = types.max_f(20.0, (full_w - sp * float(nc - 1)) / float(nc))
+        let fh_m = context.get_font_size(ctx) + ctx["style"]["frame_padding"]["y"] * 2.0
+        let mcols = [types.col32(220, 60, 60, 255), types.col32(60, 200, 80, 255), types.col32(70, 120, 240, 255), types.col32(220, 220, 220, 255)]
+        for ci in 0..nc:
+            let mx = start_x + float(ci) * (each_w + sp)
+            draw.add_rect_filled(win_m["draw_list"], mx, start_y, mx + msz, start_y + fh_m, mcols[ci])
     let out_col = types.vec4(r["values"][0], r["values"][1], r["values"][2], col_vec4["w"])
     if not no_alpha:
         out_col["w"] = r["values"][3]

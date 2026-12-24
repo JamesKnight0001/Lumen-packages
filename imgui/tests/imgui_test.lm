@@ -683,3 +683,77 @@ fn test_milestone3_demo_window_and_themes():
     assert(packed["stride"] == 20)
     assert(packed["vtx_count"] == len(dd["cmd_lists"][0]["vtx"]))
     assert(packed["idx_count"] == len(dd["cmd_lists"][0]["idx"]))
+
+@test
+fn test_begin_open_main_menubar_cursor_and_stress():
+    let ctx = ig.CreateContext()
+    ig.set_display_size(ctx, 400, 300)
+
+    # BeginOpen close button click sets open=false
+    let w_open = true
+    ig.add_mouse_pos(ctx, 290, 29)
+    ig.add_mouse_button(ctx, ig.ImGuiMouseButton_Left, true)
+    ig.NewFrame(ctx)
+    if ig.BeginMainMenuBar(ctx):
+        if ig.BeginMenu(ctx, "App"):
+            let _ = ig.MenuItem(ctx, "About")
+            ig.EndMenu(ctx)
+        ig.EndMainMenuBar(ctx)
+    ig.SetNextWindowPos(ctx, 100, 20, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 200, 140, ig.ImGuiCond_Always)
+    let br = ig.BeginOpen(ctx, "Closable", w_open, 0)
+    assert(br["visible"] and br["open"])
+    assert(ig.GetFrameHeight(ctx) == 19.0) # 13.0 + 3.0*2
+    assert(ig.GetFrameHeightWithSpacing(ctx) == 23.0) # 19.0 + 4.0
+    ig.SetCursorPos(ctx, 12, 30)
+    let cp = ig.GetCursorPos(ctx)
+    assert(int(cp["x"]) == 12 and int(cp["y"]) == 30)
+    let sp = ig.GetCursorScreenPos(ctx)
+    assert(int(sp["x"]) == 112 and int(sp["y"]) == 50)
+    ig.AlignTextToFramePadding(ctx)
+    ig.TextWrapped(ctx, "This is a long wrapped line inside a narrow window.")
+    let ts = ig.CalcTextSize(ctx, "Hello")
+    assert(ts["x"] > 0.0 and ts["y"] == 13.0)
+    let avail = ig.GetContentRegionAvail(ctx)
+    assert(avail["x"] > 0.0 and avail["y"] > 0.0)
+    let _ = ig.ColorEdit4(ctx, "Tint", ig.ImVec4(0.2, 0.5, 0.8, 0.5), 0)
+    ig.End(ctx)
+    ig.Render(ctx)
+
+    ig.add_mouse_button(ctx, ig.ImGuiMouseButton_Left, false)
+    ig.NewFrame(ctx)
+    ig.SetNextWindowPos(ctx, 100, 20, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 200, 140, ig.ImGuiCond_Always)
+    let br2 = ig.BeginOpen(ctx, "Closable", w_open, 0)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(not br2["open"])
+
+    # Escape closes open popup
+    let c_pop = ig.CreateContext()
+    ig.set_display_size(c_pop, 300, 200)
+    ig.OpenPopup(c_pop, "EscPop")
+    ig.add_key_event(c_pop, ig.ImGuiKey_Escape, true)
+    ig.NewFrame(c_pop)
+    ig.Begin(c_pop, "Host", 0)
+    assert(not ig.BeginPopup(c_pop, "EscPop"))
+    ig.End(c_pop)
+    ig.Render(c_pop)
+
+    # 500-frame headless stress check: steady vertex counts (no draw-list accumulation leak)
+    let c_str = ig.CreateContext()
+    ig.set_display_size(c_str, 320, 200)
+    let base_vtx = 0
+    for f in 0..500:
+        ig.NewFrame(c_str)
+        ig.SetNextWindowPos(c_str, 10, 10, ig.ImGuiCond_Always)
+        ig.SetNextWindowSize(c_str, 300, 180, ig.ImGuiCond_Always)
+        ig.Begin(c_str, "Stress", 0)
+        ig.Text(c_str, "Frame tick")
+        let _ = ig.Button(c_str, "Click")
+        ig.End(c_str)
+        let dd_s = ig.Render(c_str)
+        if f == 0:
+            base_vtx = dd_s["total_vtx"]
+        else:
+            assert(dd_s["total_vtx"] == base_vtx)

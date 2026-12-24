@@ -333,6 +333,9 @@ fn base_style() -> map:
         "separator_text_border_size": 3.0,
         "separator_text_align": vec2(0.0, 0.5),
         "separator_text_padding": vec2(20.0, 3.0),
+        "color_marker_size": 3.0,
+        "display_window_padding": vec2(19.0, 19.0),
+        "display_safe_area_padding": vec2(3.0, 3.0),
         "colors": colors,
     }
 
