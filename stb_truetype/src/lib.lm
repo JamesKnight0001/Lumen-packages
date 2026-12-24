@@ -1,0 +1,26 @@
+# lib.lm — Public API for the Lumen stb_truetype package
+# Ported from nothings/stb stb_truetype.h v1.28 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7, MIT / Public Domain).
+
+import .tables
+import .glyph
+import .raster
+
+pub fn get_number_of_fonts(data: list) -> i64 = tables.get_number_of_fonts(data)
+pub fn get_font_offset_for_index(data: list, index: i64) -> i64 = tables.get_font_offset_for_index(data, index)
+pub fn init_font(data: list, offset: i64 = 0) -> map = tables.init_font(data, offset)
+pub fn find_glyph_index(font: map, codepoint: i64) -> i64 = tables.find_glyph_index(font, codepoint)
+pub fn scale_for_pixel_height(font: map, pixels) -> f64 = tables.scale_for_pixel_height(font, pixels)
+pub fn scale_for_mapping_em_to_pixels(font: map, pixels) -> f64 = tables.scale_for_mapping_em_to_pixels(font, pixels)
+pub fn get_font_vmetrics(font: map) -> map = tables.get_font_vmetrics(font)
+pub fn get_font_bbox(font: map) -> map = tables.get_font_bbox(font)
+pub fn get_glyph_hmetrics(font: map, glyph_index: i64) -> map = tables.get_glyph_hmetrics(font, glyph_index)
+pub fn get_codepoint_hmetrics(font: map, codepoint: i64) -> map = tables.get_glyph_hmetrics(font, tables.find_glyph_index(font, codepoint))
+pub fn get_glyph_kern_advance(font: map, g1: i64, g2: i64) -> i64 = tables.get_glyph_kern_advance(font, g1, g2)
+pub fn get_codepoint_kern_advance(font: map, ch1: i64, ch2: i64) -> i64 = tables.get_glyph_kern_advance(font, tables.find_glyph_index(font, ch1), tables.find_glyph_index(font, ch2))
+pub fn get_glyph_box(font: map, glyph_index: i64) -> map = glyph.get_glyph_box(font, glyph_index)
+pub fn get_glyph_bitmap_box_subpixel(font: map, glyph_index: i64, scale_x, scale_y, shift_x, shift_y) -> map = glyph.get_glyph_bitmap_box_subpixel(font, glyph_index, scale_x, scale_y, shift_x, shift_y)
+pub fn get_glyph_bitmap_box(font: map, glyph_index: i64, scale_x, scale_y) -> map = glyph.get_glyph_bitmap_box_subpixel(font, glyph_index, scale_x, scale_y, 0.0, 0.0)
+pub fn get_glyph_shape(font: map, glyph_index: i64) -> list = glyph.get_glyph_shape(font, glyph_index)
+pub fn get_glyph_bitmap_subpixel(font: map, scale_x, scale_y, shift_x, shift_y, glyph_index: i64) -> map = raster.get_glyph_bitmap_subpixel(font, scale_x, scale_y, shift_x, shift_y, glyph_index)
+pub fn get_glyph_bitmap(font: map, scale_x, scale_y, glyph_index: i64) -> map = raster.get_glyph_bitmap_subpixel(font, scale_x, scale_y, 0.0, 0.0, glyph_index)
+pub fn get_codepoint_bitmap(font: map, scale_x, scale_y, codepoint: i64) -> map = raster.get_glyph_bitmap_subpixel(font, scale_x, scale_y, 0.0, 0.0, tables.find_glyph_index(font, codepoint))

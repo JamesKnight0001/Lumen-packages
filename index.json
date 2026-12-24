@@ -99,6 +99,15 @@
       "files": ["src/lib.lm"],
       "sha256": "655c838a5b2239c354fe79eb73c512d151a1a1df2ff96cfa243829af5401319d",
       "keywords": ["rect", "pack", "atlas", "skyline", "font", "stb_rect_pack"]
+    },
+    {
+      "name": "stb_truetype",
+      "version": "0.1.0",
+      "description": "Pure Lumen TrueType font parser, outline extractor, and anti-aliased glyph rasterizer ported from stb_truetype.h v1.28",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/tables.lm", "src/glyph.lm", "src/raster.lm"],
+      "sha256": "cf0e35a76c008fa083de3c8e6cb5c55a35af3e86b637e6a0e398389128b69127",
+      "keywords": ["font", "ttf", "truetype", "glyph", "rasterizer", "stb_truetype"]
     }
   ]
 }

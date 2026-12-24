@@ -1,0 +1,11 @@
+[package]
+name = "stb_truetype"
+version = "0.1.0"
+description = "Pure Lumen TrueType font parser, outline extractor, and anti-aliased glyph rasterizer ported from stb_truetype.h v1.28"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["font", "ttf", "truetype", "glyph", "rasterizer", "stb_truetype"]
+files = ["src/lib.lm", "src/tables.lm", "src/glyph.lm", "src/raster.lm"]
+
+[dependencies]

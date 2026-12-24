@@ -1,0 +1,289 @@
+# tables.lm — SFNT table directory, cmap, metrics, and kern lookup for stb_truetype v1.28
+# Ported from nothings/stb stb_truetype.h v1.28 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+pub fn ensure(data: list, need: i64, ctx: str):
+    if need < 0 or need > len(data):
+        raise f"stb_truetype: truncated data in {ctx} (need {need}, have {len(data)})"
+
+pub fn u8(data: list, off: i64) -> i64:
+    ensure(data, off + 1, "u8")
+    return data[off] & 255
+
+pub fn i8(data: list, off: i64) -> i64:
+    let v = u8(data, off)
+    if v >= 128:
+        return v - 256
+    return v
+
+pub fn u16_be(data: list, off: i64) -> i64:
+    ensure(data, off + 2, "u16_be")
+    return ((data[off] & 255) << 8) | (data[off + 1] & 255)
+
+pub fn i16_be(data: list, off: i64) -> i64:
+    let v = u16_be(data, off)
+    if v >= 32768:
+        return v - 65536
+    return v
+
+pub fn u32_be(data: list, off: i64) -> i64:
+    ensure(data, off + 4, "u32_be")
+    return ((data[off] & 255) << 24) | ((data[off + 1] & 255) << 16) | ((data[off + 2] & 255) << 8) | (data[off + 3] & 255)
+
+fn tag_at(data: list, off: i64) -> str:
+    ensure(data, off + 4, "tag")
+    return chr(data[off] & 255) + chr(data[off + 1] & 255) + chr(data[off + 2] & 255) + chr(data[off + 3] & 255)
+
+fn find_table(data: list, font_start: i64, name: str) -> i64:
+    let num_tables = u16_be(data, font_start + 4)
+    let dir = font_start + 12
+    ensure(data, dir + num_tables * 16, "table directory")
+    for i in 0..num_tables:
+        let off = dir + i * 16
+        if tag_at(data, off) == name:
+            let tbl_off = u32_be(data, off + 8)
+            ensure(data, tbl_off, f"table {name}")
+            return tbl_off
+    return 0
+
+pub fn get_number_of_fonts(data: list) -> i64:
+    if len(data) < 4:
+        return 0
+    let t = tag_at(data, 0)
+    if t == "ttcf":
+        return u32_be(data, 8)
+    let sfnt = u32_be(data, 0)
+    if sfnt == 65536 or t == "true" or t == "typ1":
+        return 1
+    return 0
+
+pub fn get_font_offset_for_index(data: list, index: i64) -> i64:
+    if len(data) < 4 or index < 0:
+        return -1
+    let t = tag_at(data, 0)
+    if t == "ttcf":
+        let count = u32_be(data, 8)
+        if index >= count:
+            return -1
+        return u32_be(data, 12 + index * 4)
+    if index == 0:
+        let sfnt = u32_be(data, 0)
+        if sfnt == 65536 or t == "true" or t == "typ1":
+            return 0
+    return -1
+
+pub fn init_font(data: list, offset: i64 = 0) -> map:
+    if len(data) < 12 or offset < 0 or offset + 12 > len(data):
+        raise "stb_truetype: empty or truncated font data"
+    let head_tag = tag_at(data, offset)
+    if head_tag == "OTTO":
+        raise "stb_truetype: CFF/OpenType (OTTO) outlines are not supported"
+    let sfnt = u32_be(data, offset)
+    if sfnt != 65536 and head_tag != "true" and head_tag != "typ1":
+        raise "stb_truetype: unrecognized font header (expected TrueType SFNT)"
+
+    let cmap = find_table(data, offset, "cmap")
+    let loca = find_table(data, offset, "loca")
+    let head = find_table(data, offset, "head")
+    let glyf = find_table(data, offset, "glyf")
+    let hhea = find_table(data, offset, "hhea")
+    let hmtx = find_table(data, offset, "hmtx")
+    let maxp = find_table(data, offset, "maxp")
+    let kern = find_table(data, offset, "kern")
+
+    if cmap == 0 or loca == 0 or head == 0 or glyf == 0 or hhea == 0 or hmtx == 0:
+        raise "stb_truetype: missing required TrueType table (cmap/loca/head/glyf/hhea/hmtx)"
+    ensure(data, head + 54, "head")
+    ensure(data, hhea + 36, "hhea")
+    let num_glyphs = 65535
+    if maxp != 0:
+        ensure(data, maxp + 6, "maxp")
+        num_glyphs = u16_be(data, maxp + 4)
+
+    # Locate best Unicode cmap subtable (platform 3 enc 10/1 or platform 0)
+    ensure(data, cmap + 4, "cmap")
+    let num_tables = u16_be(data, cmap + 2)
+    ensure(data, cmap + 4 + num_tables * 8, "cmap records")
+    let index_map = 0
+    let best_prio = -1
+    for i in 0..num_tables:
+        let rec = cmap + 4 + i * 8
+        let plat = u16_be(data, rec)
+        let enc = u16_be(data, rec + 2)
+        let sub_off = cmap + u32_be(data, rec + 4)
+        let prio = -1
+        if plat == 3 and enc == 10:
+            prio = 4
+        elif plat == 0 and enc >= 4:
+            prio = 3
+        elif plat == 3 and enc == 1:
+            prio = 2
+        elif plat == 0:
+            prio = 1
+        if prio > best_prio and sub_off + 2 <= len(data):
+            best_prio = prio
+            index_map = sub_off
+    if index_map == 0:
+        raise "stb_truetype: no supported Unicode cmap subtable found"
+
+    let index_to_loc_format = i16_be(data, head + 50)
+    return {
+        "data": data,
+        "font_start": offset,
+        "num_glyphs": num_glyphs,
+        "loca": loca,
+        "head": head,
+        "glyf": glyf,
+        "hhea": hhea,
+        "hmtx": hmtx,
+        "kern": kern,
+        "index_map": index_map,
+        "index_to_loc_format": index_to_loc_format,
+    }
+
+pub fn find_glyph_index(font: map, codepoint: i64) -> i64:
+    let data = font["data"]
+    let imap = font["index_map"]
+    let fmt = u16_be(data, imap)
+    if fmt == 0:
+        let bytes_len = u16_be(data, imap + 2)
+        if codepoint >= 0 and codepoint < bytes_len - 6:
+            return u8(data, imap + 6 + codepoint)
+        return 0
+    if fmt == 6:
+        let first = u16_be(data, imap + 6)
+        let count = u16_be(data, imap + 8)
+        if codepoint >= first and codepoint < first + count:
+            return u16_be(data, imap + 10 + (codepoint - first) * 2)
+        return 0
+    if fmt == 4:
+        if codepoint < 0 or codepoint > 65535:
+            return 0
+        let segcount_x2 = u16_be(data, imap + 6)
+        let segcount = segcount_x2 / 2
+        let end_count = imap + 14
+        let start_count = end_count + segcount * 2 + 2
+        let id_delta = start_count + segcount * 2
+        let id_range = id_delta + segcount * 2
+        ensure(data, id_range + segcount * 2, "cmap fmt4")
+        let lo = 0
+        let hi = segcount - 1
+        let item = -1
+        while lo <= hi:
+            let mid = (lo + hi) / 2
+            let ec = u16_be(data, end_count + mid * 2)
+            if codepoint <= ec:
+                item = mid
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        if item < 0:
+            return 0
+        let sc = u16_be(data, start_count + item * 2)
+        if codepoint < sc:
+            return 0
+        let range_off = u16_be(data, id_range + item * 2)
+        if range_off == 0:
+            return (codepoint + i16_be(data, id_delta + item * 2)) & 65535
+        let g_addr = id_range + item * 2 + range_off + (codepoint - sc) * 2
+        let gid = u16_be(data, g_addr)
+        if gid == 0:
+            return 0
+        return (gid + i16_be(data, id_delta + item * 2)) & 65535
+    if fmt == 12 or fmt == 13:
+        let ngroups = u32_be(data, imap + 12)
+        ensure(data, imap + 16 + ngroups * 12, "cmap fmt12")
+        let lo = 0
+        let hi = ngroups - 1
+        while lo <= hi:
+            let mid = (lo + hi) / 2
+            let g_off = imap + 16 + mid * 12
+            let start_c = u32_be(data, g_off)
+            let end_c = u32_be(data, g_off + 4)
+            if codepoint < start_c:
+                hi = mid - 1
+            elif codepoint > end_c:
+                lo = mid + 1
+            else:
+                let start_g = u32_be(data, g_off + 8)
+                if fmt == 12:
+                    return start_g + (codepoint - start_c)
+                return start_g
+        return 0
+    raise f"stb_truetype: unsupported cmap format {fmt}"
+
+pub fn get_font_vmetrics(font: map) -> map:
+    let d = font["data"]
+    let h = font["hhea"]
+    return {
+        "ascent": i16_be(d, h + 4),
+        "descent": i16_be(d, h + 6),
+        "line_gap": i16_be(d, h + 8),
+    }
+
+pub fn get_font_bbox(font: map) -> map:
+    let d = font["data"]
+    let h = font["head"]
+    return {
+        "x0": i16_be(d, h + 36),
+        "y0": i16_be(d, h + 38),
+        "x1": i16_be(d, h + 40),
+        "y1": i16_be(d, h + 42),
+    }
+
+pub fn scale_for_pixel_height(font: map, pixels) -> f64:
+    let vm = get_font_vmetrics(font)
+    let denom = vm["ascent"] - vm["descent"]
+    if denom == 0:
+        raise "stb_truetype: invalid font vmetrics (ascent == descent)"
+    return float(pixels) / float(denom)
+
+pub fn scale_for_mapping_em_to_pixels(font: map, pixels) -> f64:
+    let units = u16_be(font["data"], font["head"] + 18)
+    if units == 0:
+        raise "stb_truetype: invalid unitsPerEm (0)"
+    return float(pixels) / float(units)
+
+pub fn get_glyph_hmetrics(font: map, glyph_index: i64) -> map:
+    let d = font["data"]
+    let num_hm = u16_be(d, font["hhea"] + 34)
+    let hmtx = font["hmtx"]
+    if glyph_index < num_hm:
+        return {
+            "advance_width": i16_be(d, hmtx + 4 * glyph_index),
+            "left_side_bearing": i16_be(d, hmtx + 4 * glyph_index + 2),
+        }
+    return {
+        "advance_width": i16_be(d, hmtx + 4 * (num_hm - 1)),
+        "left_side_bearing": i16_be(d, hmtx + 4 * num_hm + 2 * (glyph_index - num_hm)),
+    }
+
+pub fn get_glyph_kern_advance(font: map, g1: i64, g2: i64) -> i64:
+    let kern = font["kern"]
+    if kern == 0:
+        return 0
+    let d = font["data"]
+    if kern + 4 > len(d):
+        return 0
+    let n_tables = u16_be(d, kern + 2)
+    if n_tables < 1:
+        return 0
+    let cov = u16_be(d, kern + 8)
+    if cov != 1:
+        return 0
+    let n_pairs = u16_be(d, kern + 10)
+    if kern + 18 + n_pairs * 6 > len(d):
+        return 0
+    let needle = ((g1 & 65535) << 16) | (g2 & 65535)
+    let lo = 0
+    let hi = n_pairs - 1
+    while lo <= hi:
+        let mid = (lo + hi) / 2
+        let off = kern + 18 + mid * 6
+        let straw = u32_be(d, off)
+        if needle < straw:
+            hi = mid - 1
+        elif needle > straw:
+            lo = mid + 1
+        else:
+            return i16_be(d, off + 4)
+    return 0
