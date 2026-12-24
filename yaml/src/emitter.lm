@@ -1,0 +1,184 @@
+# emitter.lm — Safe block-style YAML serializer ported from PyYAML 6.0.3 behavior
+
+import math
+import .scalar
+
+const MAX_DEPTH = 128
+
+fn spaces(n: i64) -> str:
+    if n <= 0:
+        return ""
+    return " ".repeat(n)
+
+fn has_control_chars(s: str) -> bool:
+    for i in 0..len(s):
+        let c = ord(s[i])
+        if c < 32 and c != 10:
+            return true
+        if c == 127:
+            return true
+    return false
+
+fn needs_quoting(s: str) -> bool:
+    if len(s) == 0:
+        return true
+    if s[0] == " " or s[0] == "\t" or s[len(s) - 1] == " " or s[len(s) - 1] == "\t":
+        return true
+    if scalar.is_plain_ambiguous(s):
+        return true
+    let c0 = s[0]
+    if c0 == "-" or c0 == "?" or c0 == ":" or c0 == "," or c0 == "[" or c0 == "]" or c0 == "{" or c0 == "}" or c0 == "#" or c0 == "&" or c0 == "*" or c0 == "!" or c0 == "|" or c0 == ">" or c0 == "'" or c0 == "\"" or c0 == "%" or c0 == "@" or c0 == "`":
+        return true
+    if s.contains(": ") or s.contains(" #") or s.contains("\n") or s.contains("\r") or s.contains("\t"):
+        return true
+    if s.ends_with(":"):
+        return true
+    if s.contains("[") or s.contains("]") or s.contains("{") or s.contains("}") or s.contains(","):
+        return true
+    if s == "---" or s == "...":
+        return true
+    if has_control_chars(s):
+        return true
+    return false
+
+fn escape_double(s: str) -> str:
+    let out = "\""
+    for i in 0..len(s):
+        let ch = s[i]
+        let c = ord(ch)
+        if ch == "\\":
+            out = out + "\\\\"
+        elif ch == "\"":
+            out = out + "\\\""
+        elif ch == "\n":
+            out = out + "\\n"
+        elif ch == "\r":
+            out = out + "\\r"
+        elif ch == "\t":
+            out = out + "\\t"
+        elif c == 0:
+            out = out + "\\0"
+        elif c < 32 or c == 127:
+            let hi = c / 16
+            let lo = c % 16
+            let hex = "0123456789abcdef"
+            out = out + "\\x" + hex[hi] + hex[lo]
+        else:
+            out = out + ch
+    return out + "\""
+
+fn format_str(s: str) -> str:
+    if len(s) == 0:
+        return "''"
+    if has_control_chars(s) or s.contains("\r"):
+        return escape_double(s)
+    if s.contains("\n"):
+        return escape_double(s)
+    if not needs_quoting(s):
+        return s
+    return "'" + s.replace("'", "''") + "'"
+
+fn format_float(v: f64) -> str:
+    if math.isnan(v):
+        return ".nan"
+    if math.isinf(v):
+        if v < 0.0:
+            return "-.inf"
+        return ".inf"
+    let s = str(v)
+    if not s.contains(".") and not s.contains("e") and not s.contains("E"):
+        return s + ".0"
+    return s
+
+fn format_key(k) -> str:
+    let tk = type(k)
+    if tk == "str":
+        return format_str(k)
+    if tk == "nil":
+        return "null"
+    if tk == "bool":
+        if k:
+            return "true"
+        return "false"
+    if tk == "i64":
+        return str(k)
+    if tk == "f64":
+        return format_float(k)
+    raise f"yaml: unsupported mapping key type '{tk}'"
+
+fn is_scalar_val(v) -> bool:
+    let t = type(v)
+    return t == "nil" or t == "bool" or t == "i64" or t == "f64" or t == "str"
+
+fn format_scalar(v) -> str:
+    let t = type(v)
+    if t == "nil":
+        return "null"
+    if t == "bool":
+        if v:
+            return "true"
+        return "false"
+    if t == "i64":
+        return str(v)
+    if t == "f64":
+        return format_float(v)
+    if t == "str":
+        return format_str(v)
+    raise f"yaml: unsupported value type '{t}'"
+
+fn dump_node(v, indent: i64, depth: i64) -> str:
+    if depth > MAX_DEPTH:
+        raise "yaml: maximum serialization depth exceeded"
+    let t = type(v)
+    if is_scalar_val(v):
+        return format_scalar(v) + "\n"
+    if t == "list":
+        if len(v) == 0:
+            return "[]\n"
+        let out = ""
+        let pad = spaces(indent)
+        for item in v:
+            let it = type(item)
+            if is_scalar_val(item):
+                out = out + pad + "- " + format_scalar(item) + "\n"
+            elif it == "list" and len(item) == 0:
+                out = out + pad + "- []\n"
+            elif it == "map" and len(item) == 0:
+                out = out + pad + "- {}\n"
+            else:
+                let sub = dump_node(item, indent + 2, depth + 1)
+                let trimmed = sub[(indent + 2):len(sub)]
+                out = out + pad + "- " + trimmed
+        return out
+    if t == "map":
+        if len(v) == 0:
+            return "{}\n"
+        let out = ""
+        let pad = spaces(indent)
+        for k in v:
+            let item = v[k]
+            let ks = format_key(k)
+            let it = type(item)
+            if is_scalar_val(item):
+                out = out + pad + ks + ": " + format_scalar(item) + "\n"
+            elif it == "list" and len(item) == 0:
+                out = out + pad + ks + ": []\n"
+            elif it == "map" and len(item) == 0:
+                out = out + pad + ks + ": {}\n"
+            elif it == "list":
+                out = out + pad + ks + ":\n" + dump_node(item, indent, depth + 1)
+            else:
+                out = out + pad + ks + ":\n" + dump_node(item, indent + 2, depth + 1)
+        return out
+    raise f"yaml: cannot serialize value of type '{t}'"
+
+pub fn dump_value(val) -> str:
+    return dump_node(val, 0, 0)
+
+pub fn dump_all(docs: list) -> str:
+    if len(docs) == 0:
+        return ""
+    let parts = []
+    for doc in docs:
+        parts.push(dump_value(doc))
+    return "---\n".join(parts)

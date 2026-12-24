@@ -1,0 +1,23 @@
+# lib.lm — Public API for the Lumen yaml package
+# Ported from PyYAML 6.0.3 (MIT License, commit 49790e73684bebad1df05ef8d828fa12f685bffb).
+
+import .parser
+import .emitter
+
+pub fn parse(text: str):
+    return parser.parse_single(text)
+
+pub fn safe_load(text: str):
+    return parser.parse_single(text)
+
+pub fn safe_load_all(text: str) -> list:
+    return parser.parse_stream(text)
+
+pub fn dump(value) -> str:
+    return emitter.dump_value(value)
+
+pub fn safe_dump(value) -> str:
+    return emitter.dump_value(value)
+
+pub fn safe_dump_all(docs: list) -> str:
+    return emitter.dump_all(docs)

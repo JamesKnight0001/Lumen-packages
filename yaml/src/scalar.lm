@@ -1,0 +1,506 @@
+# scalar.lm — YAML 1.1 scalar resolution, double-quoted escapes, and core tags
+# Behavior matched to PyYAML 6.0.3 (tag 6.0.3, commit 49790e73684bebad1df05ef8d828fa12f685bffb).
+
+import math
+import bytes
+
+fn is_ascii_digit(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return c >= 48 and c <= 57
+
+fn is_oct_digit(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    return c >= 48 and c <= 55
+
+fn hex_val(ch: str) -> i64:
+    if len(ch) != 1:
+        return -1
+    let c = ord(ch)
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 65 and c <= 70:
+        return c - 55
+    if c >= 97 and c <= 102:
+        return c - 87
+    return -1
+
+fn strip_underscores(s: str) -> str:
+    return s.replace("_", "")
+
+# Workaround for 2026-12-23-chr-non-ascii-mismatch.md:
+# chr() disagrees across VM/interp vs LLVM/ASM for values > 127.
+# Build UTF-8 bytes explicitly with bytes.buf_* for identical output on all backends.
+pub fn encode_utf8(cp: i64) -> str:
+    if cp < 0 or cp > 1114111:
+        raise f"yaml: invalid Unicode code point {cp}"
+    if cp >= 55296 and cp <= 57343:
+        raise f"yaml: invalid surrogate code point {cp}"
+    if cp < 128:
+        return chr(cp)
+    let buf = bytes.buf_new()
+    if cp < 2048:
+        bytes.buf_push(buf, 192 + (cp / 64))
+        bytes.buf_push(buf, 128 + (cp % 64))
+    elif cp < 65536:
+        bytes.buf_push(buf, 224 + (cp / 4096))
+        bytes.buf_push(buf, 128 + ((cp / 64) % 64))
+        bytes.buf_push(buf, 128 + (cp % 64))
+    else:
+        bytes.buf_push(buf, 240 + (cp / 262144))
+        bytes.buf_push(buf, 128 + ((cp / 4096) % 64))
+        bytes.buf_push(buf, 128 + ((cp / 64) % 64))
+        bytes.buf_push(buf, 128 + (cp % 64))
+    let raw = bytes.buf_to_bytes(buf)
+    let out = bytes.to_str(raw)
+    bytes.buf_free(buf)
+    return out
+
+fn parse_hex_exact(s: str, start: i64, count: i64) -> i64:
+    if start + count > len(s):
+        raise f"yaml: incomplete hex escape at offset {start}"
+    let acc = 0
+    for i in 0..count:
+        let v = hex_val(s[start + i])
+        if v < 0:
+            raise f"yaml: invalid hex escape digit '{s[start + i]}'"
+        acc = acc * 16 + v
+    return acc
+
+pub fn unescape_double_quoted(raw: str) -> str:
+    let n = len(raw)
+    let i = 0
+    let out = ""
+    while i < n:
+        let ch = raw[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                raise "yaml: trailing backslash in double-quoted string"
+            let esc = raw[i + 1]
+            if esc == "0":
+                out = out + chr(0)
+                i += 2
+            elif esc == "a":
+                out = out + chr(7)
+                i += 2
+            elif esc == "b":
+                out = out + chr(8)
+                i += 2
+            elif esc == "t" or esc == "\t":
+                out = out + "\t"
+                i += 2
+            elif esc == "n":
+                out = out + "\n"
+                i += 2
+            elif esc == "v":
+                out = out + chr(11)
+                i += 2
+            elif esc == "f":
+                out = out + chr(12)
+                i += 2
+            elif esc == "r":
+                out = out + "\r"
+                i += 2
+            elif esc == "e":
+                out = out + chr(27)
+                i += 2
+            elif esc == " ":
+                out = out + " "
+                i += 2
+            elif esc == "\"":
+                out = out + "\""
+                i += 2
+            elif esc == "/":
+                out = out + "/"
+                i += 2
+            elif esc == "\\":
+                out = out + "\\"
+                i += 2
+            elif esc == "N":
+                out = out + encode_utf8(133)
+                i += 2
+            elif esc == "_":
+                out = out + encode_utf8(160)
+                i += 2
+            elif esc == "L":
+                out = out + encode_utf8(8232)
+                i += 2
+            elif esc == "P":
+                out = out + encode_utf8(8233)
+                i += 2
+            elif esc == "x":
+                let cp = parse_hex_exact(raw, i + 2, 2)
+                out = out + encode_utf8(cp)
+                i += 4
+            elif esc == "u":
+                let cp = parse_hex_exact(raw, i + 2, 4)
+                out = out + encode_utf8(cp)
+                i += 6
+            elif esc == "U":
+                let cp = parse_hex_exact(raw, i + 2, 8)
+                out = out + encode_utf8(cp)
+                i += 10
+            elif esc == "\n":
+                i += 2
+                while i < n and (raw[i] == " " or raw[i] == "\t"):
+                    i += 1
+            else:
+                raise f"yaml: unknown escape sequence '\\{esc}'"
+        elif ch == "\n":
+            # Trim trailing spaces/tabs from previous line in folded double-quoted scalar
+            while len(out) > 0:
+                let last = out[len(out) - 1]
+                if last == " " or last == "\t":
+                    out = out[0:len(out) - 1]
+                else:
+                    break
+            let nl_count = 0
+            while i < n:
+                if raw[i] == "\n":
+                    nl_count += 1
+                    i += 1
+                elif raw[i] == " " or raw[i] == "\t":
+                    i += 1
+                else:
+                    break
+            if nl_count == 1:
+                out = out + " "
+            else:
+                for k in 0..(nl_count - 1):
+                    out = out + "\n"
+        else:
+            out = out + ch
+            i += 1
+    return out
+
+pub fn is_null_str(s: str) -> bool:
+    return s == "" or s == "~" or s == "null" or s == "Null" or s == "NULL"
+
+pub fn parse_bool_strict(s: str):
+    if s == "true" or s == "True" or s == "TRUE" or s == "yes" or s == "Yes" or s == "YES" or s == "on" or s == "On" or s == "ON":
+        return true
+    if s == "false" or s == "False" or s == "FALSE" or s == "no" or s == "No" or s == "NO" or s == "off" or s == "Off" or s == "OFF":
+        return false
+    return nil
+
+fn match_sexagesimal_int(body: str) -> bool:
+    # ^[1-9][0-9_]*(?::[0-5]?[0-9])+$
+    let parts = body.split(":")
+    if len(parts) < 2:
+        return false
+    let p0 = parts[0]
+    if len(p0) == 0:
+        return false
+    let c0 = ord(p0[0])
+    if c0 < 49 or c0 > 57:
+        return false
+    for i in 1..len(p0):
+        let ch = p0[i]
+        if not is_ascii_digit(ch) and ch != "_":
+            return false
+    for k in 1..len(parts):
+        let pk = parts[k]
+        if len(pk) == 1:
+            if not is_ascii_digit(pk[0]):
+                return false
+        elif len(pk) == 2:
+            let d0 = ord(pk[0])
+            if d0 < 48 or d0 > 53 or not is_ascii_digit(pk[1]):
+                return false
+        else:
+            return false
+    return true
+
+fn parse_sexagesimal_int(body: str) -> i64:
+    let parts = body.split(":")
+    let acc = 0
+    for pk in parts:
+        acc = acc * 60 + int(strip_underscores(pk))
+    return acc
+
+fn match_int_str(s: str):
+    # Matches PyYAML 6.0.3 Resolver int regex:
+    # [-+]?0b[0-1_]+ | [-+]?0[0-7_]+ | [-+]?(?:0|[1-9][0-9_]*) |
+    # [-+]?0x[0-9a-fA-F_]+ | [-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+
+    let n = len(s)
+    if n == 0:
+        return nil
+    let sign = 1
+    let idx = 0
+    if s[0] == "-":
+        sign = -1
+        idx = 1
+    elif s[0] == "+":
+        idx = 1
+    if idx >= n:
+        return nil
+    let body = s[idx:n]
+    let bn = len(body)
+    if bn == 0:
+        return nil
+
+    # Binary 0b...
+    if bn >= 3 and body[0] == "0" and body[1] == "b":
+        let acc = 0
+        let digits = 0
+        for i in 2..bn:
+            let ch = body[i]
+            if ch == "0":
+                acc = acc * 2
+                digits += 1
+            elif ch == "1":
+                acc = acc * 2 + 1
+                digits += 1
+            elif ch == "_":
+                let ok_us = true
+            else:
+                return nil
+        if digits == 0:
+            return nil
+        return sign * acc
+
+    # Hex 0x...
+    if bn >= 3 and body[0] == "0" and body[1] == "x":
+        let acc = 0
+        let digits = 0
+        for i in 2..bn:
+            let ch = body[i]
+            let v = hex_val(ch)
+            if v >= 0:
+                acc = acc * 16 + v
+                digits += 1
+            elif ch == "_":
+                let ok_us = true
+            else:
+                return nil
+        if digits == 0:
+            return nil
+        return sign * acc
+
+    # Zero
+    if body == "0":
+        return 0
+
+    # YAML 1.1 octal: 0[0-7_]+
+    if bn >= 2 and body[0] == "0":
+        let acc = 0
+        let digits = 0
+        for i in 1..bn:
+            let ch = body[i]
+            if is_oct_digit(ch):
+                acc = acc * 8 + (ord(ch) - 48)
+                digits += 1
+            elif ch == "_":
+                let ok_us = true
+            else:
+                return nil
+        if digits == 0:
+            return nil
+        return sign * acc
+
+    # Sexagesimal int
+    if body.contains(":"):
+        if match_sexagesimal_int(body):
+            return sign * parse_sexagesimal_int(body)
+        return nil
+
+    # Decimal: [1-9][0-9_]*
+    let c0 = ord(body[0])
+    if c0 < 49 or c0 > 57:
+        return nil
+    for i in 1..bn:
+        let ch = body[i]
+        if not is_ascii_digit(ch) and ch != "_":
+            return nil
+    return sign * int(strip_underscores(body))
+
+fn match_exp_suffix(s: str, pos: i64) -> bool:
+    # Matches (?:[eE][-+][0-9]+)? at pos..len(s)
+    let n = len(s)
+    if pos == n:
+        return true
+    if s[pos] != "e" and s[pos] != "E":
+        return false
+    if pos + 2 >= n:
+        return false
+    if s[pos + 1] != "+" and s[pos + 1] != "-":
+        return false
+    for i in (pos + 2)..n:
+        if not is_ascii_digit(s[i]):
+            return false
+    return true
+
+fn match_float_str(s: str):
+    # Matches PyYAML 6.0.3 Resolver float regex exactly.
+    let n = len(s)
+    if n == 0:
+        return nil
+    if s == ".inf" or s == ".Inf" or s == ".INF" or s == "+.inf" or s == "+.Inf" or s == "+.INF":
+        return math.inf()
+    if s == "-.inf" or s == "-.Inf" or s == "-.INF":
+        return 0.0 - math.inf()
+    if s == ".nan" or s == ".NaN" or s == ".NAN":
+        return 0.0 / 0.0
+
+    # Leading dot without sign: \.[0-9][0-9_]*(?:[eE][-+][0-9]+)?
+    if s[0] == ".":
+        if n < 2 or not is_ascii_digit(s[1]):
+            return nil
+        let i = 2
+        while i < n and (is_ascii_digit(s[i]) or s[i] == "_"):
+            i += 1
+        if not match_exp_suffix(s, i):
+            return nil
+        return float(strip_underscores(s))
+
+    let sign_char = ""
+    let sign = 1.0
+    let idx = 0
+    if s[0] == "-":
+        sign_char = "-"
+        sign = -1.0
+        idx = 1
+    elif s[0] == "+":
+        sign_char = "+"
+        idx = 1
+    if idx >= n or not is_ascii_digit(s[idx]):
+        return nil
+
+    let body = s[idx:n]
+    let dot_pos = body.find(".")
+    if dot_pos < 0:
+        return nil
+
+    let left = body[0:dot_pos]
+    let right = body[(dot_pos + 1):len(body)]
+
+    # Sexagesimal float: [0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*
+    if left.contains(":"):
+        let parts = left.split(":")
+        if len(parts) < 2:
+            return nil
+        let p0 = parts[0]
+        if len(p0) == 0 or not is_ascii_digit(p0[0]):
+            return nil
+        for i in 1..len(p0):
+            if not is_ascii_digit(p0[i]) and p0[i] != "_":
+                return nil
+        for k in 1..len(parts):
+            let pk = parts[k]
+            if len(pk) == 1:
+                if not is_ascii_digit(pk[0]):
+                    return nil
+            elif len(pk) == 2:
+                let d0 = ord(pk[0])
+                if d0 < 48 or d0 > 53 or not is_ascii_digit(pk[1]):
+                    return nil
+            else:
+                return nil
+        for i in 0..len(right):
+            if not is_ascii_digit(right[i]) and right[i] != "_":
+                return nil
+        let acc = 0.0
+        for pk in parts:
+            acc = acc * 60.0 + float(strip_underscores(pk))
+        if len(right) > 0:
+            acc = acc + float("0." + strip_underscores(right))
+        return sign * acc
+
+    # Standard float: [0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?
+    for i in 1..len(left):
+        if not is_ascii_digit(left[i]) and left[i] != "_":
+            return nil
+    let r = 0
+    while r < len(right) and (is_ascii_digit(right[r]) or right[r] == "_"):
+        r += 1
+    if not match_exp_suffix(right, r):
+        return nil
+    let clean = strip_underscores(s)
+    # Normalize trailing dot like "1." to "1.0" for Lumen float() safety
+    let cdot = clean.find(".")
+    if cdot == len(clean) - 1:
+        clean = clean + "0"
+    elif cdot >= 0 and cdot + 1 < len(clean) and (clean[cdot + 1] == "e" or clean[cdot + 1] == "E"):
+        clean = clean[0:(cdot + 1)] + "0" + clean[(cdot + 1):len(clean)]
+    return float(clean)
+
+pub fn resolve_plain(raw: str):
+    if is_null_str(raw):
+        return nil
+    let b = parse_bool_strict(raw)
+    if b != nil:
+        return b
+    let iv = match_int_str(raw)
+    if iv != nil:
+        return iv
+    let fv = match_float_str(raw)
+    if fv != nil:
+        return fv
+    return raw
+
+pub fn is_plain_ambiguous(s: str) -> bool:
+    if is_null_str(s):
+        return true
+    if parse_bool_strict(s) != nil:
+        return true
+    if match_int_str(s) != nil:
+        return true
+    if match_float_str(s) != nil:
+        return true
+    return false
+
+fn normalize_tag(tag: str) -> str:
+    if tag.starts_with("!!"):
+        return "tag:yaml.org,2002:" + tag[2:len(tag)]
+    if tag.starts_with("!<") and tag.ends_with(">"):
+        return tag[2:(len(tag) - 1)]
+    return tag
+
+pub fn apply_tag(tag: str, val, raw_text: str, is_scalar: bool):
+    let norm = normalize_tag(tag)
+    if norm == "tag:yaml.org,2002:str":
+        if not is_scalar:
+            raise "yaml: !!str tag requires a scalar value"
+        return raw_text
+    if norm == "tag:yaml.org,2002:null":
+        if not is_scalar:
+            raise "yaml: !!null tag requires a scalar value"
+        if not is_null_str(raw_text):
+            raise f"yaml: invalid !!null value '{raw_text}'"
+        return nil
+    if norm == "tag:yaml.org,2002:bool":
+        if not is_scalar:
+            raise "yaml: !!bool tag requires a scalar value"
+        let b = parse_bool_strict(raw_text)
+        if b == nil:
+            raise f"yaml: invalid !!bool value '{raw_text}'"
+        return b
+    if norm == "tag:yaml.org,2002:int":
+        if not is_scalar:
+            raise "yaml: !!int tag requires a scalar value"
+        let iv = match_int_str(raw_text)
+        if iv == nil:
+            raise f"yaml: invalid !!int value '{raw_text}'"
+        return iv
+    if norm == "tag:yaml.org,2002:float":
+        if not is_scalar:
+            raise "yaml: !!float tag requires a scalar value"
+        let fv = match_float_str(raw_text)
+        if fv != nil:
+            return fv
+        let iv = match_int_str(raw_text)
+        if iv != nil:
+            return float(iv)
+        raise f"yaml: invalid !!float value '{raw_text}'"
+    if norm == "tag:yaml.org,2002:seq":
+        if type(val) != "list":
+            raise "yaml: !!seq tag requires a sequence"
+        return val
+    if norm == "tag:yaml.org,2002:map":
+        if type(val) != "map":
+            raise "yaml: !!map tag requires a mapping"
+        return val
+    raise f"yaml: unsupported tag '{tag}'"

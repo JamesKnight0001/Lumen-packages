@@ -1,0 +1,275 @@
+import yaml
+import math
+
+fn deep_eq(a, b) -> bool:
+    let ta = type(a)
+    let tb = type(b)
+    if ta != tb:
+        return false
+    if ta == "f64":
+        if math.isnan(a) and math.isnan(b):
+            return true
+        return a == b
+    if ta == "list":
+        if len(a) != len(b):
+            return false
+        for i in 0..len(a):
+            if not deep_eq(a[i], b[i]):
+                return false
+        return true
+    if ta == "map":
+        if len(a) != len(b):
+            return false
+        for k in a:
+            if not b.has(k):
+                return false
+            if not deep_eq(a[k], b[k]):
+                return false
+        return true
+    return a == b
+
+fn must_fail(src: str, label: str):
+    let failed = false
+    try:
+        yaml.safe_load(src)
+    catch e:
+        failed = true
+    if not failed:
+        raise f"expected failure for case: {label}"
+
+fn must_fail_all(src: str, label: str):
+    let failed = false
+    try:
+        yaml.safe_load_all(src)
+    catch e:
+        failed = true
+    if not failed:
+        raise f"expected failure for case: {label}"
+
+# Expected values below were checked directly against Python 3.11 + PyYAML 6.0.3
+# (commit 49790e73684bebad1df05ef8d828fa12f685bffb).
+
+@test
+fn test_empty_and_nulls():
+    assert(yaml.safe_load("") == nil)
+    assert(yaml.safe_load("   ") == nil)
+    assert(yaml.safe_load("   \n# comment\n") == nil)
+    assert(yaml.safe_load("---\n...\n") == nil)
+    assert(yaml.safe_load("~") == nil)
+    assert(yaml.safe_load("null") == nil)
+    assert(yaml.safe_load("Null") == nil)
+    assert(yaml.safe_load("NULL") == nil)
+    assert(deep_eq(yaml.safe_load("{}"), {}))
+    assert(deep_eq(yaml.safe_load("[]"), []))
+    assert(deep_eq(yaml.safe_load_all(""), []))
+
+@test
+fn test_booleans_pyyaml6():
+    for s in ["true", "True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"]:
+        let v = yaml.safe_load(s)
+        assert(type(v) == "bool" and v == true)
+    for s in ["false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"]:
+        let v = yaml.safe_load(s)
+        assert(type(v) == "bool" and v == false)
+    # In PyYAML 6.0.3, single-letter y/Y/n/N remain strings
+    for s in ["y", "Y", "n", "N"]:
+        let v = yaml.safe_load(s)
+        assert(type(v) == "str" and v == s)
+
+@test
+fn test_ints_and_floats():
+    assert(yaml.safe_load("0") == 0)
+    assert(yaml.safe_load("+42") == 42)
+    assert(yaml.safe_load("-42") == -42)
+    assert(yaml.safe_load("1_000") == 1000)
+    assert(yaml.safe_load("0x1f") == 31)
+    assert(yaml.safe_load("-0x1f") == -31)
+    assert(yaml.safe_load("017") == 15)
+    assert(yaml.safe_load("0b1010") == 10)
+    assert(yaml.safe_load("1:30") == 90)
+    # PyYAML 6.0.3 keeps "0o17" and "-.5" as strings
+    assert(yaml.safe_load("0o17") == "0o17")
+    assert(yaml.safe_load("-.5") == "-.5")
+    assert(yaml.safe_load(".5") == 0.5)
+    assert(yaml.safe_load("1.5e-3") == 0.0015)
+    assert(yaml.safe_load("1.5e+3") == 1500.0)
+    assert(yaml.safe_load("1_000.25") == 1000.25)
+    assert(yaml.safe_load("1.") == 1.0)
+    let inf_v = yaml.safe_load(".inf")
+    assert(math.isinf(inf_v) and inf_v > 0.0)
+    let pinf_v = yaml.safe_load("+.inf")
+    assert(math.isinf(pinf_v) and pinf_v > 0.0)
+    let ninf_v = yaml.safe_load("-.inf")
+    assert(math.isinf(ninf_v) and ninf_v < 0.0)
+    assert(math.isnan(yaml.safe_load(".nan")))
+    assert(math.isnan(yaml.safe_load(".NaN")))
+    assert(math.isnan(yaml.safe_load(".NAN")))
+
+@test
+fn test_quoted_and_escapes():
+    assert(yaml.safe_load("'it''s ok'") == "it's ok")
+    assert(yaml.safe_load("\"\\x41\\u00e9\\U0001F600\"") == "Aé😀")
+    assert(yaml.safe_load("\"a\\\nb\"") == "ab")
+    assert(yaml.safe_load("\"a\n\nb\"") == "a\nb")
+    assert(yaml.safe_load("\"a \n  b\"") == "a b")
+    let ctrl = yaml.safe_load("\"\\t\\n\\r\\b\\f\\a\\v\\e\\\"\\\\\\/\\ \"")
+    assert(ctrl == "\t\n\r" + chr(8) + chr(12) + chr(7) + chr(11) + chr(27) + "\"\\/ ")
+
+@test
+fn test_block_scalars():
+    assert(yaml.safe_load("|\n  line1\n  line2\n\n") == "line1\nline2\n")
+    assert(yaml.safe_load("|-\n  line1\n  line2\n\n") == "line1\nline2")
+    assert(yaml.safe_load("|+\n  line1\n  line2\n\n") == "line1\nline2\n\n")
+    assert(yaml.safe_load(">\n  line1\n  line2\n\n") == "line1 line2\n")
+    assert(yaml.safe_load(">-\n  line1\n  line2\n\n") == "line1 line2")
+    assert(yaml.safe_load(">+\n  line1\n  line2\n\n") == "line1 line2\n\n")
+    assert(yaml.safe_load("|2\n    indented\n  normal\n") == "  indented\nnormal\n")
+    assert(yaml.safe_load(">\n  a\n    b\n  c\n") == "a\n  b\nc\n")
+    assert(yaml.safe_load(">\n  a\n  b\n\n  c\n") == "a b\nc\n")
+    assert(yaml.safe_load(">\n  a\n    b\n\n  c\n") == "a\n  b\n\nc\n")
+
+@test
+fn test_structures_and_flow():
+    let doc = "
+# comment
+name: lumen
+version: 90
+items:
+- alpha
+- beta
+nested:
+  ok: yes
+  empty:
+  flow_list: [1, 2, 3,]
+  flow_map: {x: 10, y: 20}
+  compact:
+    - k: one
+      v: 1
+    - k: two
+      v: 2
+"
+    let got = yaml.safe_load(doc)
+    assert(got["name"] == "lumen")
+    assert(got["version"] == 90)
+    assert(deep_eq(got["items"], ["alpha", "beta"]))
+    assert(got["nested"]["ok"] == true)
+    assert(got["nested"]["empty"] == nil)
+    assert(deep_eq(got["nested"]["flow_list"], [1, 2, 3]))
+    assert(deep_eq(got["nested"]["flow_map"], {"x": 10, "y": 20}))
+    assert(got["nested"]["compact"][0]["k"] == "one")
+    assert(got["nested"]["compact"][1]["v"] == 2)
+
+@test
+fn test_anchors_aliases_and_merge():
+    let m1 = "
+base: &base
+  a: 1
+  b: 2
+extra: &extra
+  b: 20
+  c: 30
+merged:
+  <<: [*base, *extra]
+  d: 4
+"
+    let g1 = yaml.safe_load(m1)["merged"]
+    assert(deep_eq(g1, {"a": 1, "b": 2, "c": 30, "d": 4}))
+
+    let m2 = "
+base: &base
+  a: 1
+  b: 2
+merged:
+  b: 99
+  <<: *base
+"
+    let g2 = yaml.safe_load(m2)["merged"]
+    assert(deep_eq(g2, {"a": 1, "b": 99}))
+
+@test
+fn test_tags_and_multidoc():
+    assert(yaml.safe_load("!!str 123") == "123")
+    assert(yaml.safe_load("!!int '42'") == 42)
+    assert(yaml.safe_load("!!float '3'") == 3.0)
+    assert(yaml.safe_load("!!bool 'yes'") == true)
+    assert(yaml.safe_load("!!null ''") == nil)
+    let docs = yaml.safe_load_all("a: 1\n---\nb: 2\n...\n")
+    assert(deep_eq(docs, [{"a": 1}, {"b": 2}]))
+
+@test
+fn test_dump_roundtrip():
+    let obj = {
+        "null_v": nil,
+        "bool_t": true,
+        "bool_f": false,
+        "int_v": 42,
+        "float_v": 3.5,
+        "str_plain": "hello",
+        "str_yes": "yes",
+        "str_num": "123",
+        "str_colon": "a: b",
+        "str_empty": "",
+        "str_ml": "line1\nline2\n",
+        "list_v": [1, "two", {"three": 3}],
+        "empty_list": [],
+        "empty_map": {},
+    }
+    let dumped = yaml.safe_dump(obj)
+    let loaded = yaml.safe_load(dumped)
+    assert(deep_eq(loaded, obj))
+    assert(math.isinf(yaml.safe_load(yaml.safe_dump(math.inf()))))
+    assert(yaml.safe_load(yaml.safe_dump(0.0 - math.inf())) < 0.0)
+    assert(math.isnan(yaml.safe_load(yaml.safe_dump(0.0 / 0.0))))
+
+@test
+fn test_large_document():
+    let lines = []
+    for i in 0..600:
+        lines.push(f"k_{i}: {i}")
+    let big = "\n".join(lines) + "\n"
+    let parsed = yaml.safe_load(big)
+    assert(len(parsed) == 600)
+    assert(parsed["k_0"] == 0)
+    assert(parsed["k_599"] == 599)
+    let rt = yaml.safe_load(yaml.safe_dump(parsed))
+    assert(len(rt) == 600)
+    assert(rt["k_321"] == 321)
+
+@test
+fn test_broken_and_hostile_inputs():
+    must_fail("a:\n\tb: 1\n", "tab indentation")
+    must_fail("a: 'unclosed\n", "unclosed single quote")
+    must_fail("a: \"unclosed\n", "unclosed double quote")
+    must_fail("[1, 2, 3", "unclosed flow seq")
+    must_fail("{a: 1", "unclosed flow map")
+    must_fail("a: *missing\n", "undefined alias")
+    must_fail("a: &self [*self]\n", "cyclic alias")
+    must_fail("\"\\q\"", "invalid escape")
+    must_fail("a: 1\n---\nb: 2\n", "multiple docs in safe_load")
+    must_fail("!!python/object:os.system [\"echo hi\"]", "python tag")
+    must_fail_all("%TAG !e! tag:example.com,2000:\n---\nfoo", "unsupported directive")
+    must_fail("[\n".repeat(150) + "]".repeat(150), "deep nesting bomb")
+
+    let bomb = "
+a: &a ['lol', 'lol', 'lol', 'lol', 'lol', 'lol', 'lol', 'lol', 'lol']
+b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]
+c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]
+d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]
+e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d]
+f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e]
+"
+    must_fail(bomb, "billion laughs alias bomb")
+
+@test
+fn test_crlf_and_nested_compact_and_multiline_plain():
+    let crlf = "a: 1\r\nb:\r\n  - - x\r\n    - y\r\n  - note: >-\r\n      hello\r\n      world\r\n"
+    let got = yaml.safe_load(crlf)
+    assert(got["a"] == 1)
+    assert(deep_eq(got["b"][0], ["x", "y"]))
+    assert(got["b"][1]["note"] == "hello world")
+
+    let plain_ml = "desc: first line\n  second line\n\n  third paragraph\n"
+    assert(yaml.safe_load(plain_ml)["desc"] == "first line second line\nthird paragraph")
+
+    let flow_comments = "[\n  1, # first\n  &a 2,\n  *a,\n]\n"
+    assert(deep_eq(yaml.safe_load(flow_comments), [1, 2, 2]))

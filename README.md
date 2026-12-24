@@ -12,6 +12,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `testkit` | `0.1.0` | Ergonomic assertions (`eq`, `ne`, `near`, `contains`, `ok`) | `lumen add testkit` |
 | `url` | `0.1.0` | URL parser (`url.parse`), builder, query codec, percent encoding | `lumen add url` |
 | `csv` | `0.1.0` | RFC 4180 CSV parser (`csv.parse`), record mapper, writer | `lumen add csv` |
+| `yaml` | `0.1.0` | Pure Lumen YAML 1.1 parser & emitter ported from PyYAML 6.0.3 | `lumen add yaml` |
 
 ## Search & Install
 

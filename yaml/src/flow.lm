@@ -1,0 +1,477 @@
+# flow.lm — Shared AST/guard helpers and YAML flow collection / quoted scalar parser
+# Behavior matched to PyYAML 6.0.3 (tag 6.0.3, commit 49790e73684bebad1df05ef8d828fa12f685bffb).
+
+import .scalar
+
+const MAX_DEPTH = 128
+const MAX_NODES = 100000
+
+pub fn bump_node(st: map):
+    let n = st["nodes"] + 1
+    if n > MAX_NODES:
+        raise "yaml: maximum node/alias expansion limit exceeded (possible YAML bomb)"
+    st["nodes"] = n
+
+pub fn check_depth(depth: i64):
+    if depth > MAX_DEPTH:
+        raise f"yaml: maximum nesting depth ({MAX_DEPTH}) exceeded"
+
+pub fn clone_and_count(val, st: map, depth: i64):
+    if depth > MAX_DEPTH:
+        raise "yaml: maximum nesting depth exceeded"
+    bump_node(st)
+    let t = type(val)
+    if t == "list":
+        let out = []
+        for item in val:
+            out.push(clone_and_count(item, st, depth + 1))
+        return out
+    if t == "map":
+        let out = {}
+        for k in val:
+            out[k] = clone_and_count(val[k], st, depth + 1)
+        return out
+    return val
+
+pub fn is_ws(ch: str) -> bool:
+    return ch == " " or ch == "\t"
+
+pub fn is_name_char(ch: str) -> bool:
+    if len(ch) != 1:
+        return false
+    let c = ord(ch)
+    if c <= 32:
+        return false
+    return ch != "," and ch != "[" and ch != "]" and ch != "{" and ch != "}"
+
+pub fn is_doc_start(line: str) -> bool:
+    if not line.starts_with("---"):
+        return false
+    if len(line) == 3:
+        return true
+    return is_ws(line[3])
+
+pub fn is_doc_end(line: str) -> bool:
+    if not line.starts_with("..."):
+        return false
+    if len(line) == 3:
+        return true
+    let rest = line[3:len(line)].lstrip()
+    return len(rest) == 0 or rest.starts_with("#")
+
+pub fn is_marker_line(line: str) -> bool:
+    return is_doc_start(line) or is_doc_end(line)
+
+pub fn strip_comment(s: str) -> str:
+    let n = len(s)
+    let i = 0
+    let in_sq = false
+    let in_dq = false
+    while i < n:
+        let ch = s[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and s[i + 1] == "'":
+                    i += 2
+                else:
+                    in_sq = false
+                    i += 1
+            else:
+                i += 1
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+            elif ch == "\"":
+                in_dq = false
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == "'":
+                in_sq = true
+                i += 1
+            elif ch == "\"":
+                in_dq = true
+                i += 1
+            elif ch == "#" and (i == 0 or is_ws(s[i - 1])):
+                return s[0:i].rstrip()
+            else:
+                i += 1
+    return s.rstrip()
+
+pub fn finalize_value(val, raw_text: str, is_scalar: bool, props: map, st: map, depth: i64):
+    let out = val
+    let tag = props["tag"]
+    if tag != "":
+        out = scalar.apply_tag(tag, out, raw_text, is_scalar)
+    let anchor = props["anchor"]
+    if anchor != "":
+        st["anchors"][anchor] = clone_and_count(out, st, depth)
+    return out
+
+pub fn apply_merge_into(target: map, merge_val):
+    let mt = type(merge_val)
+    if mt == "map":
+        for k in merge_val:
+            if not target.has(k):
+                target[k] = merge_val[k]
+    elif mt == "list":
+        for item in merge_val:
+            if type(item) != "map":
+                raise "yaml: merge key '<<' list elements must be mappings"
+            for k in item:
+                if not target.has(k):
+                    target[k] = item[k]
+    else:
+        raise "yaml: merge key '<<' requires a mapping or sequence of mappings"
+
+fn flow_skip_ws_comments(fc: map):
+    let s = fc["s"]
+    let n = fc["len"]
+    let p = fc["pos"]
+    while p < n:
+        let ch = s[p]
+        if ch == " " or ch == "\t" or ch == "\n":
+            p += 1
+        elif ch == "#":
+            while p < n and s[p] != "\n":
+                p += 1
+        else:
+            break
+    fc["pos"] = p
+
+pub fn parse_single_quoted_fc(fc: map) -> str:
+    let s = fc["s"]
+    let n = fc["len"]
+    let p = fc["pos"] + 1
+    let out = ""
+    while p < n:
+        let ch = s[p]
+        if ch == "'":
+            if p + 1 < n and s[p + 1] == "'":
+                out = out + "'"
+                p += 2
+            else:
+                fc["pos"] = p + 1
+                return out
+        elif ch == "\n":
+            while len(out) > 0 and is_ws(out[len(out) - 1]):
+                out = out[0:(len(out) - 1)]
+            let nl = 0
+            while p < n and (s[p] == "\n" or is_ws(s[p])):
+                if s[p] == "\n":
+                    nl += 1
+                p += 1
+            if nl == 1:
+                out = out + " "
+            else:
+                for k in 0..(nl - 1):
+                    out = out + "\n"
+        else:
+            out = out + ch
+            p += 1
+    raise "yaml: unclosed single-quoted string"
+
+pub fn parse_double_quoted_fc(fc: map) -> str:
+    let s = fc["s"]
+    let n = fc["len"]
+    let start = fc["pos"] + 1
+    let p = start
+    while p < n:
+        let ch = s[p]
+        if ch == "\\":
+            p += 2
+        elif ch == "\"":
+            let raw = s[start:p]
+            fc["pos"] = p + 1
+            return scalar.unescape_double_quoted(raw)
+        else:
+            p += 1
+    raise "yaml: unclosed double-quoted string"
+
+fn flow_parse_props(fc: map) -> map:
+    let anchor = ""
+    let tag = ""
+    let s = fc["s"]
+    let n = fc["len"]
+    flow_skip_ws_comments(fc)
+    let p = fc["pos"]
+    while p < n:
+        if s[p] == "&" and anchor == "":
+            let start = p + 1
+            let e = start
+            while e < n and is_name_char(s[e]):
+                e += 1
+            if e == start:
+                raise "yaml: empty anchor name in flow context"
+            anchor = s[start:e]
+            fc["pos"] = e
+            flow_skip_ws_comments(fc)
+            p = fc["pos"]
+        elif s[p] == "!" and tag == "":
+            let start = p
+            let e = p + 1
+            if e < n and s[e] == "<":
+                e += 1
+                while e < n and s[e] != ">":
+                    e += 1
+                if e >= n:
+                    raise "yaml: unclosed verbatim tag in flow context"
+                e += 1
+            else:
+                while e < n and not is_ws(s[e]) and s[e] != "\n" and s[e] != "," and s[e] != "]" and s[e] != "}":
+                    e += 1
+            tag = s[start:e]
+            fc["pos"] = e
+            flow_skip_ws_comments(fc)
+            p = fc["pos"]
+        else:
+            break
+    return {"anchor": anchor, "tag": tag}
+
+fn flow_parse_plain(fc: map) -> str:
+    let s = fc["s"]
+    let n = fc["len"]
+    let start = fc["pos"]
+    let p = start
+    while p < n:
+        let ch = s[p]
+        if ch == "," or ch == "[" or ch == "]" or ch == "{" or ch == "}":
+            break
+        if ch == "#" and p > start and (is_ws(s[p - 1]) or s[p - 1] == "\n"):
+            break
+        if ch == ":" and (p + 1 >= n or is_ws(s[p + 1]) or s[p + 1] == "\n" or s[p + 1] == "," or s[p + 1] == "]" or s[p + 1] == "}"):
+            break
+        p += 1
+    fc["pos"] = p
+    return s[start:p].trim()
+
+fn flow_parse_value(fc: map, st: map, depth: i64):
+    check_depth(depth)
+    let props = flow_parse_props(fc)
+    let s = fc["s"]
+    let n = fc["len"]
+    let p = fc["pos"]
+    if p >= n:
+        return finalize_value(nil, "", true, props, st, depth)
+    let ch = s[p]
+    if ch == "[":
+        let arr = flow_parse_seq(fc, st, depth + 1)
+        return finalize_value(arr, "", false, props, st, depth)
+    if ch == "{":
+        let mp = flow_parse_map(fc, st, depth + 1)
+        return finalize_value(mp, "", false, props, st, depth)
+    if ch == "'":
+        let txt = parse_single_quoted_fc(fc)
+        bump_node(st)
+        return finalize_value(txt, txt, true, props, st, depth)
+    if ch == "\"":
+        let txt = parse_double_quoted_fc(fc)
+        bump_node(st)
+        return finalize_value(txt, txt, true, props, st, depth)
+    if ch == "*":
+        let start = p + 1
+        let e = start
+        while e < n and is_name_char(s[e]):
+            e += 1
+        let name = s[start:e]
+        fc["pos"] = e
+        if name == "":
+            raise "yaml: empty alias name"
+        if not st["anchors"].has(name):
+            raise f"yaml: undefined or cyclic alias '{name}'"
+        let res = clone_and_count(st["anchors"][name], st, depth + 1)
+        return finalize_value(res, "", false, props, st, depth)
+    let raw = flow_parse_plain(fc)
+    bump_node(st)
+    if props["tag"] != "":
+        return finalize_value(raw, raw, true, props, st, depth)
+    let val = scalar.resolve_plain(raw)
+    return finalize_value(val, raw, true, props, st, depth)
+
+fn flow_parse_seq(fc: map, st: map, depth: i64) -> list:
+    check_depth(depth)
+    bump_node(st)
+    fc["pos"] = fc["pos"] + 1
+    let out = []
+    let s = fc["s"]
+    let n = fc["len"]
+    while true:
+        flow_skip_ws_comments(fc)
+        if fc["pos"] >= n:
+            raise "yaml: unclosed flow sequence '['"
+        if s[fc["pos"]] == "]":
+            fc["pos"] = fc["pos"] + 1
+            return out
+        out.push(flow_parse_value(fc, st, depth + 1))
+        flow_skip_ws_comments(fc)
+        if fc["pos"] >= n:
+            raise "yaml: unclosed flow sequence '['"
+        let sep = s[fc["pos"]]
+        if sep == ",":
+            fc["pos"] = fc["pos"] + 1
+        elif sep == "]":
+            fc["pos"] = fc["pos"] + 1
+            return out
+        else:
+            raise f"yaml: expected ',' or ']' in flow sequence, got '{sep}'"
+
+fn flow_parse_map(fc: map, st: map, depth: i64) -> map:
+    check_depth(depth)
+    bump_node(st)
+    fc["pos"] = fc["pos"] + 1
+    let out = {}
+    let merges = []
+    let s = fc["s"]
+    let n = fc["len"]
+    while true:
+        flow_skip_ws_comments(fc)
+        if fc["pos"] >= n:
+            raise "yaml: unclosed flow mapping '{'"
+        if s[fc["pos"]] == "}":
+            fc["pos"] = fc["pos"] + 1
+            for mv in merges:
+                apply_merge_into(out, mv)
+            return out
+        let k_start = fc["pos"]
+        let k_ch = s[k_start]
+        let is_plain_merge = false
+        let key = flow_parse_value(fc, st, depth + 1)
+        if k_ch != "'" and k_ch != "\"" and key == "<<":
+            is_plain_merge = true
+        let tk = type(key)
+        if tk == "list" or tk == "map":
+            raise "yaml: non-scalar mapping keys are not supported"
+        flow_skip_ws_comments(fc)
+        let val = nil
+        if fc["pos"] < n and s[fc["pos"]] == ":":
+            fc["pos"] = fc["pos"] + 1
+            flow_skip_ws_comments(fc)
+            if fc["pos"] < n and s[fc["pos"]] != "," and s[fc["pos"]] != "}":
+                val = flow_parse_value(fc, st, depth + 1)
+        if is_plain_merge:
+            merges.push(val)
+        else:
+            out[key] = val
+        flow_skip_ws_comments(fc)
+        if fc["pos"] >= n:
+            raise "yaml: unclosed flow mapping '{'"
+        let sep = s[fc["pos"]]
+        if sep == ",":
+            fc["pos"] = fc["pos"] + 1
+        elif sep == "}":
+            fc["pos"] = fc["pos"] + 1
+            for mv in merges:
+                apply_merge_into(out, mv)
+            return out
+        else:
+            raise f"yaml: expected ',' or '}}' in flow mapping, got '{sep}'"
+
+pub fn gather_flow_text(st: map, first_part: str) -> str:
+    let buf = first_part
+    let lines = st["lines"]
+    let nlines = len(lines)
+    let depth = 0
+    let in_sq = false
+    let in_dq = false
+    let scan_from = 0
+    while true:
+        let bn = len(buf)
+        let i = scan_from
+        while i < bn:
+            let ch = buf[i]
+            if in_sq:
+                if ch == "'":
+                    if i + 1 < bn and buf[i + 1] == "'":
+                        i += 2
+                    else:
+                        in_sq = false
+                        i += 1
+                else:
+                    i += 1
+            elif in_dq:
+                if ch == "\\":
+                    i += 2
+                elif ch == "\"":
+                    in_dq = false
+                    i += 1
+                else:
+                    i += 1
+            else:
+                if ch == "'":
+                    in_sq = true
+                    i += 1
+                elif ch == "\"":
+                    in_dq = true
+                    i += 1
+                elif ch == "#" and (i == 0 or is_ws(buf[i - 1]) or buf[i - 1] == "\n"):
+                    while i < bn and buf[i] != "\n":
+                        i += 1
+                elif ch == "[" or ch == "{":
+                    depth += 1
+                    i += 1
+                elif ch == "]" or ch == "}":
+                    depth -= 1
+                    i += 1
+                else:
+                    i += 1
+        scan_from = bn
+        if depth <= 0 and not in_sq and not in_dq:
+            return buf
+        if st["idx"] >= nlines:
+            raise "yaml: unclosed flow collection"
+        let nxt = lines[st["idx"]]
+        if is_marker_line(nxt):
+            raise "yaml: unexpected document marker inside flow collection"
+        st["idx"] = st["idx"] + 1
+        buf = buf + "\n" + nxt
+
+pub fn parse_flow_from_text(text: str, st: map, depth: i64):
+    let fc = {"s": text, "pos": 0, "len": len(text)}
+    flow_skip_ws_comments(fc)
+    let val = flow_parse_value(fc, st, depth)
+    flow_skip_ws_comments(fc)
+    if fc["pos"] < fc["len"]:
+        raise f"yaml: unexpected trailing content in flow value: '{text[fc['pos']:fc['len']]}'"
+    return val
+
+pub fn parse_quoted_block(st: map, first_part: str, quote_ch: str, line_no: i64) -> str:
+    let buf = first_part
+    let lines = st["lines"]
+    let nlines = len(lines)
+    let p = 1
+    while true:
+        let bn = len(buf)
+        while p < bn:
+            let ch = buf[p]
+            if quote_ch == "\"":
+                if ch == "\\":
+                    p += 2
+                elif ch == "\"":
+                    let raw = buf[1:p]
+                    let tail = strip_comment(buf[(p + 1):bn]).trim()
+                    if tail != "":
+                        raise f"yaml: unexpected content after closing quote at line {line_no}"
+                    return scalar.unescape_double_quoted(raw)
+                else:
+                    p += 1
+            else:
+                if ch == "'":
+                    if p + 1 < bn and buf[p + 1] == "'":
+                        p += 2
+                    else:
+                        let raw = buf[1:p]
+                        let tail = strip_comment(buf[(p + 1):bn]).trim()
+                        if tail != "":
+                            raise f"yaml: unexpected content after closing quote at line {line_no}"
+                        let fc = {"s": "'" + raw + "'", "pos": 0, "len": len(raw) + 2}
+                        return parse_single_quoted_fc(fc)
+                else:
+                    p += 1
+        if st["idx"] >= nlines:
+            raise f"yaml: unclosed quoted string starting at line {line_no}"
+        let nxt = lines[st["idx"]]
+        if is_marker_line(nxt):
+            raise f"yaml: unclosed quoted string before document marker at line {line_no}"
+        st["idx"] = st["idx"] + 1
+        buf = buf + "\n" + nxt

@@ -1,0 +1,20 @@
+import yaml
+
+fn main():
+    let config = "
+defaults: &defaults
+  timeout: 30
+  retries: 3
+  enabled: true
+
+service:
+  <<: *defaults
+  name: api
+  retries: 5
+  tags: [http, json]
+"
+    let data = yaml.safe_load(config)
+    print(data["service"]["name"], data["service"]["timeout"], data["service"]["retries"])
+    print(yaml.safe_dump(data["service"]))
+    let docs = yaml.safe_load_all("a: 1\n---\nb: 2\n...\n")
+    print("docs:", len(docs), docs[0]["a"], docs[1]["b"])

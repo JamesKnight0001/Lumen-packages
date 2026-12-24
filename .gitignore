@@ -7,3 +7,6 @@
 lumen_modules/
 interp.txt
 native.txt
+.scratch/
+.lumen_cache/
+*.s
