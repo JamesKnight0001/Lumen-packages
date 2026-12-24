@@ -1,0 +1,127 @@
+# common.lm — Shared helpers, bounds guards, and channel conversion for stb_image v2.34
+# Upstream commit: 21866938dc8288aec83f31bb02e655a0d3847cd7 (MIT / Public Domain).
+
+const MAX_DIM = 16384
+const MAX_PIXELS = 16777216
+
+pub fn check_dims(w: i64, h: i64, fmt: str):
+    if w <= 0 or h <= 0:
+        raise f"stb_image: {fmt} invalid dimensions {w}x{h}"
+    if w > MAX_DIM or h > MAX_DIM:
+        raise f"stb_image: {fmt} dimensions {w}x{h} exceed max {MAX_DIM}"
+    if w * h > MAX_PIXELS:
+        raise f"stb_image: {fmt} pixel count {w * h} exceeds max {MAX_PIXELS}"
+
+pub fn ensure_len(data: list, need: i64, fmt: str):
+    if need < 0 or need > len(data):
+        raise f"stb_image: {fmt} truncated data (need {need} bytes, have {len(data)})"
+
+pub fn read_u16_le(data: list, off: i64) -> i64:
+    ensure_len(data, off + 2, "u16_le")
+    return (data[off] & 255) | ((data[off + 1] & 255) << 8)
+
+pub fn read_u16_be(data: list, off: i64) -> i64:
+    ensure_len(data, off + 2, "u16_be")
+    return ((data[off] & 255) << 8) | (data[off + 1] & 255)
+
+pub fn read_u32_le(data: list, off: i64) -> i64:
+    ensure_len(data, off + 4, "u32_le")
+    return (data[off] & 255) | ((data[off + 1] & 255) << 8) | ((data[off + 2] & 255) << 16) | ((data[off + 3] & 255) << 24)
+
+pub fn read_i32_le(data: list, off: i64) -> i64:
+    let u = read_u32_le(data, off)
+    if u >= 2147483648:
+        return u - 4294967296
+    return u
+
+pub fn read_u32_be(data: list, off: i64) -> i64:
+    ensure_len(data, off + 4, "u32_be")
+    return ((data[off] & 255) << 24) | ((data[off + 1] & 255) << 16) | ((data[off + 2] & 255) << 8) | (data[off + 3] & 255)
+
+fn compute_y(r: i64, g: i64, b: i64) -> i64:
+    # Matches stbi__compute_y() in stb_image.h v2.34
+    return (r * 77 + g * 150 + b * 29) >> 8
+
+pub fn convert_channels(pixels: list, w: i64, h: i64, src_c: i64, dst_c: i64) -> list:
+    if dst_c == 0 or dst_c == src_c:
+        return pixels
+    if dst_c < 1 or dst_c > 4:
+        raise f"stb_image: desired_channels must be 0..=4, got {dst_c}"
+    let npix = w * h
+    let out = []
+    for i in 0..npix:
+        let si = i * src_c
+        let r = 0
+        let g = 0
+        let b = 0
+        let a = 255
+        if src_c == 1:
+            r = pixels[si]
+            g = r
+            b = r
+        elif src_c == 2:
+            r = pixels[si]
+            g = r
+            b = r
+            a = pixels[si + 1]
+        elif src_c == 3:
+            r = pixels[si]
+            g = pixels[si + 1]
+            b = pixels[si + 2]
+        else:
+            r = pixels[si]
+            g = pixels[si + 1]
+            b = pixels[si + 2]
+            a = pixels[si + 3]
+
+        if dst_c == 1:
+            if src_c <= 2:
+                out.push(r)
+            else:
+                out.push(compute_y(r, g, b))
+        elif dst_c == 2:
+            if src_c <= 2:
+                out.push(r)
+            else:
+                out.push(compute_y(r, g, b))
+            out.push(a)
+        elif dst_c == 3:
+            out.push(r)
+            out.push(g)
+            out.push(b)
+        else:
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            out.push(a)
+    return out
+
+pub fn flip_vertically(img: map) -> map:
+    let w = img["width"]
+    let h = img["height"]
+    let c = img["channels"]
+    let px = img["pixels"]
+    let stride = w * c
+    let out = []
+    let y = h - 1
+    while y >= 0:
+        let row_start = y * stride
+        for x in 0..stride:
+            out.push(px[row_start + x])
+        y -= 1
+    return {
+        "width": w,
+        "height": h,
+        "channels": c,
+        "source_channels": img["source_channels"],
+        "pixels": out,
+    }
+
+pub fn make_image(w: i64, h: i64, c: i64, pixels: list) -> map:
+    return {
+        "width": w,
+        "height": h,
+        "channels": c,
+        "source_channels": c,
+        "pixels": pixels,
+    }

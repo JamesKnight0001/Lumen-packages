@@ -81,6 +81,15 @@
       "files": ["src/lib.lm", "src/vec.lm", "src/mat.lm", "src/quat.lm"],
       "sha256": "29321f9b96b4fe4b034e2c12caeb949721adfacb50e54dc9bf1eced7510b4da9",
       "keywords": ["math", "linalg", "vector", "matrix", "quaternion", "3d", "cglm"]
+    },
+    {
+      "name": "stb_image",
+      "version": "0.1.0",
+      "description": "Pure Lumen image decoder (PNG, BMP, TGA, PNM) ported from nothings/stb stb_image.h v2.34",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/common.lm", "src/png.lm", "src/bmp.lm", "src/tga.lm", "src/pnm.lm"],
+      "sha256": "c8226ba401932c6ebb2609fb0aa6ffcb6828aad300c9e1da309c442c4d4bcdff",
+      "keywords": ["image", "png", "bmp", "tga", "pnm", "decoder", "stb_image"]
     }
   ]
 }

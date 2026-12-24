@@ -1,0 +1,11 @@
+import stb_image as stbi
+import bytes
+
+fn main():
+    # Valid 1x1 RGBA PNG: pixel = (255, 128, 64, 204)
+    let png = bytes.from_hex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8dfe070060006cd028c19037d230000000049454e44ae426082")
+    let info = stbi.info_from_memory(png)
+    print(f"info: {info['width']}x{info['height']} channels={info['channels']}")
+    let img = stbi.load_from_memory(png, 4)
+    let px = img["pixels"]
+    print(f"pixel[0]: ({px[0]}, {px[1]}, {px[2]}, {px[3]})")

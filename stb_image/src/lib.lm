@@ -1,0 +1,61 @@
+# lib.lm — Public API for the Lumen stb_image package
+# Ported from nothings/stb stb_image.h v2.34 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7, MIT / Public Domain).
+
+import fs
+import .common
+import .png
+import .bmp
+import .tga
+import .pnm
+
+pub fn info_from_memory(data: list) -> map:
+    if len(data) == 0:
+        raise "stb_image: empty input"
+    if png.is_png(data):
+        return png.png_info(data)
+    if bmp.is_bmp(data):
+        return bmp.bmp_info(data)
+    if pnm.is_pnm(data):
+        return pnm.pnm_info(data)
+    if tga.is_tga(data):
+        return tga.tga_info(data)
+    raise "stb_image: unknown or unsupported image format"
+
+pub fn load_from_memory(data: list, desired_channels: i64 = 0) -> map:
+    if len(data) == 0:
+        raise "stb_image: empty input"
+    if desired_channels < 0 or desired_channels > 4:
+        raise f"stb_image: desired_channels must be 0..=4, got {desired_channels}"
+    let img = {}
+    if png.is_png(data):
+        img = png.decode_png(data)
+    elif bmp.is_bmp(data):
+        img = bmp.decode_bmp(data)
+    elif pnm.is_pnm(data):
+        img = pnm.decode_pnm(data)
+    elif tga.is_tga(data):
+        img = tga.decode_tga(data)
+    else:
+        raise "stb_image: unknown or unsupported image format"
+
+    if desired_channels != 0 and desired_channels != img["channels"]:
+        let conv = common.convert_channels(img["pixels"], img["width"], img["height"], img["channels"], desired_channels)
+        return {
+            "width": img["width"],
+            "height": img["height"],
+            "channels": desired_channels,
+            "source_channels": img["source_channels"],
+            "pixels": conv,
+        }
+    return img
+
+pub fn info(path: str) -> map:
+    let data = fs.read_bytes(path)
+    return info_from_memory(data)
+
+pub fn load(path: str, desired_channels: i64 = 0) -> map:
+    let data = fs.read_bytes(path)
+    return load_from_memory(data, desired_channels)
+
+pub fn flip_vertically(img: map) -> map:
+    return common.flip_vertically(img)
