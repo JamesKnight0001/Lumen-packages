@@ -1,4 +1,5 @@
 import bytes
+import .enums
 import .types
 import .draw
 import .font
@@ -11,8 +12,36 @@ pub fn create_context() -> map:
     let atlas = font.font_atlas_new()
     font.add_font_default(atlas, 2)
     font.build_atlas(atlas)
+    let style = types.style_dark()
+    let io = {
+        "ConfigFlags": 0,
+        "BackendFlags": 0,
+        "DisplaySize": types.vec2(800.0, 600.0),
+        "DeltaTime": 1.0 / 60.0,
+        "Framerate": 60.0,
+        "MousePos": types.vec2(-1.0, -1.0),
+        "MouseDelta": types.vec2(0.0, 0.0),
+        "MouseDown": [false, false, false, false, false],
+        "MouseClicked": [false, false, false, false, false],
+        "MouseDoubleClicked": [false, false, false, false, false],
+        "MouseWheel": 0.0,
+        "MouseWheelH": 0.0,
+        "KeyCtrl": false,
+        "KeyShift": false,
+        "KeyAlt": false,
+        "KeySuper": false,
+        "WantCaptureMouse": false,
+        "WantCaptureKeyboard": false,
+        "WantTextInput": false,
+        "ClipboardText": "",
+        "MetricsRenderVertices": 0,
+        "MetricsRenderIndices": 0,
+        "MetricsActiveWindows": 0,
+        "Fonts": atlas,
+    }
     return {
-        "style": types.style_dark(),
+        "io": io,
+        "style": style,
         "atlas": atlas,
         "font_id": 0,
         "display_size": types.vec2(800.0, 600.0),
@@ -25,6 +54,7 @@ pub fn create_context() -> map:
         "mouse_down": [false, false, false],
         "mouse_clicked": [false, false, false],
         "mouse_released": [false, false, false],
+        "mouse_double_clicked": [false, false, false],
         "mouse_wheel": 0.0,
         "mouse_wheel_h": 0.0,
         "keys_down": {},
@@ -39,9 +69,15 @@ pub fn create_context() -> map:
         "last_item_id": 0,
         "last_item_hovered": false,
         "last_item_active": false,
+        "last_item_edited": false,
+        "last_item_deactivated": false,
+        "last_item_deactivated_after_edit": false,
         "last_item_rect": types.rect(0.0, 0.0, 0.0, 0.0),
         "widget_state": {},
         "open_popups": [],
+        "drag_drop_active": false,
+        "drag_drop_payload_type": "",
+        "drag_drop_payload": nil,
         # Per-frame transient state
         "current_window_stack": [],
         "frame_windows": [],
@@ -50,17 +86,27 @@ pub fn create_context() -> map:
         "next_win_size": nil,
         "next_win_size_cond": 0,
         "style_color_stack": [],
+        "style_var_stack": [],
         "disabled_depth": 0,
+        "group_stack": [],
+        "ini_settings": {},
         "bg_draw_list": draw.draw_list_new(atlas["white_u"], atlas["white_v"]),
         "fg_draw_list": draw.draw_list_new(atlas["white_u"], atlas["white_v"]),
         "draw_data": {"valid": false, "cmd_lists": [], "total_vtx": 0, "total_idx": 0, "display_size": types.vec2(800.0, 600.0)},
         "in_frame": false,
     }
 
+pub fn get_io(ctx: map) -> map:
+    return ctx["io"]
+
+pub fn get_style(ctx: map) -> map:
+    return ctx["style"]
+
 pub fn set_display_size(ctx: map, w, h):
     let fw = types.clamp_f(w, 1.0, 8192.0)
     let fh = types.clamp_f(h, 1.0, 8192.0)
     ctx["display_size"] = types.vec2(fw, fh)
+    ctx["io"]["DisplaySize"] = types.vec2(fw, fh)
 
 pub fn set_style(ctx: map, style: map):
     ctx["style"] = style
@@ -69,27 +115,39 @@ pub fn set_font_atlas(ctx: map, atlas: map):
     if not atlas["built"]:
         font.build_atlas(atlas)
     ctx["atlas"] = atlas
+    ctx["io"]["Fonts"] = atlas
     ctx["font_id"] = 0
 
 pub fn set_font(ctx: map, font_id: i64):
     ctx["font_id"] = font_id
 
+pub fn set_clipboard_text(ctx: map, text: str):
+    ctx["io"]["ClipboardText"] = text
+
+pub fn get_clipboard_text(ctx: map) -> str:
+    return ctx["io"]["ClipboardText"]
+
 pub fn add_mouse_pos(ctx: map, x, y):
     ctx["mouse_pos"] = types.vec2(x, y)
+    ctx["io"]["MousePos"] = types.vec2(x, y)
 
 pub fn add_mouse_button(ctx: map, button: i64, down: bool):
     if button < 0 or button >= 3:
         return
     let was = ctx["mouse_down"][button]
     ctx["mouse_down"][button] = down
+    ctx["io"]["MouseDown"][button] = down
     if down and not was:
         ctx["mouse_clicked"][button] = true
+        ctx["io"]["MouseClicked"][button] = true
     if (not down) and was:
         ctx["mouse_released"][button] = true
 
 pub fn add_mouse_wheel(ctx: map, wheel_x, wheel_y):
     ctx["mouse_wheel_h"] = ctx["mouse_wheel_h"] + float(wheel_x)
     ctx["mouse_wheel"] = ctx["mouse_wheel"] + float(wheel_y)
+    ctx["io"]["MouseWheelH"] = ctx["mouse_wheel_h"]
+    ctx["io"]["MouseWheel"] = ctx["mouse_wheel"]
 
 pub fn add_key_event(ctx: map, key: i64, down: bool):
     let k = str(key)
@@ -99,6 +157,14 @@ pub fn add_key_event(ctx: map, key: i64, down: bool):
     ctx["keys_down"][k] = down
     if down and not was:
         ctx["keys_pressed"][k] = true
+    if key == enums.ImGuiKey_LeftCtrl or key == enums.ImGuiKey_RightCtrl:
+        ctx["io"]["KeyCtrl"] = down
+    elif key == enums.ImGuiKey_LeftShift or key == enums.ImGuiKey_RightShift:
+        ctx["io"]["KeyShift"] = down
+    elif key == enums.ImGuiKey_LeftAlt or key == enums.ImGuiKey_RightAlt:
+        ctx["io"]["KeyAlt"] = down
+    elif key == enums.ImGuiKey_LeftSuper or key == enums.ImGuiKey_RightSuper:
+        ctx["io"]["KeySuper"] = down
 
 pub fn add_input_char(ctx: map, codepoint: i64):
     if codepoint < 32 or codepoint > 126:
@@ -127,6 +193,12 @@ pub fn is_mouse_released(ctx: map, button: i64) -> bool:
         return false
     return ctx["mouse_released"][button]
 
+pub fn is_key_down(ctx: map, key: i64) -> bool:
+    let k = str(key)
+    if ctx["keys_down"].has(k):
+        return ctx["keys_down"][k]
+    return false
+
 pub fn is_key_pressed(ctx: map, key: i64) -> bool:
     let k = str(key)
     if ctx["keys_pressed"].has(k):
@@ -139,7 +211,7 @@ pub fn get_color_u32(ctx: map, col_idx: i64) -> i64:
         return types.col32(255, 255, 255, 255)
     let alpha = ctx["style"]["alpha"]
     if ctx["disabled_depth"] > 0:
-        alpha = alpha * 0.60
+        alpha = alpha * ctx["style"]["disabled_alpha"]
     return types.color_with_alpha(types.color_float4_to_u32(cols[col_idx]), alpha)
 
 pub fn push_style_color(ctx: map, col_idx: i64, vec4_col: map):
@@ -162,6 +234,118 @@ pub fn pop_style_color(ctx: map, count: i64):
         let item = st.pop()
         cols[item["idx"]] = item["prev"]
 
+fn style_var_key(var_idx: i64) -> str:
+    if var_idx == enums.ImGuiStyleVar_Alpha:
+        return "alpha"
+    if var_idx == enums.ImGuiStyleVar_DisabledAlpha:
+        return "disabled_alpha"
+    if var_idx == enums.ImGuiStyleVar_WindowPadding:
+        return "window_padding"
+    if var_idx == enums.ImGuiStyleVar_WindowRounding:
+        return "window_rounding"
+    if var_idx == enums.ImGuiStyleVar_WindowBorderSize:
+        return "window_border_size"
+    if var_idx == enums.ImGuiStyleVar_WindowMinSize:
+        return "window_min_size"
+    if var_idx == enums.ImGuiStyleVar_WindowTitleAlign:
+        return "window_title_align"
+    if var_idx == enums.ImGuiStyleVar_ChildRounding:
+        return "child_rounding"
+    if var_idx == enums.ImGuiStyleVar_ChildBorderSize:
+        return "child_border_size"
+    if var_idx == enums.ImGuiStyleVar_PopupRounding:
+        return "popup_rounding"
+    if var_idx == enums.ImGuiStyleVar_PopupBorderSize:
+        return "popup_border_size"
+    if var_idx == enums.ImGuiStyleVar_FramePadding:
+        return "frame_padding"
+    if var_idx == enums.ImGuiStyleVar_FrameRounding:
+        return "frame_rounding"
+    if var_idx == enums.ImGuiStyleVar_FrameBorderSize:
+        return "frame_border_size"
+    if var_idx == enums.ImGuiStyleVar_ItemSpacing:
+        return "item_spacing"
+    if var_idx == enums.ImGuiStyleVar_ItemInnerSpacing:
+        return "item_inner_spacing"
+    if var_idx == enums.ImGuiStyleVar_IndentSpacing:
+        return "indent_spacing"
+    if var_idx == enums.ImGuiStyleVar_CellPadding:
+        return "cell_padding"
+    if var_idx == enums.ImGuiStyleVar_ScrollbarSize:
+        return "scrollbar_size"
+    if var_idx == enums.ImGuiStyleVar_ScrollbarRounding:
+        return "scrollbar_rounding"
+    if var_idx == enums.ImGuiStyleVar_GrabMinSize:
+        return "grab_min_size"
+    if var_idx == enums.ImGuiStyleVar_GrabRounding:
+        return "grab_rounding"
+    if var_idx == enums.ImGuiStyleVar_TabRounding:
+        return "tab_rounding"
+    if var_idx == enums.ImGuiStyleVar_TabBorderSize:
+        return "tab_border_size"
+    if var_idx == enums.ImGuiStyleVar_ButtonTextAlign:
+        return "button_text_align"
+    if var_idx == enums.ImGuiStyleVar_SelectableTextAlign:
+        return "selectable_text_align"
+    return ""
+
+pub fn push_style_var(ctx: map, var_idx: i64, val):
+    let key = style_var_key(var_idx)
+    if len(key) == 0:
+        return
+    let style = ctx["style"]
+    ctx["style_var_stack"].push({"key": key, "prev": style[key]})
+    style[key] = val
+
+pub fn pop_style_var(ctx: map, count: i64):
+    let st = ctx["style_var_stack"]
+    let style = ctx["style"]
+    let n = count
+    if n < 0:
+        n = 1
+    for _ in 0..n:
+        if len(st) == 0:
+            return
+        let item = st.pop()
+        style[item["key"]] = item["prev"]
+
+pub fn begin_disabled(ctx: map, disabled: bool):
+    if disabled:
+        ctx["disabled_depth"] = ctx["disabled_depth"] + 1
+    else:
+        ctx["disabled_depth"] = ctx["disabled_depth"] + 0
+
+pub fn end_disabled(ctx: map):
+    if ctx["disabled_depth"] > 0:
+        ctx["disabled_depth"] = ctx["disabled_depth"] - 1
+
+pub fn begin_group(ctx: map):
+    let win = current_window(ctx)
+    ctx["group_stack"].push({
+        "start_x": win["cursor_x"],
+        "start_y": win["cursor_y"],
+        "indent": win["indent"],
+        "max_x": win["cursor_x"],
+        "max_y": win["cursor_y"],
+    })
+    win["indent"] = win["cursor_x"] - win["content_origin_x"] + win["scroll_x"]
+
+pub fn end_group(ctx: map):
+    let gs = ctx["group_stack"]
+    if len(gs) == 0:
+        return
+    let g = gs.pop()
+    let win = current_window(ctx)
+    let gx1 = types.max_f(g["max_x"], win["prev_max_x"])
+    let gy1 = types.max_f(g["max_y"], win["cursor_y"])
+    win["indent"] = g["indent"]
+    win["cursor_x"] = g["start_x"]
+    win["cursor_y"] = g["start_y"]
+    let w = types.max_f(0.0, gx1 - g["start_x"])
+    let h = types.max_f(0.0, gy1 - g["start_y"])
+    ctx["last_item_rect"] = types.rect(g["start_x"], g["start_y"], g["start_x"] + w, g["start_y"] + h)
+    item_size(ctx, w, h)
+
 pub fn get_font_size(ctx: map) -> f64:
     return font.get_font(ctx["atlas"], ctx["font_id"])["font_size"]
 
@@ -175,12 +359,20 @@ pub fn new_frame(ctx: map):
     ctx["frame_count"] = ctx["frame_count"] + 1
     ctx["in_frame"] = true
     ctx["hovered_id"] = 0
+    ctx["last_item_edited"] = false
+    ctx["last_item_deactivated"] = false
+    ctx["last_item_deactivated_after_edit"] = false
     ctx["frame_windows"] = []
     ctx["current_window_stack"] = []
     ctx["mouse_delta"] = types.vec2(
         ctx["mouse_pos"]["x"] - ctx["mouse_prev"]["x"],
         ctx["mouse_pos"]["y"] - ctx["mouse_prev"]["y"],
     )
+    let io = ctx["io"]
+    io["MouseDelta"] = ctx["mouse_delta"]
+    let dt = ctx["delta_time"]
+    if dt > 0.0001:
+        io["Framerate"] = 1.0 / dt
     draw.draw_list_clear(ctx["bg_draw_list"], atlas["white_u"], atlas["white_v"])
     draw.draw_list_clear(ctx["fg_draw_list"], atlas["white_u"], atlas["white_v"])
     let ds = ctx["display_size"]
@@ -193,13 +385,21 @@ pub fn end_frame(ctx: map):
         return
     if len(ctx["current_window_stack"]) != 0:
         raise "imgui: mismatched begin_window / end_window calls"
+    let io = ctx["io"]
+    io["WantCaptureMouse"] = (ctx["hovered_id"] != 0) or (ctx["active_id"] != 0)
+    io["WantCaptureKeyboard"] = io["WantTextInput"]
     if not ctx["mouse_down"][0]:
         ctx["active_id"] = 0
     ctx["mouse_prev"] = types.vec2(ctx["mouse_pos"]["x"], ctx["mouse_pos"]["y"])
     ctx["mouse_clicked"] = [false, false, false]
     ctx["mouse_released"] = [false, false, false]
+    ctx["mouse_double_clicked"] = [false, false, false]
     ctx["mouse_wheel"] = 0.0
     ctx["mouse_wheel_h"] = 0.0
+    io["MouseClicked"] = [false, false, false, false, false]
+    io["MouseDoubleClicked"] = [false, false, false, false, false]
+    io["MouseWheel"] = 0.0
+    io["MouseWheelH"] = 0.0
     ctx["keys_pressed"] = {}
     ctx["input_chars"] = []
     ctx["in_frame"] = false
@@ -231,6 +431,11 @@ pub fn render(ctx: map) -> map:
         total_vtx = total_vtx + len(fg["vtx"])
         total_idx = total_idx + len(fg["idx"])
 
+    let io = ctx["io"]
+    io["MetricsRenderVertices"] = total_vtx
+    io["MetricsRenderIndices"] = total_idx
+    io["MetricsActiveWindows"] = len(ctx["frame_windows"])
+
     let dd = {
         "valid": true,
         "cmd_lists": lists,
@@ -240,6 +445,61 @@ pub fn render(ctx: map) -> map:
     }
     ctx["draw_data"] = dd
     return dd
+
+# .ini persistence matching Dear ImGui format: [Window][Name]\nPos=X,Y\nSize=W,H\nCollapsed=0
+pub fn save_ini_settings_to_memory(ctx: map) -> str:
+    let out = ""
+    let wins = ctx["windows"]
+    for name in ctx["window_order"]:
+        let w = wins[name]
+        let col = 0
+        if w["collapsed"]:
+            col = 1
+        out = out + "[Window][" + name + "]\n"
+        out = out + "Pos=" + str(int(w["x"])) + "," + str(int(w["y"])) + "\n"
+        out = out + "Size=" + str(int(w["w"])) + "," + str(int(w["h"])) + "\n"
+        out = out + "Collapsed=" + str(col) + "\n\n"
+    return out
+
+pub fn load_ini_settings_from_memory(ctx: map, ini_text: str):
+    let cur_name = ""
+    let settings = ctx["ini_settings"]
+    let lines = ini_text.split("\n")
+    for raw in lines:
+        let line = raw.trim()
+        if len(line) == 0:
+            continue
+        if line.starts_with("[Window][") and line.ends_with("]"):
+            cur_name = line[9:len(line) - 1]
+            if not settings.has(cur_name):
+                settings[cur_name] = {}
+        elif len(cur_name) > 0:
+            if line.starts_with("Pos="):
+                let parts = line[4:len(line)].split(",")
+                if len(parts) == 2:
+                    settings[cur_name]["x"] = float(parts[0])
+                    settings[cur_name]["y"] = float(parts[1])
+            elif line.starts_with("Size="):
+                let parts = line[5:len(line)].split(",")
+                if len(parts) == 2:
+                    settings[cur_name]["w"] = float(parts[0])
+                    settings[cur_name]["h"] = float(parts[1])
+            elif line.starts_with("Collapsed="):
+                settings[cur_name]["collapsed"] = (line[10:len(line)] == "1")
+    # Apply immediately to any already-created windows
+    let wins = ctx["windows"]
+    for wname in settings.keys():
+        if wins.has(wname):
+            let s = settings[wname]
+            let w = wins[wname]
+            if s.has("x") and s.has("y"):
+                w["x"] = s["x"]
+                w["y"] = s["y"]
+            if s.has("w") and s.has("h"):
+                w["w"] = s["w"]
+                w["h"] = s["h"]
+            if s.has("collapsed"):
+                w["collapsed"] = s["collapsed"]
 
 pub fn current_window(ctx: map) -> map:
     let st = ctx["current_window_stack"]
@@ -346,6 +606,13 @@ pub fn item_size(ctx: map, w, h):
     win["cursor_y"] = win["cursor_y"] + line_h + sp["y"]
     win["prev_line_h"] = 0.0
     win["curr_line_h"] = line_h
+    let gs = ctx["group_stack"]
+    if len(gs) > 0:
+        let top = gs[len(gs) - 1]
+        if win["prev_max_x"] > top["max_x"]:
+            top["max_x"] = win["prev_max_x"]
+        if win["cursor_y"] > top["max_y"]:
+            top["max_y"] = win["cursor_y"]
     let max_x = win["prev_max_x"] - win["content_origin_x"] + win["scroll_x"]
     let max_y = win["cursor_y"] - win["content_origin_y"] + win["scroll_y"]
     if max_x > win["content_max_x"]:
@@ -398,8 +665,8 @@ pub fn separator(ctx: map):
     let win = current_window(ctx)
     let dl = win["draw_list"]
     let y = win["cursor_y"] + 2.0
-    let col = get_color_u32(ctx, types.COL_SEPARATOR)
-    draw.add_line(dl, win["inner_x0"], y, win["inner_x1"], y, col, 1.0)
+    let col = get_color_u32(ctx, enums.ImGuiCol_Separator)
+    draw.add_line(dl, win["inner_x0"], y, win["inner_x1"], y, col, ctx["style"]["separator_size"])
     item_size(ctx, win["inner_x1"] - win["inner_x0"], 4.0)
 
 pub fn button_behavior(ctx: map, bb: map, id: i64) -> map:
@@ -411,31 +678,41 @@ pub fn button_behavior(ctx: map, bb: map, id: i64) -> map:
         hovered = true
         ctx["hovered_id"] = id
     let pressed = false
+    let deactivated = false
     if hovered and ctx["mouse_clicked"][0]:
         ctx["active_id"] = id
         ctx["active_id_window"] = win["name"]
     let held = (ctx["active_id"] == id) and ctx["mouse_down"][0]
     if ctx["active_id"] == id and ctx["mouse_released"][0]:
+        deactivated = true
         if hovered:
             pressed = true
         ctx["active_id"] = 0
     ctx["last_item_id"] = id
     ctx["last_item_hovered"] = hovered
     ctx["last_item_active"] = held
+    ctx["last_item_deactivated"] = deactivated
     ctx["last_item_rect"] = bb
     return {"hovered": hovered, "held": held, "pressed": pressed}
 
-pub fn is_item_hovered(ctx: map) -> bool:
-    return ctx["last_item_hovered"]
+pub fn is_item_hovered(ctx: map) -> bool = ctx["last_item_hovered"]
+pub fn is_item_active(ctx: map) -> bool = ctx["last_item_active"]
+pub fn is_item_clicked(ctx: map) -> bool = ctx["last_item_hovered"] and ctx["mouse_clicked"][0]
+pub fn is_item_edited(ctx: map) -> bool = ctx["last_item_edited"]
+pub fn is_item_deactivated(ctx: map) -> bool = ctx["last_item_deactivated"]
+pub fn is_item_deactivated_after_edit(ctx: map) -> bool = ctx["last_item_deactivated_after_edit"]
 
-pub fn is_item_active(ctx: map) -> bool:
-    return ctx["last_item_active"]
+pub fn get_item_rect_min(ctx: map) -> map:
+    let r = ctx["last_item_rect"]
+    return types.vec2(r["x0"], r["y0"])
 
-pub fn is_item_clicked(ctx: map) -> bool:
-    return ctx["last_item_hovered"] and ctx["mouse_clicked"][0]
+pub fn get_item_rect_max(ctx: map) -> map:
+    let r = ctx["last_item_rect"]
+    return types.vec2(r["x1"], r["y1"])
 
-pub fn get_window_count(ctx: map) -> i64:
-    return len(ctx["frame_windows"])
+pub fn get_item_rect_size(ctx: map) -> map:
+    let r = ctx["last_item_rect"]
+    return types.vec2(r["x1"] - r["x0"], r["y1"] - r["y0"])
 
-pub fn get_max_windows() -> i64:
-    return MAX_WINDOWS
+pub fn get_window_count(ctx: map) -> i64 = len(ctx["frame_windows"])
+pub fn get_max_windows() -> i64 = MAX_WINDOWS

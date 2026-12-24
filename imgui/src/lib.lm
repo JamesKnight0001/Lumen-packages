@@ -1,348 +1,458 @@
-# Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b.
-# Split into:
-#   a) types, draw lists, font atlas (stb_rect_pack + stb_truetype), context/input/layout
-#   b) windows, scrolling, menus, popups, and widgets (text, button, checkbox, slider, input_text, combo, tree, table)
-#   c) software triangle rasterizer with BMP and PNG output
+# Pure Lumen 1:1 Dear ImGui v1.92.9b port (MIT, commit f1cc2ae15e53a861a874c3034aae6798fde194ab).
+# Exposes exact Dear ImGui C++ PascalCase SDK names & constants alongside snake_case aliases.
 
+import .enums
 import .types
 import .draw
+import .textedit
 import .font
 import .context
 import .windows
 import .widgets
 import .render
 
-# Style & color constants
-pub const COL_TEXT = types.COL_TEXT
-pub const COL_TEXT_DISABLED = types.COL_TEXT_DISABLED
-pub const COL_WINDOW_BG = types.COL_WINDOW_BG
-pub const COL_BUTTON = types.COL_BUTTON
-pub const COL_BUTTON_HOVERED = types.COL_BUTTON_HOVERED
-pub const COL_BUTTON_ACTIVE = types.COL_BUTTON_ACTIVE
-pub const COL_FRAME_BG = types.COL_FRAME_BG
-pub const COL_HEADER = types.COL_HEADER
-
-pub const WIN_NONE = types.WIN_NONE
-pub const WIN_NO_TITLE_BAR = types.WIN_NO_TITLE_BAR
-pub const WIN_NO_RESIZE = types.WIN_NO_RESIZE
-pub const WIN_NO_MOVE = types.WIN_NO_MOVE
-pub const WIN_NO_SCROLLBAR = types.WIN_NO_SCROLLBAR
-pub const WIN_NO_COLLAPSE = types.WIN_NO_COLLAPSE
-pub const WIN_AUTO_RESIZE = types.WIN_AUTO_RESIZE
-pub const WIN_NO_BACKGROUND = types.WIN_NO_BACKGROUND
-pub const WIN_MENU_BAR = types.WIN_MENU_BAR
-
-pub const COND_ALWAYS = types.COND_ALWAYS
-pub const COND_ONCE = types.COND_ONCE
-pub const COND_FIRST_USE_EVER = types.COND_FIRST_USE_EVER
-
-pub const TREE_NONE = types.TREE_NONE
-pub const TREE_DEFAULT_OPEN = types.TREE_DEFAULT_OPEN
-pub const TREE_FRAMED = types.TREE_FRAMED
-pub const TREE_LEAF = types.TREE_LEAF
-
-pub const TABLE_NONE = types.TABLE_NONE
-pub const TABLE_ROW_BG = types.TABLE_ROW_BG
-pub const TABLE_BORDERS = types.TABLE_BORDERS
-pub const TABLE_BORDERS_H = types.TABLE_BORDERS_H
-pub const TABLE_BORDERS_V = types.TABLE_BORDERS_V
-
-pub const KEY_LEFT_ARROW = types.KEY_LEFT_ARROW
-pub const KEY_RIGHT_ARROW = types.KEY_RIGHT_ARROW
-pub const KEY_HOME = types.KEY_HOME
-pub const KEY_END = types.KEY_END
-pub const KEY_DELETE = types.KEY_DELETE
-pub const KEY_BACKSPACE = types.KEY_BACKSPACE
-pub const KEY_ENTER = types.KEY_ENTER
-pub const KEY_ESCAPE = types.KEY_ESCAPE
-
-pub const MOUSE_LEFT = types.MOUSE_LEFT
-pub const MOUSE_RIGHT = types.MOUSE_RIGHT
-pub const MOUSE_MIDDLE = types.MOUSE_MIDDLE
-
-pub const INPUT_NONE = types.INPUT_NONE
-pub const INPUT_READ_ONLY = types.INPUT_READ_ONLY
-pub const INPUT_PASSWORD = types.INPUT_PASSWORD
-
-# Helpers & styles
-pub fn vec2(x, y) -> map:
-    return types.vec2(x, y)
-
-pub fn vec4(x, y, z, w) -> map:
-    return types.vec4(x, y, z, w)
-
-pub fn col32(r: i64, g: i64, b: i64, a: i64) -> i64:
-    return types.col32(r, g, b, a)
-
-pub fn color_float4_to_u32(c: map) -> i64:
-    return types.color_float4_to_u32(c)
-
-pub fn hash_str(s: str, seed: i64) -> i64:
-    return types.hash_str(s, seed)
-
-pub fn style_dark() -> map:
-    return types.style_dark()
-
-pub fn style_light() -> map:
-    return types.style_light()
-
-# Font atlas
-pub fn font_atlas_new() -> map:
-    return font.font_atlas_new()
-
-pub fn add_font_default(atlas: map, pixel_scale: i64) -> i64:
-    return font.add_font_default(atlas, pixel_scale)
-
-pub fn add_font_ttf(atlas: map, ttf_bytes: list, pixel_height) -> i64:
-    return font.add_font_ttf(atlas, ttf_bytes, pixel_height)
-
-pub fn build_atlas(atlas: map) -> map:
-    return font.build_atlas(atlas)
-
-# Context & IO
-pub fn create_context() -> map:
-    return context.create_context()
-
-pub fn set_display_size(ctx: map, w, h):
-    context.set_display_size(ctx, w, h)
-
-pub fn set_style(ctx: map, style: map):
-    context.set_style(ctx, style)
-
-pub fn set_font_atlas(ctx: map, atlas: map):
-    context.set_font_atlas(ctx, atlas)
-
-pub fn set_font(ctx: map, font_id: i64):
-    context.set_font(ctx, font_id)
-
-pub fn add_mouse_pos(ctx: map, x, y):
-    context.add_mouse_pos(ctx, x, y)
-
-pub fn add_mouse_button(ctx: map, btn: i64, down: bool):
-    context.add_mouse_button(ctx, btn, down)
-
-pub fn add_mouse_wheel(ctx: map, wx, wy):
-    context.add_mouse_wheel(ctx, wx, wy)
-
-pub fn add_key_event(ctx: map, key: i64, down: bool):
-    context.add_key_event(ctx, key, down)
-
-pub fn add_input_char(ctx: map, cp: i64):
-    context.add_input_char(ctx, cp)
-
-pub fn add_input_text(ctx: map, text: str):
-    context.add_input_text(ctx, text)
-
-pub fn new_frame(ctx: map):
-    context.new_frame(ctx)
-
-pub fn end_frame(ctx: map):
-    context.end_frame(ctx)
-
-pub fn render(ctx: map) -> map:
-    return context.render(ctx)
-
-# Layout & IDs
-pub fn same_line(ctx: map):
-    context.same_line(ctx, 0.0, -1.0)
-
-pub fn spacing(ctx: map):
-    context.spacing(ctx)
-
-pub fn new_line(ctx: map):
-    context.new_line(ctx)
-
-pub fn dummy(ctx: map, w, h):
-    context.dummy(ctx, w, h)
-
-pub fn indent(ctx: map):
-    context.indent(ctx, 0.0)
-
-pub fn unindent(ctx: map):
-    context.unindent(ctx, 0.0)
-
-pub fn separator(ctx: map):
-    context.separator(ctx)
-
-pub fn push_id(ctx: map, s: str):
-    context.push_id(ctx, s)
-
-pub fn pop_id(ctx: map):
-    context.pop_id(ctx)
-
-pub fn push_style_color(ctx: map, col_idx: i64, col_vec4: map):
-    context.push_style_color(ctx, col_idx, col_vec4)
-
-pub fn pop_style_color(ctx: map, count: i64):
-    context.pop_style_color(ctx, count)
-
-pub fn push_item_width(ctx: map, w):
-    context.push_item_width(ctx, w)
-
-pub fn pop_item_width(ctx: map):
-    context.pop_item_width(ctx)
-
-pub fn is_item_hovered(ctx: map) -> bool:
-    return context.is_item_hovered(ctx)
-
-pub fn is_item_active(ctx: map) -> bool:
-    return context.is_item_active(ctx)
-
-# Windows, menus, popups, scrolling
-pub fn set_next_window_pos(ctx: map, x, y, cond: i64):
-    windows.set_next_window_pos(ctx, x, y, cond)
-
-pub fn set_next_window_size(ctx: map, w, h, cond: i64):
-    windows.set_next_window_size(ctx, w, h, cond)
-
-pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
-    return windows.begin_window(ctx, name, flags)
-
-pub fn end_window(ctx: map):
-    windows.end_window(ctx)
-
-pub fn begin_child(ctx: map, str_id: str, w, h, border: bool, flags: i64) -> bool:
-    return windows.begin_child(ctx, str_id, w, h, border, flags)
-
-pub fn end_child(ctx: map):
-    windows.end_child(ctx)
-
-pub fn set_scroll_y(ctx: map, scroll_y):
-    windows.set_scroll_y(ctx, scroll_y)
-
-pub fn get_scroll_y(ctx: map) -> f64:
-    return windows.get_scroll_y(ctx)
-
-pub fn get_scroll_max_y(ctx: map) -> f64:
-    return windows.get_scroll_max_y(ctx)
-
-pub fn begin_menu_bar(ctx: map) -> bool:
-    return windows.begin_menu_bar(ctx)
-
-pub fn end_menu_bar(ctx: map):
-    windows.end_menu_bar(ctx)
-
-pub fn begin_menu(ctx: map, label: str) -> bool:
-    return windows.begin_menu(ctx, label)
-
-pub fn end_menu(ctx: map):
-    windows.end_menu(ctx)
-
-pub fn menu_item(ctx: map, label: str, shortcut: str, selected: bool) -> bool:
-    return windows.menu_item(ctx, label, shortcut, selected)
-
-pub fn open_popup(ctx: map, str_id: str):
-    windows.open_popup(ctx, str_id)
-
-pub fn begin_popup(ctx: map, str_id: str) -> bool:
-    return windows.begin_popup(ctx, str_id)
-
-pub fn end_popup(ctx: map):
-    windows.end_popup(ctx)
-
-# Widgets
-pub fn text(ctx: map, label: str):
-    widgets.text(ctx, label)
-
-pub fn text_colored(ctx: map, col_vec4: map, label: str):
-    widgets.text_colored(ctx, col_vec4, label)
-
-pub fn text_disabled(ctx: map, label: str):
-    widgets.text_disabled(ctx, label)
-
-pub fn bullet_text(ctx: map, label: str):
-    widgets.bullet_text(ctx, label)
-
-pub fn button(ctx: map, label: str) -> bool:
-    return widgets.button(ctx, label)
-
-pub fn button_ex(ctx: map, label: str, w, h) -> bool:
-    return widgets.button_ex(ctx, label, w, h)
-
-pub fn small_button(ctx: map, label: str) -> bool:
-    return widgets.small_button(ctx, label)
-
-pub fn invisible_button(ctx: map, str_id: str, w, h) -> bool:
-    return widgets.invisible_button(ctx, str_id, w, h)
-
-pub fn checkbox(ctx: map, label: str, value: bool) -> map:
-    return widgets.checkbox(ctx, label, value)
-
-pub fn radio_button(ctx: map, label: str, active: bool) -> bool:
-    return widgets.radio_button(ctx, label, active)
-
-pub fn selectable(ctx: map, label: str, selected: bool) -> bool:
-    return widgets.selectable(ctx, label, selected)
-
-pub fn slider_float(ctx: map, label: str, value, v_min, v_max) -> map:
-    return widgets.slider_float(ctx, label, value, v_min, v_max)
-
-pub fn slider_int(ctx: map, label: str, value: i64, v_min: i64, v_max: i64) -> map:
-    return widgets.slider_int(ctx, label, value, v_min, v_max)
-
-pub fn progress_bar(ctx: map, fraction, overlay: str):
-    widgets.progress_bar(ctx, fraction, overlay)
-
-pub fn input_text(ctx: map, label: str, value: str, max_len: i64, flags: i64) -> map:
-    return widgets.input_text(ctx, label, value, max_len, flags)
-
-pub fn begin_combo(ctx: map, label: str, preview: str) -> bool:
-    return widgets.begin_combo(ctx, label, preview)
-
-pub fn end_combo(ctx: map):
-    widgets.end_combo(ctx)
-
-pub fn combo(ctx: map, label: str, current_idx: i64, items: list) -> map:
-    return widgets.combo(ctx, label, current_idx, items)
-
-pub fn tree_node(ctx: map, label: str) -> bool:
-    return widgets.tree_node(ctx, label)
-
-pub fn tree_node_ex(ctx: map, label: str, flags: i64) -> bool:
-    return widgets.tree_node_ex(ctx, label, flags)
-
-pub fn tree_pop(ctx: map):
-    widgets.tree_pop(ctx)
-
-pub fn collapsing_header(ctx: map, label: str) -> bool:
-    return widgets.collapsing_header(ctx, label)
-
-pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool:
-    return widgets.begin_table(ctx, str_id, column_count, flags)
-
-pub fn table_setup_column(ctx: map, label: str):
-    widgets.table_setup_column(ctx, label)
-
-pub fn table_headers_row(ctx: map):
-    widgets.table_headers_row(ctx)
-
-pub fn table_next_row(ctx: map):
-    widgets.table_next_row(ctx)
-
-pub fn table_next_column(ctx: map) -> bool:
-    return widgets.table_next_column(ctx)
-
-pub fn table_set_column_index(ctx: map, col_idx: i64) -> bool:
-    return widgets.table_set_column_index(ctx, col_idx)
-
-pub fn end_table(ctx: map):
-    widgets.end_table(ctx)
-
-# Software renderer
-pub fn framebuffer_new(w: i64, h: i64, clear_col: i64) -> map:
-    return render.framebuffer_new(w, h, clear_col)
-
-pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures):
-    render.render_draw_data(fb, draw_data, atlas, textures)
-
-pub fn to_bmp(fb: map) -> list:
-    return render.to_bmp(fb)
-
-pub fn to_png(fb: map) -> list:
-    return render.to_png(fb)
-
-pub fn framebuffer_fnv1a(fb: map) -> i64:
-    return render.framebuffer_fnv1a(fb)
-
-pub fn get_pixel(fb: map, x: i64, y: i64) -> i64:
-    return render.get_pixel(fb, x, y)
+# --- Core ImGuiCol_ constants (v1.92.9b, 0..60) ---
+pub const ImGuiCol_Text = enums.ImGuiCol_Text
+pub const ImGuiCol_TextDisabled = enums.ImGuiCol_TextDisabled
+pub const ImGuiCol_WindowBg = enums.ImGuiCol_WindowBg
+pub const ImGuiCol_ChildBg = enums.ImGuiCol_ChildBg
+pub const ImGuiCol_PopupBg = enums.ImGuiCol_PopupBg
+pub const ImGuiCol_Border = enums.ImGuiCol_Border
+pub const ImGuiCol_BorderShadow = enums.ImGuiCol_BorderShadow
+pub const ImGuiCol_FrameBg = enums.ImGuiCol_FrameBg
+pub const ImGuiCol_FrameBgHovered = enums.ImGuiCol_FrameBgHovered
+pub const ImGuiCol_FrameBgActive = enums.ImGuiCol_FrameBgActive
+pub const ImGuiCol_TitleBg = enums.ImGuiCol_TitleBg
+pub const ImGuiCol_TitleBgActive = enums.ImGuiCol_TitleBgActive
+pub const ImGuiCol_TitleBgCollapsed = enums.ImGuiCol_TitleBgCollapsed
+pub const ImGuiCol_MenuBarBg = enums.ImGuiCol_MenuBarBg
+pub const ImGuiCol_ScrollbarBg = enums.ImGuiCol_ScrollbarBg
+pub const ImGuiCol_ScrollbarGrab = enums.ImGuiCol_ScrollbarGrab
+pub const ImGuiCol_ScrollbarGrabHovered = enums.ImGuiCol_ScrollbarGrabHovered
+pub const ImGuiCol_ScrollbarGrabActive = enums.ImGuiCol_ScrollbarGrabActive
+pub const ImGuiCol_CheckMark = enums.ImGuiCol_CheckMark
+pub const ImGuiCol_CheckboxSelectedBg = enums.ImGuiCol_CheckboxSelectedBg
+pub const ImGuiCol_SliderGrab = enums.ImGuiCol_SliderGrab
+pub const ImGuiCol_SliderGrabActive = enums.ImGuiCol_SliderGrabActive
+pub const ImGuiCol_Button = enums.ImGuiCol_Button
+pub const ImGuiCol_ButtonHovered = enums.ImGuiCol_ButtonHovered
+pub const ImGuiCol_ButtonActive = enums.ImGuiCol_ButtonActive
+pub const ImGuiCol_Header = enums.ImGuiCol_Header
+pub const ImGuiCol_HeaderHovered = enums.ImGuiCol_HeaderHovered
+pub const ImGuiCol_HeaderActive = enums.ImGuiCol_HeaderActive
+pub const ImGuiCol_Separator = enums.ImGuiCol_Separator
+pub const ImGuiCol_SeparatorHovered = enums.ImGuiCol_SeparatorHovered
+pub const ImGuiCol_SeparatorActive = enums.ImGuiCol_SeparatorActive
+pub const ImGuiCol_ResizeGrip = enums.ImGuiCol_ResizeGrip
+pub const ImGuiCol_ResizeGripHovered = enums.ImGuiCol_ResizeGripHovered
+pub const ImGuiCol_ResizeGripActive = enums.ImGuiCol_ResizeGripActive
+pub const ImGuiCol_InputTextCursor = enums.ImGuiCol_InputTextCursor
+pub const ImGuiCol_TabHovered = enums.ImGuiCol_TabHovered
+pub const ImGuiCol_Tab = enums.ImGuiCol_Tab
+pub const ImGuiCol_TabSelected = enums.ImGuiCol_TabSelected
+pub const ImGuiCol_TabSelectedOverline = enums.ImGuiCol_TabSelectedOverline
+pub const ImGuiCol_TabDimmed = enums.ImGuiCol_TabDimmed
+pub const ImGuiCol_TabDimmedSelected = enums.ImGuiCol_TabDimmedSelected
+pub const ImGuiCol_TabDimmedSelectedOverline = enums.ImGuiCol_TabDimmedSelectedOverline
+pub const ImGuiCol_PlotLines = enums.ImGuiCol_PlotLines
+pub const ImGuiCol_PlotLinesHovered = enums.ImGuiCol_PlotLinesHovered
+pub const ImGuiCol_PlotHistogram = enums.ImGuiCol_PlotHistogram
+pub const ImGuiCol_PlotHistogramHovered = enums.ImGuiCol_PlotHistogramHovered
+pub const ImGuiCol_TableHeaderBg = enums.ImGuiCol_TableHeaderBg
+pub const ImGuiCol_TableBorderStrong = enums.ImGuiCol_TableBorderStrong
+pub const ImGuiCol_TableBorderLight = enums.ImGuiCol_TableBorderLight
+pub const ImGuiCol_TableRowBg = enums.ImGuiCol_TableRowBg
+pub const ImGuiCol_TableRowBgAlt = enums.ImGuiCol_TableRowBgAlt
+pub const ImGuiCol_TextLink = enums.ImGuiCol_TextLink
+pub const ImGuiCol_TextSelectedBg = enums.ImGuiCol_TextSelectedBg
+pub const ImGuiCol_TreeLines = enums.ImGuiCol_TreeLines
+pub const ImGuiCol_DragDropTarget = enums.ImGuiCol_DragDropTarget
+pub const ImGuiCol_DragDropTargetBg = enums.ImGuiCol_DragDropTargetBg
+pub const ImGuiCol_UnsavedMarker = enums.ImGuiCol_UnsavedMarker
+pub const ImGuiCol_NavCursor = enums.ImGuiCol_NavCursor
+pub const ImGuiCol_NavWindowingHighlight = enums.ImGuiCol_NavWindowingHighlight
+pub const ImGuiCol_NavWindowingDimBg = enums.ImGuiCol_NavWindowingDimBg
+pub const ImGuiCol_ModalWindowDimBg = enums.ImGuiCol_ModalWindowDimBg
+pub const ImGuiCol_COUNT = enums.ImGuiCol_COUNT
+
+# --- ImGuiStyleVar_ ---
+pub const ImGuiStyleVar_Alpha = enums.ImGuiStyleVar_Alpha
+pub const ImGuiStyleVar_DisabledAlpha = enums.ImGuiStyleVar_DisabledAlpha
+pub const ImGuiStyleVar_WindowPadding = enums.ImGuiStyleVar_WindowPadding
+pub const ImGuiStyleVar_WindowRounding = enums.ImGuiStyleVar_WindowRounding
+pub const ImGuiStyleVar_WindowBorderSize = enums.ImGuiStyleVar_WindowBorderSize
+pub const ImGuiStyleVar_WindowMinSize = enums.ImGuiStyleVar_WindowMinSize
+pub const ImGuiStyleVar_ChildRounding = enums.ImGuiStyleVar_ChildRounding
+pub const ImGuiStyleVar_ChildBorderSize = enums.ImGuiStyleVar_ChildBorderSize
+pub const ImGuiStyleVar_PopupRounding = enums.ImGuiStyleVar_PopupRounding
+pub const ImGuiStyleVar_PopupBorderSize = enums.ImGuiStyleVar_PopupBorderSize
+pub const ImGuiStyleVar_FramePadding = enums.ImGuiStyleVar_FramePadding
+pub const ImGuiStyleVar_FrameRounding = enums.ImGuiStyleVar_FrameRounding
+pub const ImGuiStyleVar_FrameBorderSize = enums.ImGuiStyleVar_FrameBorderSize
+pub const ImGuiStyleVar_ItemSpacing = enums.ImGuiStyleVar_ItemSpacing
+pub const ImGuiStyleVar_ItemInnerSpacing = enums.ImGuiStyleVar_ItemInnerSpacing
+pub const ImGuiStyleVar_IndentSpacing = enums.ImGuiStyleVar_IndentSpacing
+pub const ImGuiStyleVar_CellPadding = enums.ImGuiStyleVar_CellPadding
+pub const ImGuiStyleVar_ScrollbarSize = enums.ImGuiStyleVar_ScrollbarSize
+pub const ImGuiStyleVar_ScrollbarRounding = enums.ImGuiStyleVar_ScrollbarRounding
+pub const ImGuiStyleVar_GrabMinSize = enums.ImGuiStyleVar_GrabMinSize
+pub const ImGuiStyleVar_GrabRounding = enums.ImGuiStyleVar_GrabRounding
+pub const ImGuiStyleVar_TabRounding = enums.ImGuiStyleVar_TabRounding
+pub const ImGuiStyleVar_TabBorderSize = enums.ImGuiStyleVar_TabBorderSize
+pub const ImGuiStyleVar_ButtonTextAlign = enums.ImGuiStyleVar_ButtonTextAlign
+pub const ImGuiStyleVar_SelectableTextAlign = enums.ImGuiStyleVar_SelectableTextAlign
+
+# --- Flags (PascalCase SDK + legacy aliases) ---
+pub const ImGuiWindowFlags_None = enums.ImGuiWindowFlags_None
+pub const ImGuiWindowFlags_NoTitleBar = enums.ImGuiWindowFlags_NoTitleBar
+pub const ImGuiWindowFlags_NoResize = enums.ImGuiWindowFlags_NoResize
+pub const ImGuiWindowFlags_NoMove = enums.ImGuiWindowFlags_NoMove
+pub const ImGuiWindowFlags_NoScrollbar = enums.ImGuiWindowFlags_NoScrollbar
+pub const ImGuiWindowFlags_NoCollapse = enums.ImGuiWindowFlags_NoCollapse
+pub const ImGuiWindowFlags_AlwaysAutoResize = enums.ImGuiWindowFlags_AlwaysAutoResize
+pub const ImGuiWindowFlags_NoBackground = enums.ImGuiWindowFlags_NoBackground
+pub const ImGuiWindowFlags_MenuBar = enums.ImGuiWindowFlags_MenuBar
+pub const ImGuiWindowFlags_HorizontalScrollbar = enums.ImGuiWindowFlags_HorizontalScrollbar
+pub const ImGuiCond_Always = enums.ImGuiCond_Always
+pub const ImGuiCond_Once = enums.ImGuiCond_Once
+pub const ImGuiCond_FirstUseEver = enums.ImGuiCond_FirstUseEver
+pub const ImGuiTreeNodeFlags_None = enums.ImGuiTreeNodeFlags_None
+pub const ImGuiTreeNodeFlags_Selected = enums.ImGuiTreeNodeFlags_Selected
+pub const ImGuiTreeNodeFlags_Framed = enums.ImGuiTreeNodeFlags_Framed
+pub const ImGuiTreeNodeFlags_DefaultOpen = enums.ImGuiTreeNodeFlags_DefaultOpen
+pub const ImGuiTreeNodeFlags_Leaf = enums.ImGuiTreeNodeFlags_Leaf
+pub const ImGuiTableFlags_None = enums.ImGuiTableFlags_None
+pub const ImGuiTableFlags_RowBg = enums.ImGuiTableFlags_RowBg
+pub const ImGuiTableFlags_BordersInnerH = enums.ImGuiTableFlags_BordersInnerH
+pub const ImGuiTableFlags_BordersOuterH = enums.ImGuiTableFlags_BordersOuterH
+pub const ImGuiTableFlags_BordersInnerV = enums.ImGuiTableFlags_BordersInnerV
+pub const ImGuiTableFlags_BordersOuterV = enums.ImGuiTableFlags_BordersOuterV
+pub const ImGuiTableFlags_BordersH = enums.ImGuiTableFlags_BordersH
+pub const ImGuiTableFlags_BordersV = enums.ImGuiTableFlags_BordersV
+pub const ImGuiTableFlags_Borders = enums.ImGuiTableFlags_Borders
+pub const ImGuiInputTextFlags_None = enums.ImGuiInputTextFlags_None
+pub const ImGuiInputTextFlags_CharsDecimal = enums.ImGuiInputTextFlags_CharsDecimal
+pub const ImGuiInputTextFlags_CharsUppercase = enums.ImGuiInputTextFlags_CharsUppercase
+pub const ImGuiInputTextFlags_EnterReturnsTrue = enums.ImGuiInputTextFlags_EnterReturnsTrue
+pub const ImGuiInputTextFlags_ReadOnly = enums.ImGuiInputTextFlags_ReadOnly
+pub const ImGuiInputTextFlags_Password = enums.ImGuiInputTextFlags_Password
+pub const ImGuiInputTextFlags_NoUndoRedo = enums.ImGuiInputTextFlags_NoUndoRedo
+pub const ImDrawFlags_None = enums.ImDrawFlags_None
+pub const ImDrawFlags_Closed = enums.ImDrawFlags_Closed
+pub const ImDrawFlags_RoundCornersTopLeft = enums.ImDrawFlags_RoundCornersTopLeft
+pub const ImDrawFlags_RoundCornersTopRight = enums.ImDrawFlags_RoundCornersTopRight
+pub const ImDrawFlags_RoundCornersBottomLeft = enums.ImDrawFlags_RoundCornersBottomLeft
+pub const ImDrawFlags_RoundCornersBottomRight = enums.ImDrawFlags_RoundCornersBottomRight
+pub const ImDrawFlags_RoundCornersNone = enums.ImDrawFlags_RoundCornersNone
+pub const ImDrawFlags_RoundCornersTop = enums.ImDrawFlags_RoundCornersTop
+pub const ImDrawFlags_RoundCornersBottom = enums.ImDrawFlags_RoundCornersBottom
+pub const ImDrawFlags_RoundCornersLeft = enums.ImDrawFlags_RoundCornersLeft
+pub const ImDrawFlags_RoundCornersRight = enums.ImDrawFlags_RoundCornersRight
+pub const ImDrawFlags_RoundCornersAll = enums.ImDrawFlags_RoundCornersAll
+pub const ImDrawListFlags_None = enums.ImDrawListFlags_None
+pub const ImDrawListFlags_AntiAliasedLines = enums.ImDrawListFlags_AntiAliasedLines
+pub const ImDrawListFlags_AntiAliasedFill = enums.ImDrawListFlags_AntiAliasedFill
+pub const ImGuiMouseButton_Left = enums.ImGuiMouseButton_Left
+pub const ImGuiMouseButton_Right = enums.ImGuiMouseButton_Right
+pub const ImGuiMouseButton_Middle = enums.ImGuiMouseButton_Middle
+pub const ImGuiKey_LeftArrow = enums.ImGuiKey_LeftArrow
+pub const ImGuiKey_RightArrow = enums.ImGuiKey_RightArrow
+pub const ImGuiKey_UpArrow = enums.ImGuiKey_UpArrow
+pub const ImGuiKey_DownArrow = enums.ImGuiKey_DownArrow
+pub const ImGuiKey_Home = enums.ImGuiKey_Home
+pub const ImGuiKey_End = enums.ImGuiKey_End
+pub const ImGuiKey_Delete = enums.ImGuiKey_Delete
+pub const ImGuiKey_Backspace = enums.ImGuiKey_Backspace
+pub const ImGuiKey_Enter = enums.ImGuiKey_Enter
+pub const ImGuiKey_Escape = enums.ImGuiKey_Escape
+pub const ImGuiKey_LeftCtrl = enums.ImGuiKey_LeftCtrl
+pub const ImGuiKey_LeftShift = enums.ImGuiKey_LeftShift
+
+# Legacy short aliases
+pub const COL_TEXT = enums.COL_TEXT
+pub const COL_TEXT_DISABLED = enums.COL_TEXT_DISABLED
+pub const COL_WINDOW_BG = enums.COL_WINDOW_BG
+pub const COL_BUTTON = enums.COL_BUTTON
+pub const COL_BUTTON_HOVERED = enums.COL_BUTTON_HOVERED
+pub const COL_BUTTON_ACTIVE = enums.COL_BUTTON_ACTIVE
+pub const COL_FRAME_BG = enums.COL_FRAME_BG
+pub const COL_HEADER = enums.COL_HEADER
+pub const COL_PLOT_HISTOGRAM = enums.COL_PLOT_HISTOGRAM
+pub const WIN_NONE = enums.WIN_NONE
+pub const WIN_NO_TITLE_BAR = enums.WIN_NO_TITLE_BAR
+pub const WIN_NO_RESIZE = enums.WIN_NO_RESIZE
+pub const WIN_NO_MOVE = enums.WIN_NO_MOVE
+pub const WIN_NO_SCROLLBAR = enums.WIN_NO_SCROLLBAR
+pub const WIN_NO_COLLAPSE = enums.WIN_NO_COLLAPSE
+pub const WIN_AUTO_RESIZE = enums.WIN_AUTO_RESIZE
+pub const WIN_NO_BACKGROUND = enums.WIN_NO_BACKGROUND
+pub const WIN_MENU_BAR = enums.WIN_MENU_BAR
+pub const COND_ALWAYS = enums.COND_ALWAYS
+pub const COND_ONCE = enums.COND_ONCE
+pub const COND_FIRST_USE_EVER = enums.COND_FIRST_USE_EVER
+pub const TREE_NONE = enums.TREE_NONE
+pub const TREE_DEFAULT_OPEN = enums.TREE_DEFAULT_OPEN
+pub const TREE_FRAMED = enums.TREE_FRAMED
+pub const TREE_LEAF = enums.TREE_LEAF
+pub const TABLE_NONE = enums.TABLE_NONE
+pub const TABLE_ROW_BG = enums.TABLE_ROW_BG
+pub const TABLE_BORDERS = enums.TABLE_BORDERS
+pub const TABLE_BORDERS_H = enums.TABLE_BORDERS_H
+pub const TABLE_BORDERS_V = enums.TABLE_BORDERS_V
+pub const KEY_LEFT_ARROW = enums.KEY_LEFT_ARROW
+pub const KEY_RIGHT_ARROW = enums.KEY_RIGHT_ARROW
+pub const KEY_HOME = enums.KEY_HOME
+pub const KEY_END = enums.KEY_END
+pub const KEY_DELETE = enums.KEY_DELETE
+pub const KEY_BACKSPACE = enums.KEY_BACKSPACE
+pub const KEY_ENTER = enums.KEY_ENTER
+pub const KEY_ESCAPE = enums.KEY_ESCAPE
+pub const MOUSE_LEFT = enums.MOUSE_LEFT
+pub const MOUSE_RIGHT = enums.MOUSE_RIGHT
+pub const MOUSE_MIDDLE = enums.MOUSE_MIDDLE
+pub const INPUT_NONE = enums.INPUT_NONE
+pub const INPUT_READ_ONLY = enums.INPUT_READ_ONLY
+pub const INPUT_PASSWORD = enums.INPUT_PASSWORD
+
+# --- Helpers, colors & styles (PascalCase + snake_case) ---
+pub fn ImVec2(x, y) -> map = types.vec2(x, y)
+pub fn ImVec4(x, y, z, w) -> map = types.vec4(x, y, z, w)
+pub fn vec2(x, y) -> map = types.vec2(x, y)
+pub fn vec4(x, y, z, w) -> map = types.vec4(x, y, z, w)
+pub fn col32(r: i64, g: i64, b: i64, a: i64) -> i64 = types.col32(r, g, b, a)
+pub fn ColorConvertFloat4ToU32(c: map) -> i64 = types.color_float4_to_u32(c)
+pub fn color_float4_to_u32(c: map) -> i64 = types.color_float4_to_u32(c)
+pub fn ColorConvertU32ToFloat4(c: i64) -> map = types.color_u32_to_float4(c)
+pub fn ColorConvertRGBtoHSV(r, g, b) -> map = types.color_rgb_to_hsv(r, g, b)
+pub fn ColorConvertHSVtoRGB(h, s, v) -> map = types.color_hsv_to_rgb(h, s, v)
+pub fn ImHashStr(s: str, seed: i64 = 0) -> i64 = types.hash_str(s, seed)
+pub fn hash_str(s: str, seed: i64) -> i64 = types.hash_str(s, seed)
+pub fn StyleColorsDark() -> map = types.style_dark()
+pub fn StyleColorsLight() -> map = types.style_light()
+pub fn StyleColorsClassic() -> map = types.style_classic()
+pub fn style_dark() -> map = types.style_dark()
+pub fn style_light() -> map = types.style_light()
+pub fn style_classic() -> map = types.style_classic()
+
+# --- Font Atlas ---
+pub fn font_atlas_new() -> map = font.font_atlas_new()
+pub fn add_font_default(atlas: map, pixel_scale: i64) -> i64 = font.add_font_default(atlas, pixel_scale)
+pub fn add_font_ttf(atlas: map, ttf_bytes: list, pixel_height) -> i64 = font.add_font_ttf(atlas, ttf_bytes, pixel_height)
+pub fn AddFontFromMemoryTTF(atlas: map, ttf_bytes: list, pixel_height) -> i64 = font.add_font_from_memory_ttf(atlas, ttf_bytes, pixel_height)
+pub fn build_atlas(atlas: map) -> map = font.build_atlas(atlas)
+pub fn GetTexDataAsRGBA32(atlas: map) -> map = font.get_tex_data_as_rgba32(atlas)
+pub fn GetTexDataAsAlpha8(atlas: map) -> map = font.get_tex_data_as_alpha8(atlas)
+
+# --- Context, IO, Style & Ini ---
+pub fn CreateContext() -> map = context.create_context()
+pub fn create_context() -> map = context.create_context()
+pub fn GetIO(ctx: map) -> map = context.get_io(ctx)
+pub fn GetStyle(ctx: map) -> map = context.get_style(ctx)
+pub fn set_display_size(ctx: map, w, h) = context.set_display_size(ctx, w, h)
+pub fn set_style(ctx: map, style: map) = context.set_style(ctx, style)
+pub fn set_font_atlas(ctx: map, atlas: map) = context.set_font_atlas(ctx, atlas)
+pub fn set_font(ctx: map, font_id: i64) = context.set_font(ctx, font_id)
+pub fn SetClipboardText(ctx: map, text: str) = context.set_clipboard_text(ctx, text)
+pub fn GetClipboardText(ctx: map) -> str = context.get_clipboard_text(ctx)
+pub fn add_mouse_pos(ctx: map, x, y) = context.add_mouse_pos(ctx, x, y)
+pub fn add_mouse_button(ctx: map, btn: i64, down: bool) = context.add_mouse_button(ctx, btn, down)
+pub fn add_mouse_wheel(ctx: map, wx, wy) = context.add_mouse_wheel(ctx, wx, wy)
+pub fn add_key_event(ctx: map, key: i64, down: bool) = context.add_key_event(ctx, key, down)
+pub fn add_input_char(ctx: map, cp: i64) = context.add_input_char(ctx, cp)
+pub fn add_input_text(ctx: map, text: str) = context.add_input_text(ctx, text)
+pub fn NewFrame(ctx: map) = context.new_frame(ctx)
+pub fn new_frame(ctx: map) = context.new_frame(ctx)
+pub fn EndFrame(ctx: map) = context.end_frame(ctx)
+pub fn end_frame(ctx: map) = context.end_frame(ctx)
+pub fn Render(ctx: map) -> map = context.render(ctx)
+pub fn render(ctx: map) -> map = context.render(ctx)
+pub fn SaveIniSettingsToMemory(ctx: map) -> str = context.save_ini_settings_to_memory(ctx)
+pub fn LoadIniSettingsFromMemory(ctx: map, ini_text: str) = context.load_ini_settings_from_memory(ctx, ini_text)
+
+# --- Layout, Stacks & Item Queries ---
+pub fn SameLine(ctx: map, offset_x = 0.0, spacing = -1.0) = context.same_line(ctx, offset_x, spacing)
+pub fn same_line(ctx: map) = context.same_line(ctx, 0.0, -1.0)
+pub fn NewLine(ctx: map) = context.new_line(ctx)
+pub fn new_line(ctx: map) = context.new_line(ctx)
+pub fn Spacing(ctx: map) = context.spacing(ctx)
+pub fn spacing(ctx: map) = context.spacing(ctx)
+pub fn Dummy(ctx: map, w, h) = context.dummy(ctx, w, h)
+pub fn dummy(ctx: map, w, h) = context.dummy(ctx, w, h)
+pub fn Indent(ctx: map, indent_w = 0.0) = context.indent(ctx, indent_w)
+pub fn indent(ctx: map) = context.indent(ctx, 0.0)
+pub fn Unindent(ctx: map, indent_w = 0.0) = context.unindent(ctx, indent_w)
+pub fn unindent(ctx: map) = context.unindent(ctx, 0.0)
+pub fn Separator(ctx: map) = context.separator(ctx)
+pub fn separator(ctx: map) = context.separator(ctx)
+pub fn BeginGroup(ctx: map) = context.begin_group(ctx)
+pub fn EndGroup(ctx: map) = context.end_group(ctx)
+pub fn BeginDisabled(ctx: map, disabled: bool = true) = context.begin_disabled(ctx, disabled)
+pub fn EndDisabled(ctx: map) = context.end_disabled(ctx)
+pub fn PushID(ctx: map, s: str) = context.push_id(ctx, s)
+pub fn push_id(ctx: map, s: str) = context.push_id(ctx, s)
+pub fn PopID(ctx: map) = context.pop_id(ctx)
+pub fn pop_id(ctx: map) = context.pop_id(ctx)
+pub fn PushStyleColor(ctx: map, col_idx: i64, col_vec4: map) = context.push_style_color(ctx, col_idx, col_vec4)
+pub fn push_style_color(ctx: map, col_idx: i64, col_vec4: map) = context.push_style_color(ctx, col_idx, col_vec4)
+pub fn PopStyleColor(ctx: map, count: i64 = 1) = context.pop_style_color(ctx, count)
+pub fn pop_style_color(ctx: map, count: i64) = context.pop_style_color(ctx, count)
+pub fn PushStyleVar(ctx: map, var_idx: i64, val) = context.push_style_var(ctx, var_idx, val)
+pub fn PopStyleVar(ctx: map, count: i64 = 1) = context.pop_style_var(ctx, count)
+pub fn PushItemWidth(ctx: map, w) = context.push_item_width(ctx, w)
+pub fn push_item_width(ctx: map, w) = context.push_item_width(ctx, w)
+pub fn PopItemWidth(ctx: map) = context.pop_item_width(ctx)
+pub fn pop_item_width(ctx: map) = context.pop_item_width(ctx)
+pub fn IsItemHovered(ctx: map) -> bool = context.is_item_hovered(ctx)
+pub fn is_item_hovered(ctx: map) -> bool = context.is_item_hovered(ctx)
+pub fn IsItemActive(ctx: map) -> bool = context.is_item_active(ctx)
+pub fn is_item_active(ctx: map) -> bool = context.is_item_active(ctx)
+pub fn IsItemClicked(ctx: map) -> bool = context.is_item_clicked(ctx)
+pub fn IsItemEdited(ctx: map) -> bool = context.is_item_edited(ctx)
+pub fn IsItemDeactivated(ctx: map) -> bool = context.is_item_deactivated(ctx)
+pub fn IsItemDeactivatedAfterEdit(ctx: map) -> bool = context.is_item_deactivated_after_edit(ctx)
+pub fn GetItemRectMin(ctx: map) -> map = context.get_item_rect_min(ctx)
+pub fn GetItemRectMax(ctx: map) -> map = context.get_item_rect_max(ctx)
+pub fn GetItemRectSize(ctx: map) -> map = context.get_item_rect_size(ctx)
+
+# --- DrawList API ---
+pub fn GetWindowDrawList(ctx: map) -> map = context.current_draw_list(ctx)
+pub fn GetBackgroundDrawList(ctx: map) -> map = ctx_bg_dl(ctx)
+pub fn GetForegroundDrawList(ctx: map) -> map = ctx_fg_dl(ctx)
+fn ctx_bg_dl(ctx: map) -> map = ctx["bg_draw_list"]
+fn ctx_fg_dl(ctx: map) -> map = ctx["fg_draw_list"]
+pub fn draw_list_new(wu, wv) -> map = draw.draw_list_new(wu, wv)
+pub fn DrawListAddRect(dl: map, x0, y0, x1, y1, col: i64, rounding = 0.0, flags: i64 = 0, thickness = 1.0) = draw.add_rect_ex(dl, x0, y0, x1, y1, col, rounding, flags, thickness)
+pub fn DrawListAddRectFilled(dl: map, x0, y0, x1, y1, col: i64, rounding = 0.0, flags: i64 = 0) = draw.add_rect_filled_ex(dl, x0, y0, x1, y1, col, rounding, flags)
+pub fn DrawListAddLine(dl: map, x0, y0, x1, y1, col: i64, thickness = 1.0) = draw.add_line(dl, x0, y0, x1, y1, col, thickness)
+pub fn DrawListAddCircle(dl: map, cx, cy, r, col: i64, segs: i64 = 16, thickness = 1.0) = draw.add_circle(dl, cx, cy, r, col, segs, thickness)
+pub fn DrawListAddCircleFilled(dl: map, cx, cy, r, col: i64, segs: i64 = 16) = draw.add_circle_filled(dl, cx, cy, r, col, segs)
+pub fn DrawListAddBezierCubic(dl: map, p1: map, p2: map, p3: map, p4: map, col: i64, thickness = 1.0, segs: i64 = 24) = draw.add_bezier_cubic(dl, p1, p2, p3, p4, col, thickness, segs)
+pub fn DrawListAddBezierQuadratic(dl: map, p1: map, p2: map, p3: map, col: i64, thickness = 1.0, segs: i64 = 16) = draw.add_bezier_quadratic(dl, p1, p2, p3, col, thickness, segs)
+pub fn DrawListPathClear(dl: map) = draw.path_clear(dl)
+pub fn DrawListPathLineTo(dl: map, x, y) = draw.path_line_to(dl, x, y)
+pub fn DrawListPathArcTo(dl: map, cx, cy, r, a0, a1, segs: i64 = 12) = draw.path_arc_to(dl, cx, cy, r, a0, a1, segs)
+pub fn DrawListPathRect(dl: map, x0, y0, x1, y1, rounding = 0.0, flags: i64 = 0) = draw.path_rect(dl, x0, y0, x1, y1, rounding, flags)
+pub fn DrawListPathFillConvex(dl: map, col: i64) = draw.path_fill_convex(dl, col)
+pub fn DrawListPathStroke(dl: map, col: i64, flags: i64 = 0, thickness = 1.0) = draw.path_stroke(dl, col, flags, thickness)
+pub fn DrawListChannelsSplit(dl: map, count: i64) = draw.channels_split(dl, count)
+pub fn DrawListChannelsSetCurrent(dl: map, idx: i64) = draw.channels_set_current(dl, idx)
+pub fn DrawListChannelsMerge(dl: map) = draw.channels_merge(dl)
+
+# --- TextEdit API (imstb_textedit) ---
+pub fn textedit_state_new(s: str) -> map = textedit.state_new(s)
+pub fn textedit_insert(st: map, text: str, ins: str, max_len: i64, multiline: bool) -> str = textedit.insert_text(st, text, ins, max_len, multiline)
+pub fn textedit_backspace(st: map, text: str) -> str = textedit.backspace(st, text)
+pub fn textedit_delete(st: map, text: str) -> str = textedit.delete_forward(st, text)
+pub fn textedit_select_all(st: map, text: str) = textedit.select_all(st, text)
+pub fn textedit_get_selected(st: map, text: str) -> str = textedit.get_selected_text(st, text)
+pub fn textedit_move_left(st: map, text: str, ext: bool, word: bool) = textedit.move_left(st, text, ext, word)
+pub fn textedit_move_right(st: map, text: str, ext: bool, word: bool) = textedit.move_right(st, text, ext, word)
+pub fn textedit_move_up(st: map, text: str, ext: bool) = textedit.move_up(st, text, ext)
+pub fn textedit_move_down(st: map, text: str, ext: bool) = textedit.move_down(st, text, ext)
+pub fn textedit_move_home(st: map, text: str, ext: bool, multiline: bool) = textedit.move_home(st, text, ext, multiline)
+pub fn textedit_move_end(st: map, text: str, ext: bool, multiline: bool) = textedit.move_end(st, text, ext, multiline)
+pub fn textedit_undo(st: map, text: str) -> str = textedit.undo(st, text)
+pub fn textedit_redo(st: map, text: str) -> str = textedit.redo(st, text)
+
+# --- Windows, Menus, Popups, Scrolling ---
+pub fn SetNextWindowPos(ctx: map, x, y, cond: i64 = 0) = windows.set_next_window_pos(ctx, x, y, cond)
+pub fn set_next_window_pos(ctx: map, x, y, cond: i64) = windows.set_next_window_pos(ctx, x, y, cond)
+pub fn SetNextWindowSize(ctx: map, w, h, cond: i64 = 0) = windows.set_next_window_size(ctx, w, h, cond)
+pub fn set_next_window_size(ctx: map, w, h, cond: i64) = windows.set_next_window_size(ctx, w, h, cond)
+pub fn Begin(ctx: map, name: str, flags: i64 = 0) -> bool = windows.begin_window(ctx, name, flags)
+pub fn begin_window(ctx: map, name: str, flags: i64) -> bool = windows.begin_window(ctx, name, flags)
+pub fn End(ctx: map) = windows.end_window(ctx)
+pub fn end_window(ctx: map) = windows.end_window(ctx)
+pub fn BeginChild(ctx: map, str_id: str, w = 0.0, h = 0.0, border: bool = false, flags: i64 = 0) -> bool = windows.begin_child(ctx, str_id, w, h, border, flags)
+pub fn begin_child(ctx: map, str_id: str, w, h, border: bool, flags: i64) -> bool = windows.begin_child(ctx, str_id, w, h, border, flags)
+pub fn EndChild(ctx: map) = windows.end_child(ctx)
+pub fn end_child(ctx: map) = windows.end_child(ctx)
+pub fn SetScrollY(ctx: map, sy) = windows.set_scroll_y(ctx, sy)
+pub fn set_scroll_y(ctx: map, sy) = windows.set_scroll_y(ctx, sy)
+pub fn GetScrollY(ctx: map) -> f64 = windows.get_scroll_y(ctx)
+pub fn get_scroll_y(ctx: map) -> f64 = windows.get_scroll_y(ctx)
+pub fn GetScrollMaxY(ctx: map) -> f64 = windows.get_scroll_max_y(ctx)
+pub fn get_scroll_max_y(ctx: map) -> f64 = windows.get_scroll_max_y(ctx)
+pub fn BeginMenuBar(ctx: map) -> bool = windows.begin_menu_bar(ctx)
+pub fn begin_menu_bar(ctx: map) -> bool = windows.begin_menu_bar(ctx)
+pub fn EndMenuBar(ctx: map) = windows.end_menu_bar(ctx)
+pub fn end_menu_bar(ctx: map) = windows.end_menu_bar(ctx)
+pub fn BeginMenu(ctx: map, label: str) -> bool = windows.begin_menu(ctx, label)
+pub fn begin_menu(ctx: map, label: str) -> bool = windows.begin_menu(ctx, label)
+pub fn EndMenu(ctx: map) = windows.end_menu(ctx)
+pub fn end_menu(ctx: map) = windows.end_menu(ctx)
+pub fn MenuItem(ctx: map, label: str, shortcut: str = "", selected: bool = false) -> bool = windows.menu_item(ctx, label, shortcut, selected)
+pub fn menu_item(ctx: map, label: str, shortcut: str, selected: bool) -> bool = windows.menu_item(ctx, label, shortcut, selected)
+pub fn OpenPopup(ctx: map, str_id: str) = windows.open_popup(ctx, str_id)
+pub fn open_popup(ctx: map, str_id: str) = windows.open_popup(ctx, str_id)
+pub fn BeginPopup(ctx: map, str_id: str) -> bool = windows.begin_popup(ctx, str_id)
+pub fn begin_popup(ctx: map, str_id: str) -> bool = windows.begin_popup(ctx, str_id)
+pub fn EndPopup(ctx: map) = windows.end_popup(ctx)
+pub fn end_popup(ctx: map) = windows.end_popup(ctx)
+
+# --- Widgets ---
+pub fn Text(ctx: map, label: str) = widgets.text(ctx, label)
+pub fn text(ctx: map, label: str) = widgets.text(ctx, label)
+pub fn TextColored(ctx: map, col_vec4: map, label: str) = widgets.text_colored(ctx, col_vec4, label)
+pub fn text_colored(ctx: map, col_vec4: map, label: str) = widgets.text_colored(ctx, col_vec4, label)
+pub fn TextDisabled(ctx: map, label: str) = widgets.text_disabled(ctx, label)
+pub fn text_disabled(ctx: map, label: str) = widgets.text_disabled(ctx, label)
+pub fn BulletText(ctx: map, label: str) = widgets.bullet_text(ctx, label)
+pub fn bullet_text(ctx: map, label: str) = widgets.bullet_text(ctx, label)
+pub fn Button(ctx: map, label: str, w = 0.0, h = 0.0) -> bool = widgets.button_ex(ctx, label, w, h)
+pub fn button(ctx: map, label: str) -> bool = widgets.button(ctx, label)
+pub fn button_ex(ctx: map, label: str, w, h) -> bool = widgets.button_ex(ctx, label, w, h)
+pub fn SmallButton(ctx: map, label: str) -> bool = widgets.small_button(ctx, label)
+pub fn small_button(ctx: map, label: str) -> bool = widgets.small_button(ctx, label)
+pub fn InvisibleButton(ctx: map, str_id: str, w, h) -> bool = widgets.invisible_button(ctx, str_id, w, h)
+pub fn invisible_button(ctx: map, str_id: str, w, h) -> bool = widgets.invisible_button(ctx, str_id, w, h)
+pub fn Checkbox(ctx: map, label: str, value: bool) -> map = widgets.checkbox(ctx, label, value)
+pub fn checkbox(ctx: map, label: str, value: bool) -> map = widgets.checkbox(ctx, label, value)
+pub fn RadioButton(ctx: map, label: str, active: bool) -> bool = widgets.radio_button(ctx, label, active)
+pub fn radio_button(ctx: map, label: str, active: bool) -> bool = widgets.radio_button(ctx, label, active)
+pub fn Selectable(ctx: map, label: str, selected: bool = false) -> bool = widgets.selectable(ctx, label, selected)
+pub fn selectable(ctx: map, label: str, selected: bool) -> bool = widgets.selectable(ctx, label, selected)
+pub fn SliderFloat(ctx: map, label: str, value, v_min, v_max) -> map = widgets.slider_float(ctx, label, value, v_min, v_max)
+pub fn slider_float(ctx: map, label: str, value, v_min, v_max) -> map = widgets.slider_float(ctx, label, value, v_min, v_max)
+pub fn SliderInt(ctx: map, label: str, value: i64, v_min: i64, v_max: i64) -> map = widgets.slider_int(ctx, label, value, v_min, v_max)
+pub fn slider_int(ctx: map, label: str, value: i64, v_min: i64, v_max: i64) -> map = widgets.slider_int(ctx, label, value, v_min, v_max)
+pub fn ProgressBar(ctx: map, fraction, overlay: str = "") = widgets.progress_bar(ctx, fraction, overlay)
+pub fn progress_bar(ctx: map, fraction, overlay: str) = widgets.progress_bar(ctx, fraction, overlay)
+pub fn InputText(ctx: map, label: str, value: str, max_len: i64 = 256, flags: i64 = 0) -> map = widgets.input_text(ctx, label, value, max_len, flags)
+pub fn input_text(ctx: map, label: str, value: str, max_len: i64, flags: i64) -> map = widgets.input_text(ctx, label, value, max_len, flags)
+pub fn BeginCombo(ctx: map, label: str, preview: str) -> bool = widgets.begin_combo(ctx, label, preview)
+pub fn begin_combo(ctx: map, label: str, preview: str) -> bool = widgets.begin_combo(ctx, label, preview)
+pub fn EndCombo(ctx: map) = widgets.end_combo(ctx)
+pub fn end_combo(ctx: map) = widgets.end_combo(ctx)
+pub fn Combo(ctx: map, label: str, current_idx: i64, items: list) -> map = widgets.combo(ctx, label, current_idx, items)
+pub fn combo(ctx: map, label: str, current_idx: i64, items: list) -> map = widgets.combo(ctx, label, current_idx, items)
+pub fn TreeNode(ctx: map, label: str) -> bool = widgets.tree_node(ctx, label)
+pub fn tree_node(ctx: map, label: str) -> bool = widgets.tree_node(ctx, label)
+pub fn TreeNodeEx(ctx: map, label: str, flags: i64 = 0) -> bool = widgets.tree_node_ex(ctx, label, flags)
+pub fn tree_node_ex(ctx: map, label: str, flags: i64) -> bool = widgets.tree_node_ex(ctx, label, flags)
+pub fn TreePop(ctx: map) = widgets.tree_pop(ctx)
+pub fn tree_pop(ctx: map) = widgets.tree_pop(ctx)
+pub fn CollapsingHeader(ctx: map, label: str) -> bool = widgets.collapsing_header(ctx, label)
+pub fn collapsing_header(ctx: map, label: str) -> bool = widgets.collapsing_header(ctx, label)
+pub fn BeginTable(ctx: map, str_id: str, column_count: i64, flags: i64 = 0) -> bool = widgets.begin_table(ctx, str_id, column_count, flags)
+pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool = widgets.begin_table(ctx, str_id, column_count, flags)
+pub fn TableSetupColumn(ctx: map, label: str) = widgets.table_setup_column(ctx, label)
+pub fn table_setup_column(ctx: map, label: str) = widgets.table_setup_column(ctx, label)
+pub fn TableHeadersRow(ctx: map) = widgets.table_headers_row(ctx)
+pub fn table_headers_row(ctx: map) = widgets.table_headers_row(ctx)
+pub fn TableNextRow(ctx: map) = widgets.table_next_row(ctx)
+pub fn table_next_row(ctx: map) = widgets.table_next_row(ctx)
+pub fn TableNextColumn(ctx: map) -> bool = widgets.table_next_column(ctx)
+pub fn table_next_column(ctx: map) -> bool = widgets.table_next_column(ctx)
+pub fn TableSetColumnIndex(ctx: map, col_idx: i64) -> bool = widgets.table_set_column_index(ctx, col_idx)
+pub fn table_set_column_index(ctx: map, col_idx: i64) -> bool = widgets.table_set_column_index(ctx, col_idx)
+pub fn EndTable(ctx: map) = widgets.end_table(ctx)
+pub fn end_table(ctx: map) = widgets.end_table(ctx)
+
+# --- Software renderer ---
+pub fn framebuffer_new(w: i64, h: i64, clear_col: i64) -> map = render.framebuffer_new(w, h, clear_col)
+pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures) = render.render_draw_data(fb, draw_data, atlas, textures)
+pub fn to_bmp(fb: map) -> list = render.to_bmp(fb)
+pub fn to_png(fb: map) -> list = render.to_png(fb)
+pub fn framebuffer_fnv1a(fb: map) -> i64 = render.framebuffer_fnv1a(fb)
+pub fn get_pixel(fb: map, x: i64, y: i64) -> i64 = render.get_pixel(fb, x, y)

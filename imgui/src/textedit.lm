@@ -1,0 +1,291 @@
+# Pure-Lumen port of imstb_textedit.h behavior:
+# Single-line and multi-line cursor, selection, word jump, clipboard, undo/redo.
+
+import bytes
+
+const MAX_UNDO = 64
+
+pub fn state_new(initial_text: str) -> map:
+    let n = len(bytes.from_str(initial_text))
+    return {
+        "cursor": n,
+        "select_start": n,
+        "select_end": n,
+        "focused": false,
+        "undo_stack": [],
+        "redo_stack": [],
+    }
+
+fn clamp_idx(v: i64, lo: i64, hi: i64) -> i64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+fn is_word_char(b: i64) -> bool:
+    return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+
+pub fn has_selection(st: map) -> bool:
+    return st["select_start"] != st["select_end"]
+
+pub fn get_selection_range(st: map) -> map:
+    let a = st["select_start"]
+    let b = st["select_end"]
+    if a <= b:
+        return {"start": a, "end": b}
+    return {"start": b, "end": a}
+
+pub fn clear_selection(st: map):
+    st["select_start"] = st["cursor"]
+    st["select_end"] = st["cursor"]
+
+pub fn select_all(st: map, text: str):
+    let n = len(bytes.from_str(text))
+    st["select_start"] = 0
+    st["select_end"] = n
+    st["cursor"] = n
+
+pub fn get_selected_text(st: map, text: str) -> str:
+    if not has_selection(st):
+        return ""
+    let bs = bytes.from_str(text)
+    let r = get_selection_range(st)
+    let s = clamp_idx(r["start"], 0, len(bs))
+    let e = clamp_idx(r["end"], 0, len(bs))
+    let buf = bytes.buf_new()
+    for i in s..e:
+        bytes.buf_push(buf, bs[i])
+    let out = bytes.to_str(bytes.buf_to_bytes(buf))
+    bytes.buf_free(buf)
+    return out
+
+fn push_undo(st: map, text: str):
+    let u = st["undo_stack"]
+    u.push({"text": text, "cursor": st["cursor"], "select_start": st["select_start"], "select_end": st["select_end"]})
+    if len(u) > MAX_UNDO:
+        let trimmed = []
+        for i in 1..len(u):
+            trimmed.push(u[i])
+        st["undo_stack"] = trimmed
+    st["redo_stack"] = []
+
+fn bytes_to_str(bs: list) -> str:
+    let buf = bytes.buf_new()
+    for i in 0..len(bs):
+        bytes.buf_push(buf, bs[i])
+    let out = bytes.to_str(bytes.buf_to_bytes(buf))
+    bytes.buf_free(buf)
+    return out
+
+pub fn delete_selection(st: map, text: str, record_undo: bool) -> str:
+    if not has_selection(st):
+        return text
+    if record_undo:
+        push_undo(st, text)
+    let bs = bytes.from_str(text)
+    let r = get_selection_range(st)
+    let s = clamp_idx(r["start"], 0, len(bs))
+    let e = clamp_idx(r["end"], 0, len(bs))
+    let nb = []
+    for i in 0..s:
+        nb.push(bs[i])
+    for i in e..len(bs):
+        nb.push(bs[i])
+    st["cursor"] = s
+    clear_selection(st)
+    return bytes_to_str(nb)
+
+pub fn insert_text(st: map, text: str, insert_str: str, max_len: i64, multiline: bool) -> str:
+    let bs_ins_raw = bytes.from_str(insert_str)
+    let bs_ins = []
+    for b in bs_ins_raw:
+        if b == 10 and not multiline:
+            continue
+        if b == 13:
+            continue
+        bs_ins.push(b)
+    if len(bs_ins) == 0 and not has_selection(st):
+        return text
+    push_undo(st, text)
+    let cur_text = text
+    if has_selection(st):
+        cur_text = delete_selection(st, cur_text, false)
+    let bs = bytes.from_str(cur_text)
+    let cur = clamp_idx(st["cursor"], 0, len(bs))
+    let avail = max_len - len(bs)
+    if avail <= 0:
+        return cur_text
+    let count = len(bs_ins)
+    if count > avail:
+        count = avail
+    let nb = []
+    for i in 0..cur:
+        nb.push(bs[i])
+    for i in 0..count:
+        nb.push(bs_ins[i])
+    for i in cur..len(bs):
+        nb.push(bs[i])
+    st["cursor"] = cur + count
+    clear_selection(st)
+    return bytes_to_str(nb)
+
+pub fn backspace(st: map, text: str) -> str:
+    if has_selection(st):
+        return delete_selection(st, text, true)
+    let bs = bytes.from_str(text)
+    let cur = clamp_idx(st["cursor"], 0, len(bs))
+    if cur == 0:
+        return text
+    push_undo(st, text)
+    let nb = []
+    for i in 0..len(bs):
+        if i != cur - 1:
+            nb.push(bs[i])
+    st["cursor"] = cur - 1
+    clear_selection(st)
+    return bytes_to_str(nb)
+
+pub fn delete_forward(st: map, text: str) -> str:
+    if has_selection(st):
+        return delete_selection(st, text, true)
+    let bs = bytes.from_str(text)
+    let cur = clamp_idx(st["cursor"], 0, len(bs))
+    if cur >= len(bs):
+        return text
+    push_undo(st, text)
+    let nb = []
+    for i in 0..len(bs):
+        if i != cur:
+            nb.push(bs[i])
+    st["cursor"] = cur
+    clear_selection(st)
+    return bytes_to_str(nb)
+
+fn move_cursor(st: map, new_pos: i64, extend_sel: bool):
+    if extend_sel:
+        if not has_selection(st):
+            st["select_start"] = st["cursor"]
+        st["cursor"] = new_pos
+        st["select_end"] = new_pos
+    else:
+        st["cursor"] = new_pos
+        clear_selection(st)
+
+pub fn move_left(st: map, text: str, extend_sel: bool, word_jump: bool):
+    let bs = bytes.from_str(text)
+    let cur = clamp_idx(st["cursor"], 0, len(bs))
+    if not extend_sel and has_selection(st) and not word_jump:
+        move_cursor(st, get_selection_range(st)["start"], false)
+        return
+    if word_jump:
+        while cur > 0 and not is_word_char(bs[cur - 1]):
+            cur = cur - 1
+        while cur > 0 and is_word_char(bs[cur - 1]):
+            cur = cur - 1
+    elif cur > 0:
+        cur = cur - 1
+    move_cursor(st, cur, extend_sel)
+
+pub fn move_right(st: map, text: str, extend_sel: bool, word_jump: bool):
+    let bs = bytes.from_str(text)
+    let n = len(bs)
+    let cur = clamp_idx(st["cursor"], 0, n)
+    if not extend_sel and has_selection(st) and not word_jump:
+        move_cursor(st, get_selection_range(st)["end"], false)
+        return
+    if word_jump:
+        while cur < n and not is_word_char(bs[cur]):
+            cur = cur + 1
+        while cur < n and is_word_char(bs[cur]):
+            cur = cur + 1
+    elif cur < n:
+        cur = cur + 1
+    move_cursor(st, cur, extend_sel)
+
+pub fn move_home(st: map, text: str, extend_sel: bool, multiline: bool):
+    let bs = bytes.from_str(text)
+    let cur = clamp_idx(st["cursor"], 0, len(bs))
+    if not multiline:
+        move_cursor(st, 0, extend_sel)
+        return
+    while cur > 0 and bs[cur - 1] != 10:
+        cur = cur - 1
+    move_cursor(st, cur, extend_sel)
+
+pub fn move_end(st: map, text: str, extend_sel: bool, multiline: bool):
+    let bs = bytes.from_str(text)
+    let n = len(bs)
+    let cur = clamp_idx(st["cursor"], 0, n)
+    if not multiline:
+        move_cursor(st, n, extend_sel)
+        return
+    while cur < n and bs[cur] != 10:
+        cur = cur + 1
+    move_cursor(st, cur, extend_sel)
+
+pub fn move_up(st: map, text: str, extend_sel: bool):
+    let bs = bytes.from_str(text)
+    let cur = clamp_idx(st["cursor"], 0, len(bs))
+    let line_start = cur
+    while line_start > 0 and bs[line_start - 1] != 10:
+        line_start = line_start - 1
+    let col = cur - line_start
+    if line_start == 0:
+        move_cursor(st, 0, extend_sel)
+        return
+    let prev_end = line_start - 1
+    let prev_start = prev_end
+    while prev_start > 0 and bs[prev_start - 1] != 10:
+        prev_start = prev_start - 1
+    let target = prev_start + col
+    if target > prev_end:
+        target = prev_end
+    move_cursor(st, target, extend_sel)
+
+pub fn move_down(st: map, text: str, extend_sel: bool):
+    let bs = bytes.from_str(text)
+    let n = len(bs)
+    let cur = clamp_idx(st["cursor"], 0, n)
+    let line_start = cur
+    while line_start > 0 and bs[line_start - 1] != 10:
+        line_start = line_start - 1
+    let col = cur - line_start
+    let line_end = cur
+    while line_end < n and bs[line_end] != 10:
+        line_end = line_end + 1
+    if line_end >= n:
+        move_cursor(st, n, extend_sel)
+        return
+    let next_start = line_end + 1
+    let next_end = next_start
+    while next_end < n and bs[next_end] != 10:
+        next_end = next_end + 1
+    let target = next_start + col
+    if target > next_end:
+        target = next_end
+    move_cursor(st, target, extend_sel)
+
+pub fn undo(st: map, text: str) -> str:
+    let u = st["undo_stack"]
+    if len(u) == 0:
+        return text
+    let r = st["redo_stack"]
+    r.push({"text": text, "cursor": st["cursor"], "select_start": st["select_start"], "select_end": st["select_end"]})
+    let snap = u.pop()
+    st["cursor"] = snap["cursor"]
+    st["select_start"] = snap["select_start"]
+    st["select_end"] = snap["select_end"]
+    return snap["text"]
+
+pub fn redo(st: map, text: str) -> str:
+    let r = st["redo_stack"]
+    if len(r) == 0:
+        return text
+    let u = st["undo_stack"]
+    u.push({"text": text, "cursor": st["cursor"], "select_start": st["select_start"], "select_end": st["select_end"]})
+    let snap = r.pop()
+    st["cursor"] = snap["cursor"]
+    st["select_start"] = snap["select_start"]
+    st["select_end"] = snap["select_end"]
+    return snap["text"]

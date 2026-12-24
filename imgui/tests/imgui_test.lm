@@ -14,16 +14,49 @@ fn test_upstream_hashes_and_colors():
     assert(ig.hash_str("MyWin", 0) == 0xd1553eaf)
     assert(ig.hash_str("World", ig.hash_str("Hello", 0)) == 0x53e4db1e)
 
-    let st = ig.style_dark()
+    let st = ig.StyleColorsDark()
     let c = st["colors"]
-    assert(ig.color_float4_to_u32(c[ig.COL_TEXT]) == 0xffffffff)
-    assert(ig.color_float4_to_u32(c[ig.COL_WINDOW_BG]) == 0xf00f0f0f)
-    assert(ig.color_float4_to_u32(c[11]) == 0xff7a4a29) # TitleBgActive
-    assert(ig.color_float4_to_u32(c[ig.COL_BUTTON]) == 0x66fa9642)
-    assert(ig.color_float4_to_u32(c[ig.COL_BUTTON_HOVERED]) == 0xfffa9642)
-    assert(ig.color_float4_to_u32(c[ig.COL_FRAME_BG]) == 0x8a7a4a29)
-    assert(ig.color_float4_to_u32(c[18]) == 0xfffa9642) # CheckMark
-    assert(ig.color_float4_to_u32(c[40]) == 0xff00b3e6) # PlotHistogram
+    assert(len(c) == ig.ImGuiCol_COUNT)
+    assert(ig.ImGuiCol_COUNT == 61)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_Text]) == 0xffffffff)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_WindowBg]) == 0xf00f0f0f)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_TitleBgActive]) == 0xff7a4a29)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_Button]) == 0x66fa9642)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_ButtonHovered]) == 0xfffa9642)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_FrameBg]) == 0x8a7a4a29)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_CheckMark]) == 0xfffa9642)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_Tab]) == 0xdc94592e)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_TabSelected]) == 0xffad6933)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_CheckboxSelectedBg]) == 0x72cd7c39)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_PlotHistogram]) == 0xff00b3e6)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_ModalWindowDimBg]) == 0x59cccccc)
+
+    let stl = ig.StyleColorsLight()
+    let cl = stl["colors"]
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_WindowBg]) == 0xfff0f0f0)
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_TitleBgActive]) == 0xffd1d1d1)
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_Tab]) == 0xedd5cbc3)
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_CheckboxSelectedBg]) == 0xfffff7f2)
+
+    let stc = ig.StyleColorsClassic()
+    let cc = stc["colors"]
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_WindowBg]) == 0xd9000000)
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_TitleBgActive]) == 0xdea15252)
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_Button]) == 0x9e9c6659)
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_CheckboxSelectedBg]) == 0x95906a6c)
+
+    # HSV <-> RGB conversion matches Dear ImGui v1.92.9b
+    let hsv = ig.ColorConvertRGBtoHSV(0.26, 0.59, 0.98)
+    let dh = hsv["h"] - 0.590278
+    let ds = hsv["s"] - 0.734694
+    let dv = hsv["v"] - 0.98
+    assert(dh > -0.001 and dh < 0.001)
+    assert(ds > -0.001 and ds < 0.001)
+    assert(dv > -0.001 and dv < 0.001)
+    let rgb = ig.ColorConvertHSVtoRGB(hsv["h"], hsv["s"], hsv["v"])
+    assert((rgb["r"] - 0.26) > -0.001 and (rgb["r"] - 0.26) < 0.001)
+    assert((rgb["g"] - 0.59) > -0.001 and (rgb["g"] - 0.59) < 0.001)
+    assert((rgb["b"] - 0.98) > -0.001 and (rgb["b"] - 0.98) < 0.001)
 
 @test
 fn test_font_atlas_builtin_and_ttf():
@@ -277,3 +310,124 @@ fn test_hostile_and_error_inputs():
     catch e:
         bad_ttf = true
     assert(bad_ttf)
+
+@test
+fn test_drawlist_paths_aa_and_channels():
+    let dl = ig.draw_list_new(0.5, 0.5)
+    let white = ig.col32(255, 255, 255, 255)
+
+    # Rounded rect filled & stroked
+    ig.DrawListAddRectFilled(dl, 10, 10, 100, 60, white, 8.0, ig.ImDrawFlags_RoundCornersTop)
+    let v_after_fill = len(dl["vtx"])
+    assert(v_after_fill > 8)
+
+    # AA line fringe expands vertices (8 vtx, 18 idx per segment)
+    ig.DrawListAddLine(dl, 0, 0, 100, 0, white, 1.0)
+    assert(len(dl["vtx"]) - v_after_fill == 8)
+
+    # Bezier cubic & quadratic + circle
+    let v_before_curves = len(dl["vtx"])
+    ig.DrawListAddBezierCubic(dl, ig.ImVec2(0, 0), ig.ImVec2(10, 50), ig.ImVec2(40, 50), ig.ImVec2(50, 0), white, 1.5, 12)
+    ig.DrawListAddBezierQuadratic(dl, ig.ImVec2(0, 0), ig.ImVec2(25, 40), ig.ImVec2(50, 0), white, 1.5, 8)
+    ig.DrawListAddCircle(dl, 50, 50, 20, white, 16, 1.0)
+    ig.DrawListAddCircleFilled(dl, 50, 50, 12, white, 16)
+    assert(len(dl["vtx"]) > v_before_curves + 100)
+
+    # Stateful Path API
+    ig.DrawListPathClear(dl)
+    ig.DrawListPathLineTo(dl, 10, 10)
+    ig.DrawListPathArcTo(dl, 30, 30, 15, 0.0, 1.57, 6)
+    ig.DrawListPathFillConvex(dl, white)
+
+    # Channels splitter reorders draw commands: channel 1 emitted after channel 0
+    let dl2 = ig.draw_list_new(0.5, 0.5)
+    ig.DrawListChannelsSplit(dl2, 2)
+    ig.DrawListChannelsSetCurrent(dl2, 1)
+    let col_fg = ig.col32(255, 0, 0, 255)
+    ig.DrawListAddRectFilled(dl2, 0, 0, 10, 10, col_fg)
+    ig.DrawListChannelsSetCurrent(dl2, 0)
+    let col_bg = ig.col32(0, 255, 0, 255)
+    ig.DrawListAddRectFilled(dl2, 0, 0, 10, 10, col_bg)
+    ig.DrawListChannelsMerge(dl2)
+    assert(len(dl2["idx"]) == 12)
+    let first_vtx_idx = dl2["idx"][0]
+    let last_vtx_idx = dl2["idx"][6]
+    # Channel 0 (green) must appear before channel 1 (red) after merge
+    assert(dl2["vtx"][first_vtx_idx][4] == col_bg)
+    assert(dl2["vtx"][last_vtx_idx][4] == col_fg)
+
+@test
+fn test_textedit_io_ini_and_pascal_sdk():
+    # imstb_textedit cursor, word jump, selection, multiline & undo/redo
+    let s = "hello world"
+    let te = ig.textedit_state_new(s)
+    ig.textedit_move_left(te, s, true, true)
+    assert(ig.textedit_get_selected(te, s) == "world")
+    s = ig.textedit_insert(te, s, "lumen", 64, false)
+    assert(s == "hello lumen")
+    s = ig.textedit_undo(te, s)
+    assert(s == "hello world")
+    s = ig.textedit_redo(te, s)
+    assert(s == "hello lumen")
+    ig.textedit_select_all(te, s)
+    s = ig.textedit_backspace(te, s)
+    assert(s == "")
+
+    let ml = "line1\nline23\nend"
+    let te2 = ig.textedit_state_new(ml)
+    ig.textedit_move_home(te2, ml, false, true)
+    ig.textedit_move_up(te2, ml, false)
+    ig.textedit_move_end(te2, ml, false, true)
+    ml = ig.textedit_insert(te2, ml, "!", 64, true)
+    assert(ml == "line1\nline23!\nend")
+
+    # PascalCase SDK, StyleVar, Disabled, Group, IO metrics, TexData, Ini persistence
+    let ctx = ig.CreateContext()
+    let io = ig.GetIO(ctx)
+    let alpha_tex = ig.GetTexDataAsAlpha8(ctx["atlas"])
+    let rgba_tex = ig.GetTexDataAsRGBA32(ctx["atlas"])
+    assert(alpha_tex["bytes_per_pixel"] == 1)
+    assert(rgba_tex["bytes_per_pixel"] == 4)
+    assert(len(rgba_tex["pixels"]) == len(alpha_tex["pixels"]) * 4)
+
+    ig.SetClipboardText(ctx, "copied")
+    assert(ig.GetClipboardText(ctx) == "copied")
+
+    ig.NewFrame(ctx)
+    ig.SetNextWindowPos(ctx, 24, 36, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 220, 180, ig.ImGuiCond_Always)
+    if ig.Begin(ctx, "IniWin", ig.ImGuiWindowFlags_None):
+        ig.PushStyleVar(ctx, ig.ImGuiStyleVar_Alpha, 0.75)
+        ig.BeginGroup(ctx)
+        ig.Text(ctx, "Grouped")
+        ig.SameLine(ctx)
+        let _ = ig.Button(ctx, "Act")
+        ig.EndGroup(ctx)
+        let rsz = ig.GetItemRectSize(ctx)
+        assert(rsz["x"] > 0.0 and rsz["y"] > 0.0)
+        ig.BeginDisabled(ctx, true)
+        let _ = ig.Button(ctx, "Dis")
+        ig.EndDisabled(ctx)
+        ig.PopStyleVar(ctx, 1)
+    ig.End(ctx)
+    let dd = ig.Render(ctx)
+    assert(dd["total_vtx"] > 0)
+    assert(io["MetricsRenderVertices"] == dd["total_vtx"])
+    assert(io["MetricsRenderIndices"] == dd["total_idx"])
+    assert(io["MetricsActiveWindows"] >= 1)
+
+    let ini = ig.SaveIniSettingsToMemory(ctx)
+    assert(ini.contains("[Window][IniWin]"))
+    assert(ini.contains("Pos=24,36"))
+    assert(ini.contains("Size=220,180"))
+
+    let ctx2 = ig.CreateContext()
+    ig.LoadIniSettingsFromMemory(ctx2, ini)
+    ig.NewFrame(ctx2)
+    if ig.Begin(ctx2, "IniWin", ig.ImGuiWindowFlags_None):
+        ig.Text(ctx2, "Restored")
+    ig.End(ctx2)
+    ig.Render(ctx2)
+    let w = ctx2["windows"]["IniWin"]
+    assert(int(w["x"]) == 24 and int(w["y"]) == 36)
+    assert(int(w["w"]) == 220 and int(w["h"]) == 180)

@@ -63,6 +63,17 @@ fn get_or_create_window(ctx: map, name: str, flags: i64) -> map:
         "saved_cursor_y": 0.0,
         "tables": [],
     }
+    let ini = ctx["ini_settings"]
+    if ini.has(name):
+        let s = ini[name]
+        if s.has("x") and s.has("y"):
+            w["x"] = s["x"]
+            w["y"] = s["y"]
+        if s.has("w") and s.has("h"):
+            w["w"] = s["w"]
+            w["h"] = s["h"]
+        if s.has("collapsed"):
+            w["collapsed"] = s["collapsed"]
     wins[name] = w
     ctx["window_order"].push(name)
     return w

@@ -114,8 +114,8 @@
       "version": "0.1.0",
       "description": "Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b with font atlas, widgets, and software BMP/PNG renderer",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/types.lm", "src/draw.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/render.lm"],
-      "sha256": "d1232c3a4ae9d55c05aa4dc3d4aee0c0f4fa4e5c7739ec570d7cf7964339e488",
+      "files": ["src/lib.lm", "src/enums.lm", "src/types.lm", "src/draw.lm", "src/textedit.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/render.lm"],
+      "sha256": "5da4a138446d53f98a0af7fef2ef57b331cf8ad17c1d8b6b1c08ea3e56709df7",
       "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
     },
     {

@@ -383,3 +383,48 @@ pub fn render_text(dl: map, atlas: map, font_id: i64, x, y, col: i64, text: str)
             draw.add_quad_uv(dl, gx0, gy0, gx0 + g["w"], gy0 + g["h"], g["u0"], g["v0"], g["u1"], g["v1"], col)
         cx = cx + g["advance"]
     draw.pop_texture_id(dl)
+
+pub fn add_font_from_memory_ttf(atlas: map, ttf_bytes: list, pixel_height) -> i64:
+    return add_font_ttf(atlas, ttf_bytes, pixel_height)
+
+pub fn get_tex_data_as_rgba32(atlas: map) -> map:
+    if not atlas["built"]:
+        build_atlas(atlas)
+    return {"pixels": atlas["rgba"], "width": atlas["width"], "height": atlas["height"], "bytes_per_pixel": 4}
+
+pub fn get_tex_data_as_alpha8(atlas: map) -> map:
+    if not atlas["built"]:
+        build_atlas(atlas)
+    return {"pixels": atlas["alpha"], "width": atlas["width"], "height": atlas["height"], "bytes_per_pixel": 1}
+
+pub fn calc_word_wrap_lines(atlas: map, font_id: i64, text: str, wrap_width) -> list:
+    let max_w = float(wrap_width)
+    if max_w <= 0.0:
+        return text.split("\n")
+    let out = []
+    let paragraphs = text.split("\n")
+    for para in paragraphs:
+        if len(para) == 0:
+            out.push("")
+            continue
+        let words = para.split(" ")
+        let line = ""
+        for w in words:
+            let cand = w
+            if len(line) > 0:
+                cand = line + " " + w
+            if len(line) > 0 and atlas_calc_text_size(atlas, font_id, cand)["x"] > max_w:
+                out.push(line)
+                line = w
+            else:
+                line = cand
+        out.push(line)
+    return out
+
+pub fn render_text_wrapped(dl: map, atlas: map, font_id: i64, x, y, col: i64, text: str, wrap_width):
+    let lines = calc_word_wrap_lines(atlas, font_id, text, wrap_width)
+    let font = get_font(atlas, font_id)
+    let cy = float(y)
+    for line in lines:
+        render_text(dl, atlas, font_id, x, cy, col, line)
+        cy = cy + font["font_size"]
