@@ -1,0 +1,380 @@
+# Pure Lumen glTF 2.0 / GLB parser ported from jkuhlmann/cgltf v1.15 (MIT).
+
+import bytes
+import json
+import .accessor
+
+pub const GLB_MAGIC = 0x46546C67
+pub const GLB_VERSION = 2
+pub const GLB_CHUNK_JSON = 0x4E4F534A
+pub const GLB_CHUNK_BIN = 0x004E4942
+
+pub const COMP_R_8 = accessor.COMP_R_8
+pub const COMP_R_8U = accessor.COMP_R_8U
+pub const COMP_R_16 = accessor.COMP_R_16
+pub const COMP_R_16U = accessor.COMP_R_16U
+pub const COMP_R_32U = accessor.COMP_R_32U
+pub const COMP_R_32F = accessor.COMP_R_32F
+
+const MAX_BUFFER_BYTES = 67108864
+const MAX_NODE_DEPTH = 256
+
+fn u32_le(buf: list, off: i64) -> i64:
+    return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) & 0xFFFFFFFF
+
+fn unhex(b: i64) -> i64:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 65 and b <= 70:
+        return b - 55
+    if b >= 97 and b <= 102:
+        return b - 87
+    return -1
+
+pub fn decode_uri(uri: str) -> str:
+    let bs = bytes.from_str(uri)
+    let n = len(bs)
+    let out = bytes.buf_new()
+    let i = 0
+    while i < n:
+        if bs[i] == 37 and i + 2 < n:
+            let h1 = unhex(bs[i + 1])
+            let h2 = unhex(bs[i + 2])
+            if h1 >= 0 and h2 >= 0:
+                bytes.buf_push(out, h1 * 16 + h2)
+                i = i + 3
+                continue
+        bytes.buf_push(out, bs[i])
+        i = i + 1
+    let res = bytes.to_str(bytes.buf_to_bytes(out))
+    bytes.buf_free(out)
+    return res
+
+fn b64_val(b: i64) -> i64:
+    if b >= 65 and b <= 90:
+        return b - 65
+    if b >= 97 and b <= 122:
+        return b - 71
+    if b >= 48 and b <= 57:
+        return b + 4
+    if b == 43:
+        return 62
+    if b == 47:
+        return 63
+    return -1
+
+pub fn load_buffer_base64(b64: str) -> list:
+    let bs = bytes.from_str(b64)
+    let out = bytes.buf_new()
+    let acc = 0
+    let bits_cnt = 0
+    for i in 0..len(bs):
+        let b = bs[i]
+        if b == 61: # '='
+            break
+        if b == 32 or b == 10 or b == 13 or b == 9:
+            continue
+        let v = b64_val(b)
+        if v < 0:
+            bytes.buf_free(out)
+            raise "cgltf: invalid base64 character"
+        acc = (acc << 6) | v
+        bits_cnt = bits_cnt + 6
+        if bits_cnt >= 8:
+            bits_cnt = bits_cnt - 8
+            bytes.buf_push(out, (acc >> bits_cnt) & 255)
+            if bytes.buf_len(out) > MAX_BUFFER_BYTES:
+                bytes.buf_free(out)
+                raise "cgltf: base64 buffer exceeds limit"
+    let res = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return res
+
+fn opt_list(m: map, key: str) -> list:
+    if m.has(key):
+        return m[key]
+    return []
+
+fn build_parent_map(nodes: list) -> list:
+    let n = len(nodes)
+    let parents = []
+    for _ in 0..n:
+        parents.push(-1)
+    for i in 0..n:
+        let node = nodes[i]
+        if node.has("children"):
+            for ch in node["children"]:
+                let ci = int(ch)
+                if ci < 0 or ci >= n:
+                    raise "cgltf: node child index out of range"
+                parents[ci] = i
+    return parents
+
+fn build_data(root, bin_chunk, file_type: str) -> map:
+    if root == nil:
+        raise "cgltf: invalid JSON"
+    if not root.has("asset"):
+        raise "cgltf: missing required asset object"
+    let asset = root["asset"]
+    if not asset.has("version"):
+        raise "cgltf: missing asset.version"
+    let nodes = opt_list(root, "nodes")
+    let buffers = opt_list(root, "buffers")
+    let buffer_data = []
+    for _ in 0..len(buffers):
+        buffer_data.push(nil)
+    if bin_chunk != nil and len(buffers) > 0:
+        buffer_data[0] = bin_chunk
+    let parents = build_parent_map(nodes)
+    return {
+        "file_type": file_type,
+        "asset": asset,
+        "raw": root,
+        "buffers": buffers,
+        "buffer_data": buffer_data,
+        "buffer_views": opt_list(root, "bufferViews"),
+        "accessors": opt_list(root, "accessors"),
+        "meshes": opt_list(root, "meshes"),
+        "materials": opt_list(root, "materials"),
+        "textures": opt_list(root, "textures"),
+        "images": opt_list(root, "images"),
+        "samplers": opt_list(root, "samplers"),
+        "skins": opt_list(root, "skins"),
+        "cameras": opt_list(root, "cameras"),
+        "animations": opt_list(root, "animations"),
+        "scenes": opt_list(root, "scenes"),
+        "nodes": nodes,
+        "node_parents": parents,
+        "bin": bin_chunk,
+    }
+
+pub fn parse_json(text: str) -> map:
+    if len(text) == 0:
+        raise "cgltf: empty input"
+    let root = json.parse(text)
+    return build_data(root, nil, "gltf")
+
+pub fn parse(raw: list) -> map:
+    let n = len(raw)
+    if n == 0:
+        raise "cgltf: empty input"
+    if n >= 12 and u32_le(raw, 0) == GLB_MAGIC:
+        let ver = u32_le(raw, 4)
+        if ver != GLB_VERSION:
+            raise "cgltf: unsupported GLB version " + str(ver)
+        let total_len = u32_le(raw, 8)
+        if total_len < 20 or total_len > n:
+            raise "cgltf: invalid GLB total length"
+        let off = 12
+        let json_str = ""
+        let got_json = false
+        let bin_data = nil
+        while off + 8 <= total_len:
+            let clen = u32_le(raw, off)
+            let ctype = u32_le(raw, off + 4)
+            off = off + 8
+            if clen < 0 or off + clen > total_len:
+                raise "cgltf: truncated GLB chunk"
+            if ctype == GLB_CHUNK_JSON and not got_json:
+                let jb = bytes.buf_new()
+                for i in 0..clen:
+                    bytes.buf_push(jb, raw[off + i])
+                json_str = bytes.to_str(bytes.buf_to_bytes(jb))
+                bytes.buf_free(jb)
+                got_json = true
+            elif ctype == GLB_CHUNK_BIN and bin_data == nil:
+                let bb = bytes.buf_new()
+                for i in 0..clen:
+                    bytes.buf_push(bb, raw[off + i])
+                bin_data = bytes.buf_to_bytes(bb)
+                bytes.buf_free(bb)
+            off = off + clen
+        if not got_json:
+            raise "cgltf: GLB missing JSON chunk"
+        let root = json.parse(json_str)
+        return build_data(root, bin_data, "glb")
+    return parse_json(bytes.to_str(raw))
+
+pub fn load_buffers(data: map) -> map:
+    let buffers = data["buffers"]
+    let bdata = data["buffer_data"]
+    for i in 0..len(buffers):
+        if bdata[i] != nil:
+            continue
+        let buf = buffers[i]
+        if not buf.has("uri"):
+            continue
+        let uri = buf["uri"]
+        if uri.starts_with("data:"):
+            let comma = uri.find(",")
+            if comma < 0:
+                raise "cgltf: malformed data URI"
+            let header = uri[0:comma]
+            if not header.ends_with(";base64"):
+                raise "cgltf: only base64 data URIs are supported"
+            let decoded = load_buffer_base64(uri[comma + 1:len(uri)])
+            if buf.has("byteLength") and len(decoded) < int(buf["byteLength"]):
+                raise "cgltf: decoded base64 buffer shorter than byteLength"
+            bdata[i] = decoded
+    return data
+
+pub fn validate(data: map) -> bool:
+    let asset = data["asset"]
+    let ver = asset["version"]
+    if ver != "2.0" and not ver.starts_with("2."):
+        raise "cgltf: unsupported glTF version " + ver
+    let bufs = data["buffers"]
+    let bvs = data["buffer_views"]
+    let accs = data["accessors"]
+    let meshes = data["meshes"]
+    let mats = data["materials"]
+    let nodes = data["nodes"]
+
+    for i in 0..len(bvs):
+        let bv = bvs[i]
+        if not bv.has("buffer") or not bv.has("byteLength"):
+            raise "cgltf: bufferView missing buffer or byteLength"
+        let bi = int(bv["buffer"])
+        if bi < 0 or bi >= len(bufs):
+            raise "cgltf: bufferView buffer index out of range"
+        let off = 0
+        if bv.has("byteOffset"):
+            off = int(bv["byteOffset"])
+        let blen = int(bv["byteLength"])
+        if off < 0 or blen < 0:
+            raise "cgltf: negative bufferView offset or length"
+        if bufs[bi].has("byteLength") and off + blen > int(bufs[bi]["byteLength"]):
+            raise "cgltf: bufferView exceeds buffer byteLength"
+
+    for i in 0..len(accs):
+        let acc = accs[i]
+        if not acc.has("componentType") or not acc.has("count") or not acc.has("type"):
+            raise "cgltf: accessor missing required field"
+        if accessor.num_components(acc["type"]) == 0 or accessor.component_size(int(acc["componentType"])) == 0:
+            raise "cgltf: invalid accessor type or componentType"
+        if acc.has("bufferView"):
+            let bvi = int(acc["bufferView"])
+            if bvi < 0 or bvi >= len(bvs):
+                raise "cgltf: accessor bufferView out of range"
+
+    for i in 0..len(meshes):
+        let m = meshes[i]
+        if m.has("primitives"):
+            for prim in m["primitives"]:
+                if prim.has("indices"):
+                    let ii = int(prim["indices"])
+                    if ii < 0 or ii >= len(accs):
+                        raise "cgltf: primitive indices accessor out of range"
+                if prim.has("material"):
+                    let mi = int(prim["material"])
+                    if mi < 0 or mi >= len(mats):
+                        raise "cgltf: primitive material index out of range"
+                if prim.has("attributes"):
+                    let attrs = prim["attributes"]
+                    for k in attrs.keys():
+                        let ai = int(attrs[k])
+                        if ai < 0 or ai >= len(accs):
+                            raise "cgltf: primitive attribute accessor out of range"
+
+    # Check node cycle freedom
+    let parents = data["node_parents"]
+    for i in 0..len(nodes):
+        let cur = i
+        let depth = 0
+        while cur >= 0:
+            depth = depth + 1
+            if depth > MAX_NODE_DEPTH:
+                raise "cgltf: node hierarchy cycle or depth limit exceeded"
+            cur = parents[cur]
+    return true
+
+pub fn node_transform_local(node: map) -> list:
+    if node.has("matrix"):
+        let m = node["matrix"]
+        if len(m) != 16:
+            raise "cgltf: node matrix must have 16 elements"
+        let out = []
+        for i in 0..16:
+            out.push(float(m[i]))
+        return out
+    let tx = 0.0
+    let ty = 0.0
+    let tz = 0.0
+    if node.has("translation"):
+        let tr = node["translation"]
+        tx = float(tr[0])
+        ty = float(tr[1])
+        tz = float(tr[2])
+    let qx = 0.0
+    let qy = 0.0
+    let qz = 0.0
+    let qw = 1.0
+    if node.has("rotation"):
+        let rot = node["rotation"]
+        qx = float(rot[0])
+        qy = float(rot[1])
+        qz = float(rot[2])
+        qw = float(rot[3])
+    let sx = 1.0
+    let sy = 1.0
+    let sz = 1.0
+    if node.has("scale"):
+        let sc = node["scale"]
+        sx = float(sc[0])
+        sy = float(sc[1])
+        sz = float(sc[2])
+    # Exact formula from jkuhlmann/cgltf v1.15 cgltf_node_transform_local
+    return [
+        (1.0 - 2.0 * qy * qy - 2.0 * qz * qz) * sx,
+        (2.0 * qx * qy + 2.0 * qz * qw) * sx,
+        (2.0 * qx * qz - 2.0 * qy * qw) * sx,
+        0.0,
+        (2.0 * qx * qy - 2.0 * qz * qw) * sy,
+        (1.0 - 2.0 * qx * qx - 2.0 * qz * qz) * sy,
+        (2.0 * qy * qz + 2.0 * qx * qw) * sy,
+        0.0,
+        (2.0 * qx * qz + 2.0 * qy * qw) * sz,
+        (2.0 * qy * qz - 2.0 * qx * qw) * sz,
+        (1.0 - 2.0 * qx * qx - 2.0 * qy * qy) * sz,
+        0.0,
+        tx,
+        ty,
+        tz,
+        1.0,
+    ]
+
+fn mul_mat4(a: list, b: list) -> list:
+    let out = []
+    for col in 0..4:
+        for row in 0..4:
+            let s = 0.0
+            for k in 0..4:
+                s = s + a[k * 4 + row] * b[col * 4 + k]
+            out.push(s)
+    return out
+
+pub fn node_transform_world(data: map, node_idx: i64) -> list:
+    let nodes = data["nodes"]
+    let parents = data["node_parents"]
+    if node_idx < 0 or node_idx >= len(nodes):
+        raise "cgltf: node index out of range"
+    let wm = node_transform_local(nodes[node_idx])
+    let p = parents[node_idx]
+    let depth = 0
+    while p >= 0:
+        depth = depth + 1
+        if depth > MAX_NODE_DEPTH:
+            raise "cgltf: node hierarchy cycle or depth limit exceeded"
+        let pm = node_transform_local(nodes[p])
+        wm = mul_mat4(pm, wm)
+        p = parents[p]
+    return wm
+
+pub fn num_components(type_name: str) -> i64 = accessor.num_components(type_name)
+pub fn component_size(comp_type: i64) -> i64 = accessor.component_size(comp_type)
+pub fn calc_size(type_name: str, comp_type: i64) -> i64 = accessor.calc_size(type_name, comp_type)
+pub fn accessor_read_float(data: map, accessor_idx: i64, index: i64) -> list = accessor.read_float(data, accessor_idx, index)
+pub fn accessor_read_uint(data: map, accessor_idx: i64, index: i64) -> list = accessor.read_uint(data, accessor_idx, index)
+pub fn accessor_read_index(data: map, accessor_idx: i64, index: i64) -> i64 = accessor.read_index(data, accessor_idx, index)
+pub fn accessor_unpack_floats(data: map, accessor_idx: i64) -> list = accessor.unpack_floats(data, accessor_idx)
+pub fn accessor_unpack_indices(data: map, accessor_idx: i64) -> list = accessor.unpack_indices(data, accessor_idx)

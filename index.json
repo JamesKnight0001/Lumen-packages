@@ -117,6 +117,15 @@
       "files": ["src/lib.lm", "src/types.lm", "src/draw.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/render.lm"],
       "sha256": "d1232c3a4ae9d55c05aa4dc3d4aee0c0f4fa4e5c7739ec570d7cf7964339e488",
       "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
+    },
+    {
+      "name": "cgltf",
+      "version": "0.1.0",
+      "description": "Pure Lumen glTF 2.0 and GLB binary parser, validator, buffer/accessor reader, and node transform evaluator ported from cgltf v1.15",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/accessor.lm"],
+      "sha256": "9ad01d9af36907128f7a853926cd1a728966197997cca4bbbc0789a7c2c8c014",
+      "keywords": ["gltf", "glb", "3d", "mesh", "parser", "cgltf"]
     }
   ]
 }

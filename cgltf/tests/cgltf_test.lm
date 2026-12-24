@@ -1,0 +1,163 @@
+import bits
+import bytes
+import cgltf
+
+const RICH_GLB_HEX = "676c54460200000000030000a40200004a534f4e7b226173736574223a7b2276657273696f6e223a22322e30227d2c2262756666657273223a5b7b22627974654c656e677468223a36347d5d2c226275666665725669657773223a5b7b22627566666572223a302c22627974654f6666736574223a302c22627974654c656e677468223a33367d2c7b22627566666572223a302c22627974654f6666736574223a33362c22627974654c656e677468223a31327d2c7b22627566666572223a302c22627974654f6666736574223a34382c22627974654c656e677468223a327d2c7b22627566666572223a302c22627974654f6666736574223a35322c22627974654c656e677468223a31327d5d2c226163636573736f7273223a5b7b2262756666657256696577223a302c22636f6d706f6e656e7454797065223a353132362c22636f756e74223a332c2274797065223a2256454333222c22737061727365223a7b22636f756e74223a312c22696e6469636573223a7b2262756666657256696577223a322c22636f6d706f6e656e7454797065223a353132337d2c2276616c756573223a7b2262756666657256696577223a337d7d7d2c7b2262756666657256696577223a312c22636f6d706f6e656e7454797065223a353132312c226e6f726d616c697a6564223a747275652c22636f756e74223a332c2274797065223a2256454334227d5d2c226e6f646573223a5b7b226368696c6472656e223a5b315d2c227472616e736c6174696f6e223a5b31302e302c302e302c302e305d2c22726f746174696f6e223a5b302e302c302e37303731303637382c302e302c302e37303731303637385d2c227363616c65223a5b322e302c322e302c322e305d7d2c7b227472616e736c6174696f6e223a5b312e302c322e302c332e305d2c227363616c65223a5b302e352c312e302c312e355d7d5d7d204000000042494e00000000000000000000000000000000400000000000000000000000000000404000000000ff0080ff00ff40807f7fffff0100000000001041000000410000e040"
+
+fn near(a, b, eps) -> bool:
+    let d = float(a) - float(b)
+    if d < 0.0:
+        d = -d
+    return d <= float(eps)
+
+fn push_u32_le(buf, v: i64):
+    bytes.buf_push(buf, v & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 24) & 255)
+
+fn push_f32_le(buf, x):
+    push_u32_le(buf, bits.f32_to_u32(float(x)))
+
+@test
+fn test_gltf_json_and_base64():
+    let gltf_json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"lumen-test\"},\"buffers\":[{\"byteLength\":42,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIA\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"nodes\":[{\"mesh\":0,\"translation\":[1,2,3]}]}"
+    let d = cgltf.parse_json(gltf_json)
+    cgltf.load_buffers(d)
+    assert(cgltf.validate(d))
+    assert(d["file_type"] == "gltf")
+    let pos = cgltf.accessor_unpack_floats(d, 0)
+    assert(len(pos) == 9)
+    assert(near(pos[3], 1.0, 0.0001))
+    assert(near(pos[7], 1.0, 0.0001))
+    let idx = cgltf.accessor_unpack_indices(d, 1)
+    assert(len(idx) == 3 and idx[0] == 0 and idx[1] == 1 and idx[2] == 2)
+    let wm = cgltf.node_transform_world(d, 0)
+    assert(near(wm[12], 1.0, 0.0001) and near(wm[13], 2.0, 0.0001) and near(wm[14], 3.0, 0.0001))
+
+@test
+fn test_glb_sparse_norm_and_world_mat():
+    # Exact values from compiled jkuhlmann/cgltf v1.15 (360db1a95480fe102ae9c69b27c5d101167ff5ba)
+    let d = cgltf.parse(bytes.from_hex(RICH_GLB_HEX))
+    cgltf.load_buffers(d)
+    assert(cgltf.validate(d))
+    assert(d["file_type"] == "glb")
+
+    let p_all = cgltf.accessor_unpack_floats(d, 0)
+    assert(near(p_all[3], 9.0, 0.001) and near(p_all[4], 8.0, 0.001) and near(p_all[5], 7.0, 0.001))
+    assert(near(p_all[7], 3.0, 0.001))
+
+    let c1 = cgltf.accessor_read_float(d, 1, 1)
+    assert(near(c1[0], 0.0, 0.0001))
+    assert(near(c1[1], 1.0, 0.0001))
+    assert(near(c1[2], 0.250980, 0.0001))
+    assert(near(c1[3], 0.501961, 0.0001))
+
+    let wm = cgltf.node_transform_world(d, 1)
+    let expected = [0.0, 0.0, -1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 16.0, 4.0, -2.0, 1.0]
+    for i in 0..16:
+        assert(near(wm[i], expected[i], 0.0001))
+
+    assert(cgltf.calc_size("MAT2", cgltf.COMP_R_8U) == 8)
+    assert(cgltf.calc_size("MAT3", cgltf.COMP_R_8U) == 12)
+    assert(cgltf.calc_size("MAT3", cgltf.COMP_R_16U) == 24)
+    assert(cgltf.decode_uri("dir/my%20mesh%21.bin") == "dir/my mesh!.bin")
+
+@test
+fn test_large_glb_and_hostile_inputs():
+    # Build a 200-vertex / 600-index GLB in memory
+    let vcount = 200
+    let icount = 600
+    let bin_buf = bytes.buf_new()
+    for i in 0..vcount:
+        push_f32_le(bin_buf, float(i) * 0.1)
+        push_f32_le(bin_buf, float(i % 7) * 0.5)
+        push_f32_le(bin_buf, float(i % 13) * 0.25)
+    for i in 0..icount:
+        let v = i % vcount
+        bytes.buf_push(bin_buf, v & 255)
+        bytes.buf_push(bin_buf, (v >> 8) & 255)
+    let bin = bytes.buf_to_bytes(bin_buf)
+    bytes.buf_free(bin_buf)
+    let blen = len(bin)
+    let jstr = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":" + str(blen) + "}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":2400},{\"buffer\":0,\"byteOffset\":2400,\"byteLength\":1200}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":200,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":600,\"type\":\"SCALAR\"}]}"
+    let jb = bytes.from_str(jstr)
+    let jpad = (4 - (len(jb) % 4)) % 4
+    let jlen = len(jb) + jpad
+    let total = 12 + 8 + jlen + 8 + blen
+    let g = bytes.buf_new()
+    push_u32_le(g, cgltf.GLB_MAGIC)
+    push_u32_le(g, 2)
+    push_u32_le(g, total)
+    push_u32_le(g, jlen)
+    push_u32_le(g, cgltf.GLB_CHUNK_JSON)
+    for b in jb:
+        bytes.buf_push(g, b)
+    for _ in 0..jpad:
+        bytes.buf_push(g, 32)
+    push_u32_le(g, blen)
+    push_u32_le(g, cgltf.GLB_CHUNK_BIN)
+    for b in bin:
+        bytes.buf_push(g, b)
+    let glb = bytes.buf_to_bytes(g)
+    bytes.buf_free(g)
+
+    let ld = cgltf.parse(glb)
+    cgltf.load_buffers(ld)
+    assert(cgltf.validate(ld))
+    let verts = cgltf.accessor_unpack_floats(ld, 0)
+    let idxs = cgltf.accessor_unpack_indices(ld, 1)
+    assert(len(verts) == 600 and len(idxs) == 600)
+    assert(near(verts[597], 19.9, 0.001))
+    assert(idxs[599] == 199)
+
+    # Hostile / invalid inputs
+    let bad_empty = false
+    try:
+        cgltf.parse([])
+    catch e:
+        bad_empty = true
+    assert(bad_empty)
+
+    let bad_ver = false
+    try:
+        cgltf.parse([0x67, 0x6c, 0x54, 0x46, 1, 0, 0, 0, 20, 0, 0, 0])
+    catch e:
+        bad_ver = true
+    assert(bad_ver)
+
+    let bad_trunc = false
+    try:
+        cgltf.parse([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 200, 0, 0, 0])
+    catch e:
+        bad_trunc = true
+    assert(bad_trunc)
+
+    let bad_json = false
+    try:
+        cgltf.parse_json("{not valid json")
+    catch e:
+        bad_json = true
+    assert(bad_json)
+
+    let bad_b64 = false
+    try:
+        cgltf.load_buffer_base64("!!!@@@")
+    catch e:
+        bad_b64 = true
+    assert(bad_b64)
+
+    let bad_cycle = false
+    try:
+        let cd = cgltf.parse_json("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{\"children\":[0]}]}")
+        cgltf.validate(cd)
+    catch e:
+        bad_cycle = true
+    assert(bad_cycle)
+
+    let bad_acc = false
+    try:
+        cgltf.accessor_read_float(ld, 99, 0)
+    catch e:
+        bad_acc = true
+    assert(bad_acc)
