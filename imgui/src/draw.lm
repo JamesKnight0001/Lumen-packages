@@ -1,0 +1,270 @@
+import math
+import .types
+
+const MAX_VTX = 200000
+const MAX_IDX = 600000
+const MAX_CMDS = 16384
+const PI = 3.141592653589793
+
+pub fn draw_list_new(white_u, white_v) -> map:
+    return {
+        "cmds": [],
+        "vtx": [],
+        "idx": [],
+        "clip_stack": [],
+        "tex_stack": [0],
+        "white_u": float(white_u),
+        "white_v": float(white_v),
+        "cur_clip": types.rect(0.0, 0.0, 16384.0, 16384.0),
+        "cur_tex": 0,
+    }
+
+pub fn draw_list_clear(dl: map, white_u, white_v):
+    dl["cmds"] = []
+    dl["vtx"] = []
+    dl["idx"] = []
+    dl["clip_stack"] = []
+    dl["tex_stack"] = [0]
+    dl["white_u"] = float(white_u)
+    dl["white_v"] = float(white_v)
+    dl["cur_clip"] = types.rect(0.0, 0.0, 16384.0, 16384.0)
+    dl["cur_tex"] = 0
+
+pub fn push_clip_rect(dl: map, r: map, intersect: bool):
+    let cr = r
+    if intersect and len(dl["clip_stack"]) > 0:
+        cr = types.rect_clip(dl["cur_clip"], r)
+    dl["clip_stack"].push(cr)
+    dl["cur_clip"] = cr
+
+pub fn pop_clip_rect(dl: map):
+    let st = dl["clip_stack"]
+    if len(st) == 0:
+        return
+    st.pop()
+    if len(st) > 0:
+        dl["cur_clip"] = st[len(st) - 1]
+    else:
+        dl["cur_clip"] = types.rect(0.0, 0.0, 16384.0, 16384.0)
+
+pub fn push_texture_id(dl: map, tex_id: i64):
+    dl["tex_stack"].push(tex_id)
+    dl["cur_tex"] = tex_id
+
+pub fn pop_texture_id(dl: map):
+    let st = dl["tex_stack"]
+    if len(st) <= 1:
+        return
+    st.pop()
+    dl["cur_tex"] = st[len(st) - 1]
+
+fn ensure_cmd(dl: map) -> map:
+    let cmds = dl["cmds"]
+    let cr = dl["cur_clip"]
+    let tex = dl["cur_tex"]
+    if len(cmds) > 0:
+        let last = cmds[len(cmds) - 1]
+        let lc = last["clip_rect"]
+        if last["tex_id"] == tex and lc["x0"] == cr["x0"] and lc["y0"] == cr["y0"] and lc["x1"] == cr["x1"] and lc["y1"] == cr["y1"]:
+            return last
+    if len(cmds) >= MAX_CMDS:
+        raise "imgui: draw command limit exceeded"
+    let cmd = {
+        "clip_rect": {"x0": cr["x0"], "y0": cr["y0"], "x1": cr["x1"], "y1": cr["y1"]},
+        "tex_id": tex,
+        "idx_offset": len(dl["idx"]),
+        "elem_count": 0,
+    }
+    cmds.push(cmd)
+    return cmd
+
+fn push_vtx(dl: map, x, y, u, v, col: i64) -> i64:
+    let vtx = dl["vtx"]
+    if len(vtx) >= MAX_VTX:
+        raise "imgui: draw vertex limit exceeded"
+    let id = len(vtx)
+    vtx.push([float(x), float(y), float(u), float(v), col])
+    return id
+
+fn push_tri(dl: map, cmd: map, a: i64, b: i64, c: i64):
+    let idx = dl["idx"]
+    if len(idx) + 3 > MAX_IDX:
+        raise "imgui: draw index limit exceeded"
+    idx.push(a)
+    idx.push(b)
+    idx.push(c)
+    cmd["elem_count"] = cmd["elem_count"] + 3
+
+pub fn add_rect_filled_multicolor(dl: map, x0, y0, x1, y1, col_tl: i64, col_tr: i64, col_br: i64, col_bl: i64):
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return
+    let cmd = ensure_cmd(dl)
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let i0 = push_vtx(dl, fx0, fy0, wu, wv, col_tl)
+    let i1 = push_vtx(dl, fx1, fy0, wu, wv, col_tr)
+    let i2 = push_vtx(dl, fx1, fy1, wu, wv, col_br)
+    let i3 = push_vtx(dl, fx0, fy1, wu, wv, col_bl)
+    push_tri(dl, cmd, i0, i1, i2)
+    push_tri(dl, cmd, i0, i2, i3)
+
+pub fn add_rect_filled(dl: map, x0, y0, x1, y1, col: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    add_rect_filled_multicolor(dl, x0, y0, x1, y1, col, col, col, col)
+
+pub fn add_rect(dl: map, x0, y0, x1, y1, col: i64, thickness):
+    if ((col >> 24) & 255) == 0:
+        return
+    let th = float(thickness)
+    if th <= 0.0:
+        return
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return
+    add_rect_filled(dl, fx0, fy0, fx1, fy0 + th, col)
+    add_rect_filled(dl, fx0, fy1 - th, fx1, fy1, col)
+    add_rect_filled(dl, fx0, fy0 + th, fx0 + th, fy1 - th, col)
+    add_rect_filled(dl, fx1 - th, fy0 + th, fx1, fy1 - th, col)
+
+pub fn add_quad_uv(dl: map, x0, y0, x1, y1, u0, v0, u1, v1, col: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return
+    let cmd = ensure_cmd(dl)
+    let i0 = push_vtx(dl, fx0, fy0, u0, v0, col)
+    let i1 = push_vtx(dl, fx1, fy0, u1, v0, col)
+    let i2 = push_vtx(dl, fx1, fy1, u1, v1, col)
+    let i3 = push_vtx(dl, fx0, fy1, u0, v1, col)
+    push_tri(dl, cmd, i0, i1, i2)
+    push_tri(dl, cmd, i0, i2, i3)
+
+pub fn add_image(dl: map, tex_id: i64, x0, y0, x1, y1, u0, v0, u1, v1, col: i64):
+    push_texture_id(dl, tex_id)
+    add_quad_uv(dl, x0, y0, x1, y1, u0, v0, u1, v1, col)
+    pop_texture_id(dl)
+
+pub fn add_triangle_filled(dl: map, ax, ay, bx, by, cx, cy, col: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    let cmd = ensure_cmd(dl)
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let i0 = push_vtx(dl, ax, ay, wu, wv, col)
+    let i1 = push_vtx(dl, bx, by, wu, wv, col)
+    let i2 = push_vtx(dl, cx, cy, wu, wv, col)
+    push_tri(dl, cmd, i0, i1, i2)
+
+pub fn add_line(dl: map, x0, y0, x1, y1, col: i64, thickness):
+    if ((col >> 24) & 255) == 0:
+        return
+    let th = float(thickness)
+    if th <= 0.0:
+        return
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    let dx = fx1 - fx0
+    let dy = fy1 - fy0
+    let dist = math.sqrt(dx * dx + dy * dy)
+    if dist < 0.0001:
+        return
+    let nx = (-dy / dist) * (th * 0.5)
+    let ny = (dx / dist) * (th * 0.5)
+    let cmd = ensure_cmd(dl)
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let i0 = push_vtx(dl, fx0 + nx, fy0 + ny, wu, wv, col)
+    let i1 = push_vtx(dl, fx1 + nx, fy1 + ny, wu, wv, col)
+    let i2 = push_vtx(dl, fx1 - nx, fy1 - ny, wu, wv, col)
+    let i3 = push_vtx(dl, fx0 - nx, fy0 - ny, wu, wv, col)
+    push_tri(dl, cmd, i0, i1, i2)
+    push_tri(dl, cmd, i0, i2, i3)
+
+pub fn add_polyline(dl: map, points: list, col: i64, closed: bool, thickness):
+    let n = len(points)
+    if n < 2:
+        return
+    let limit = n - 1
+    if closed:
+        limit = n
+    for i in 0..limit:
+        let p0 = points[i]
+        let p1 = points[(i + 1) % n]
+        add_line(dl, p0["x"], p0["y"], p1["x"], p1["y"], col, thickness)
+
+pub fn add_convex_poly_filled(dl: map, points: list, col: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    let n = len(points)
+    if n < 3:
+        return
+    let cmd = ensure_cmd(dl)
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let base = push_vtx(dl, points[0]["x"], points[0]["y"], wu, wv, col)
+    let prev = push_vtx(dl, points[1]["x"], points[1]["y"], wu, wv, col)
+    for i in 2..n:
+        let cur = push_vtx(dl, points[i]["x"], points[i]["y"], wu, wv, col)
+        push_tri(dl, cmd, base, prev, cur)
+        prev = cur
+
+pub fn add_circle_filled(dl: map, cx, cy, radius, col: i64, num_segments: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    let r = float(radius)
+    if r <= 0.0:
+        return
+    let segs = types.clamp_i(num_segments, 6, 128)
+    let cmd = ensure_cmd(dl)
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let fcx = float(cx)
+    let fcy = float(cy)
+    let center = push_vtx(dl, fcx, fcy, wu, wv, col)
+    let first = -1
+    let prev = -1
+    for i in 0..segs:
+        let ang = (float(i) / float(segs)) * 2.0 * PI
+        let vx = fcx + math.cos(ang) * r
+        let vy = fcy + math.sin(ang) * r
+        let cur = push_vtx(dl, vx, vy, wu, wv, col)
+        if first < 0:
+            first = cur
+        else:
+            push_tri(dl, cmd, center, prev, cur)
+        prev = cur
+    push_tri(dl, cmd, center, prev, first)
+
+pub fn add_circle(dl: map, cx, cy, radius, col: i64, num_segments: i64, thickness):
+    let r = float(radius)
+    if r <= 0.0:
+        return
+    let segs = types.clamp_i(num_segments, 6, 128)
+    let pts = []
+    let fcx = float(cx)
+    let fcy = float(cy)
+    for i in 0..segs:
+        let ang = (float(i) / float(segs)) * 2.0 * PI
+        pts.push(types.vec2(fcx + math.cos(ang) * r, fcy + math.sin(ang) * r))
+    add_polyline(dl, pts, col, true, thickness)
+
+pub fn draw_list_stats(dl: map) -> map:
+    return {
+        "cmd_count": len(dl["cmds"]),
+        "vtx_count": len(dl["vtx"]),
+        "idx_count": len(dl["idx"]),
+    }

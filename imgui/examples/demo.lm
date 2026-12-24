@@ -1,0 +1,38 @@
+import imgui as ig
+
+fn main():
+    let ctx = ig.create_context()
+    ig.set_display_size(ctx, 320, 200)
+
+    ig.new_frame(ctx)
+    ig.set_next_window_pos(ctx, 12, 12, ig.COND_ALWAYS)
+    ig.set_next_window_size(ctx, 296, 176, ig.COND_ALWAYS)
+    if ig.begin_window(ctx, "Lumen ImGui Demo", ig.WIN_MENU_BAR):
+        if ig.begin_menu_bar(ctx):
+            if ig.begin_menu(ctx, "File"):
+                ig.menu_item(ctx, "Quit", "Ctrl+Q", false)
+                ig.end_menu(ctx)
+            ig.end_menu_bar(ctx)
+        ig.text(ctx, "Hello from pure Lumen ImGui!")
+        ig.button(ctx, "Action")
+        let chk = ig.checkbox(ctx, "Enabled", true)
+        let sl = ig.slider_float(ctx, "Gain", 0.5, 0.0, 1.0)
+        ig.progress_bar(ctx, sl["value"], "50%")
+        if ig.begin_table(ctx, "metrics", 2, ig.TABLE_BORDERS | ig.TABLE_ROW_BG):
+            ig.table_setup_column(ctx, "Key")
+            ig.table_setup_column(ctx, "Value")
+            ig.table_headers_row(ctx)
+            ig.table_next_row(ctx)
+            ig.table_next_column(ctx)
+            ig.text(ctx, "Enabled")
+            ig.table_next_column(ctx)
+            ig.text(ctx, str(chk["value"]))
+            ig.end_table(ctx)
+    ig.end_window(ctx)
+
+    let dd = ig.render(ctx)
+    let fb = ig.framebuffer_new(320, 200, ig.col32(18, 22, 28, 255))
+    ig.render_draw_data(fb, dd, ctx["atlas"], {})
+    let bmp = ig.to_bmp(fb)
+    let png = ig.to_png(fb)
+    print(f"vtx={dd['total_vtx']} idx={dd['total_idx']} bmp_bytes={len(bmp)} png_bytes={len(png)} fnv={ig.framebuffer_fnv1a(fb)}")

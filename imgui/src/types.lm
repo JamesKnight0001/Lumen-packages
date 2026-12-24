@@ -1,0 +1,377 @@
+import bytes
+import math
+
+# Dear ImGui v1.92.9b color indices (ImGuiCol_)
+pub const COL_TEXT = 0
+pub const COL_TEXT_DISABLED = 1
+pub const COL_WINDOW_BG = 2
+pub const COL_CHILD_BG = 3
+pub const COL_POPUP_BG = 4
+pub const COL_BORDER = 5
+pub const COL_BORDER_SHADOW = 6
+pub const COL_FRAME_BG = 7
+pub const COL_FRAME_BG_HOVERED = 8
+pub const COL_FRAME_BG_ACTIVE = 9
+pub const COL_TITLE_BG = 10
+pub const COL_TITLE_BG_ACTIVE = 11
+pub const COL_TITLE_BG_COLLAPSED = 12
+pub const COL_MENU_BAR_BG = 13
+pub const COL_SCROLLBAR_BG = 14
+pub const COL_SCROLLBAR_GRAB = 15
+pub const COL_SCROLLBAR_GRAB_HOVERED = 16
+pub const COL_SCROLLBAR_GRAB_ACTIVE = 17
+pub const COL_CHECK_MARK = 18
+pub const COL_SLIDER_GRAB = 19
+pub const COL_SLIDER_GRAB_ACTIVE = 20
+pub const COL_BUTTON = 21
+pub const COL_BUTTON_HOVERED = 22
+pub const COL_BUTTON_ACTIVE = 23
+pub const COL_HEADER = 24
+pub const COL_HEADER_HOVERED = 25
+pub const COL_HEADER_ACTIVE = 26
+pub const COL_SEPARATOR = 27
+pub const COL_SEPARATOR_HOVERED = 28
+pub const COL_SEPARATOR_ACTIVE = 29
+pub const COL_RESIZE_GRIP = 30
+pub const COL_RESIZE_GRIP_HOVERED = 31
+pub const COL_RESIZE_GRIP_ACTIVE = 32
+pub const COL_INPUT_TEXT_CURSOR = 33
+pub const COL_TABLE_HEADER_BG = 34
+pub const COL_TABLE_BORDER_STRONG = 35
+pub const COL_TABLE_BORDER_LIGHT = 36
+pub const COL_TABLE_ROW_BG = 37
+pub const COL_TABLE_ROW_BG_ALT = 38
+pub const COL_TEXT_SELECTED_BG = 39
+pub const COL_PLOT_HISTOGRAM = 40
+pub const COL_COUNT = 41
+
+# Window flags (bitmask subset matching ImGuiWindowFlags_)
+pub const WIN_NONE = 0
+pub const WIN_NO_TITLE_BAR = 1
+pub const WIN_NO_RESIZE = 2
+pub const WIN_NO_MOVE = 4
+pub const WIN_NO_SCROLLBAR = 8
+pub const WIN_NO_COLLAPSE = 32
+pub const WIN_AUTO_RESIZE = 64
+pub const WIN_NO_BACKGROUND = 128
+pub const WIN_MENU_BAR = 1024
+pub const WIN_HORIZONTAL_SCROLLBAR = 2048
+pub const WIN_CHILD = 16777216
+pub const WIN_POPUP = 67108864
+
+# SetNextWindowCond
+pub const COND_ALWAYS = 1
+pub const COND_ONCE = 2
+pub const COND_FIRST_USE_EVER = 4
+
+# TreeNode flags
+pub const TREE_NONE = 0
+pub const TREE_SELECTED = 1
+pub const TREE_FRAMED = 2
+pub const TREE_DEFAULT_OPEN = 32
+pub const TREE_LEAF = 256
+
+# Table flags
+pub const TABLE_NONE = 0
+pub const TABLE_RESIZABLE = 1
+pub const TABLE_ROW_BG = 64
+pub const TABLE_BORDERS_INNER_H = 128
+pub const TABLE_BORDERS_OUTER_H = 256
+pub const TABLE_BORDERS_INNER_V = 512
+pub const TABLE_BORDERS_OUTER_V = 1024
+pub const TABLE_BORDERS_H = 384
+pub const TABLE_BORDERS_V = 1536
+pub const TABLE_BORDERS = 1920
+
+# Key codes (compact subset)
+pub const KEY_TAB = 512
+pub const KEY_LEFT_ARROW = 513
+pub const KEY_RIGHT_ARROW = 514
+pub const KEY_UP_ARROW = 515
+pub const KEY_DOWN_ARROW = 516
+pub const KEY_HOME = 519
+pub const KEY_END = 520
+pub const KEY_DELETE = 522
+pub const KEY_BACKSPACE = 523
+pub const KEY_ENTER = 525
+pub const KEY_ESCAPE = 526
+
+# Mouse buttons
+pub const MOUSE_LEFT = 0
+pub const MOUSE_RIGHT = 1
+pub const MOUSE_MIDDLE = 2
+
+# InputText flags
+pub const INPUT_NONE = 0
+pub const INPUT_READ_ONLY = 16384
+pub const INPUT_PASSWORD = 16
+
+pub fn vec2(x, y) -> map:
+    return {"x": float(x), "y": float(y)}
+
+pub fn vec4(x, y, z, w) -> map:
+    return {"x": float(x), "y": float(y), "z": float(z), "w": float(w)}
+
+pub fn rect(x0, y0, x1, y1) -> map:
+    return {"x0": float(x0), "y0": float(y0), "x1": float(x1), "y1": float(y1)}
+
+pub fn rect_contains(r: map, px, py) -> bool:
+    let x = float(px)
+    let y = float(py)
+    return x >= r["x0"] and x < r["x1"] and y >= r["y0"] and y < r["y1"]
+
+pub fn rect_clip(a: map, b: map) -> map:
+    let x0 = a["x0"]
+    if b["x0"] > x0:
+        x0 = b["x0"]
+    let y0 = a["y0"]
+    if b["y0"] > y0:
+        y0 = b["y0"]
+    let x1 = a["x1"]
+    if b["x1"] < x1:
+        x1 = b["x1"]
+    let y1 = a["y1"]
+    if b["y1"] < y1:
+        y1 = b["y1"]
+    if x1 < x0:
+        x1 = x0
+    if y1 < y0:
+        y1 = y0
+    return {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+
+pub fn clamp_f(v, lo, hi) -> f64:
+    let x = float(v)
+    let a = float(lo)
+    let b = float(hi)
+    if x < a:
+        return a
+    if x > b:
+        return b
+    return x
+
+pub fn clamp_i(v: i64, lo: i64, hi: i64) -> i64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+pub fn min_f(a, b) -> f64:
+    let fa = float(a)
+    let fb = float(b)
+    if fa < fb:
+        return fa
+    return fb
+
+pub fn max_f(a, b) -> f64:
+    let fa = float(a)
+    let fb = float(b)
+    if fa > fb:
+        return fa
+    return fb
+
+pub fn col32(r: i64, g: i64, b: i64, a: i64) -> i64:
+    let rr = clamp_i(r, 0, 255)
+    let gg = clamp_i(g, 0, 255)
+    let bb = clamp_i(b, 0, 255)
+    let aa = clamp_i(a, 0, 255)
+    return rr | (gg << 8) | (bb << 16) | (aa << 24)
+
+pub fn color_float4_to_u32(c: map) -> i64:
+    # Matches IM_F32_TO_INT8_SAT: (int)(ImSaturate(v) * 255.0f + 0.5f)
+    let r = int(clamp_f(c["x"], 0.0, 1.0) * 255.0 + 0.5)
+    let g = int(clamp_f(c["y"], 0.0, 1.0) * 255.0 + 0.5)
+    let b = int(clamp_f(c["z"], 0.0, 1.0) * 255.0 + 0.5)
+    let a = int(clamp_f(c["w"], 0.0, 1.0) * 255.0 + 0.5)
+    return col32(r, g, b, a)
+
+pub fn color_u32_to_float4(c: i64) -> map:
+    let s = 1.0 / 255.0
+    return {
+        "x": float(c & 255) * s,
+        "y": float((c >> 8) & 255) * s,
+        "z": float((c >> 16) & 255) * s,
+        "w": float((c >> 24) & 255) * s,
+    }
+
+pub fn color_with_alpha(c: i64, alpha_scale) -> i64:
+    let a = int(clamp_f(float((c >> 24) & 255) * float(alpha_scale), 0.0, 255.0) + 0.5)
+    return (c & 0x00FFFFFF) | (a << 24)
+
+pub fn color_lerp(a: map, b: map, t) -> map:
+    let ft = float(t)
+    return {
+        "x": a["x"] + (b["x"] - a["x"]) * ft,
+        "y": a["y"] + (b["y"] - a["y"]) * ft,
+        "z": a["z"] + (b["z"] - a["z"]) * ft,
+        "w": a["w"] + (b["w"] - a["w"]) * ft,
+    }
+
+# Exact CRC32C (Castagnoli, poly 0x82F63B78) matching Dear ImGui v1.92.9b ImHashStr/ImHashData
+fn crc32c_step(crc: i64, byte_val: i64) -> i64:
+    let c = (crc ^ (byte_val & 255)) & 0xFFFFFFFF
+    for _ in 0..8:
+        if (c & 1) != 0:
+            c = ((c >> 1) ^ 0x82F63B78) & 0xFFFFFFFF
+        else:
+            c = (c >> 1) & 0xFFFFFFFF
+    return c
+
+pub fn hash_str(s: str, seed: i64) -> i64:
+    let s_inv = (~seed) & 0xFFFFFFFF
+    let crc = s_inv
+    let bs = bytes.from_str(s)
+    let n = len(bs)
+    let i = 0
+    while i < n:
+        let b = bs[i]
+        if b == 35 and i + 2 < n and bs[i + 1] == 35 and bs[i + 2] == 35:
+            crc = s_inv
+            i = i + 3
+            continue
+        crc = crc32c_step(crc, b)
+        i = i + 1
+    return (~crc) & 0xFFFFFFFF
+
+pub fn hash_int(v: i64, seed: i64) -> i64:
+    let crc = (~seed) & 0xFFFFFFFF
+    crc = crc32c_step(crc, v & 255)
+    crc = crc32c_step(crc, (v >> 8) & 255)
+    crc = crc32c_step(crc, (v >> 16) & 255)
+    crc = crc32c_step(crc, (v >> 24) & 255)
+    return (~crc) & 0xFFFFFFFF
+
+pub fn find_rendered_text_end(label: str) -> str:
+    # Strip trailing "##..." or "###..." display hidden suffix
+    let idx = label.find("##")
+    if idx >= 0:
+        return label[0:idx]
+    return label
+
+pub fn style_dark() -> map:
+    let colors = []
+    for _ in 0..COL_COUNT:
+        colors.push(vec4(0.0, 0.0, 0.0, 1.0))
+
+    # Exact values from Dear ImGui v1.92.9b imgui_draw.cpp StyleColorsDark
+    colors[COL_TEXT] = vec4(1.00, 1.00, 1.00, 1.00)
+    colors[COL_TEXT_DISABLED] = vec4(0.50, 0.50, 0.50, 1.00)
+    colors[COL_WINDOW_BG] = vec4(0.06, 0.06, 0.06, 0.94)
+    colors[COL_CHILD_BG] = vec4(0.00, 0.00, 0.00, 0.00)
+    colors[COL_POPUP_BG] = vec4(0.08, 0.08, 0.08, 0.94)
+    colors[COL_BORDER] = vec4(0.43, 0.43, 0.50, 0.50)
+    colors[COL_BORDER_SHADOW] = vec4(0.00, 0.00, 0.00, 0.00)
+    colors[COL_FRAME_BG] = vec4(0.16, 0.29, 0.48, 0.54)
+    colors[COL_FRAME_BG_HOVERED] = vec4(0.26, 0.59, 0.98, 0.40)
+    colors[COL_FRAME_BG_ACTIVE] = vec4(0.26, 0.59, 0.98, 0.67)
+    colors[COL_TITLE_BG] = vec4(0.04, 0.04, 0.04, 1.00)
+    colors[COL_TITLE_BG_ACTIVE] = vec4(0.16, 0.29, 0.48, 1.00)
+    colors[COL_TITLE_BG_COLLAPSED] = vec4(0.00, 0.00, 0.00, 0.51)
+    colors[COL_MENU_BAR_BG] = vec4(0.14, 0.14, 0.14, 1.00)
+    colors[COL_SCROLLBAR_BG] = vec4(0.02, 0.02, 0.02, 0.53)
+    colors[COL_SCROLLBAR_GRAB] = vec4(0.31, 0.31, 0.31, 1.00)
+    colors[COL_SCROLLBAR_GRAB_HOVERED] = vec4(0.41, 0.41, 0.41, 1.00)
+    colors[COL_SCROLLBAR_GRAB_ACTIVE] = vec4(0.51, 0.51, 0.51, 1.00)
+    colors[COL_CHECK_MARK] = vec4(0.26, 0.59, 0.98, 1.00)
+    colors[COL_SLIDER_GRAB] = vec4(0.24, 0.52, 0.88, 1.00)
+    colors[COL_SLIDER_GRAB_ACTIVE] = vec4(0.26, 0.59, 0.98, 1.00)
+    colors[COL_BUTTON] = vec4(0.26, 0.59, 0.98, 0.40)
+    colors[COL_BUTTON_HOVERED] = vec4(0.26, 0.59, 0.98, 1.00)
+    colors[COL_BUTTON_ACTIVE] = vec4(0.06, 0.53, 0.98, 1.00)
+    colors[COL_HEADER] = vec4(0.26, 0.59, 0.98, 0.31)
+    colors[COL_HEADER_HOVERED] = vec4(0.26, 0.59, 0.98, 0.80)
+    colors[COL_HEADER_ACTIVE] = vec4(0.26, 0.59, 0.98, 1.00)
+    colors[COL_SEPARATOR] = vec4(0.43, 0.43, 0.50, 0.50)
+    colors[COL_SEPARATOR_HOVERED] = vec4(0.10, 0.40, 0.75, 0.78)
+    colors[COL_SEPARATOR_ACTIVE] = vec4(0.10, 0.40, 0.75, 1.00)
+    colors[COL_RESIZE_GRIP] = vec4(0.26, 0.59, 0.98, 0.20)
+    colors[COL_RESIZE_GRIP_HOVERED] = vec4(0.26, 0.59, 0.98, 0.67)
+    colors[COL_RESIZE_GRIP_ACTIVE] = vec4(0.26, 0.59, 0.98, 0.95)
+    colors[COL_INPUT_TEXT_CURSOR] = vec4(1.00, 1.00, 1.00, 1.00)
+    colors[COL_TABLE_HEADER_BG] = vec4(0.19, 0.19, 0.20, 1.00)
+    colors[COL_TABLE_BORDER_STRONG] = vec4(0.31, 0.31, 0.35, 1.00)
+    colors[COL_TABLE_BORDER_LIGHT] = vec4(0.23, 0.23, 0.25, 1.00)
+    colors[COL_TABLE_ROW_BG] = vec4(0.00, 0.00, 0.00, 0.00)
+    colors[COL_TABLE_ROW_BG_ALT] = vec4(1.00, 1.00, 1.00, 0.06)
+    colors[COL_TEXT_SELECTED_BG] = vec4(0.26, 0.59, 0.98, 0.35)
+    colors[COL_PLOT_HISTOGRAM] = vec4(0.90, 0.70, 0.00, 1.00)
+
+    return {
+        "alpha": 1.0,
+        "window_padding": vec2(8.0, 8.0),
+        "window_border_size": 1.0,
+        "window_min_size": vec2(32.0, 32.0),
+        "child_border_size": 1.0,
+        "popup_border_size": 1.0,
+        "frame_padding": vec2(4.0, 3.0),
+        "frame_border_size": 0.0,
+        "item_spacing": vec2(8.0, 4.0),
+        "item_inner_spacing": vec2(4.0, 4.0),
+        "cell_padding": vec2(4.0, 2.0),
+        "indent_spacing": 21.0,
+        "scrollbar_size": 14.0,
+        "scrollbar_padding": 2.0,
+        "grab_min_size": 12.0,
+        "window_rounding": 0.0,
+        "frame_rounding": 0.0,
+        "colors": colors,
+    }
+
+pub fn style_light() -> map:
+    let st = style_dark()
+    let c = st["colors"]
+    c[COL_TEXT] = vec4(0.00, 0.00, 0.00, 1.00)
+    c[COL_TEXT_DISABLED] = vec4(0.60, 0.60, 0.60, 1.00)
+    c[COL_WINDOW_BG] = vec4(0.94, 0.94, 0.94, 1.00)
+    c[COL_POPUP_BG] = vec4(1.00, 1.00, 1.00, 0.98)
+    c[COL_BORDER] = vec4(0.00, 0.00, 0.00, 0.30)
+    c[COL_FRAME_BG] = vec4(1.00, 1.00, 1.00, 1.00)
+    c[COL_FRAME_BG_HOVERED] = vec4(0.26, 0.59, 0.98, 0.40)
+    c[COL_FRAME_BG_ACTIVE] = vec4(0.26, 0.59, 0.98, 0.67)
+    c[COL_TITLE_BG] = vec4(0.96, 0.96, 0.96, 1.00)
+    c[COL_TITLE_BG_ACTIVE] = vec4(0.82, 0.82, 0.82, 1.00)
+    c[COL_MENU_BAR_BG] = vec4(0.86, 0.86, 0.86, 1.00)
+    c[COL_SCROLLBAR_BG] = vec4(0.98, 0.98, 0.98, 0.53)
+    c[COL_SCROLLBAR_GRAB] = vec4(0.69, 0.69, 0.69, 0.80)
+    c[COL_SCROLLBAR_GRAB_HOVERED] = vec4(0.49, 0.49, 0.49, 0.80)
+    c[COL_SCROLLBAR_GRAB_ACTIVE] = vec4(0.49, 0.49, 0.49, 1.00)
+    c[COL_CHECK_MARK] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[COL_SLIDER_GRAB] = vec4(0.26, 0.59, 0.98, 0.78)
+    c[COL_SLIDER_GRAB_ACTIVE] = vec4(0.46, 0.54, 0.80, 0.60)
+    c[COL_BUTTON] = vec4(0.26, 0.59, 0.98, 0.40)
+    c[COL_BUTTON_HOVERED] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[COL_BUTTON_ACTIVE] = vec4(0.06, 0.53, 0.98, 1.00)
+    c[COL_HEADER] = vec4(0.26, 0.59, 0.98, 0.31)
+    c[COL_HEADER_HOVERED] = vec4(0.26, 0.59, 0.98, 0.80)
+    c[COL_HEADER_ACTIVE] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[COL_INPUT_TEXT_CURSOR] = vec4(0.00, 0.00, 0.00, 1.00)
+    c[COL_TABLE_HEADER_BG] = vec4(0.78, 0.87, 0.98, 1.00)
+    c[COL_TABLE_BORDER_STRONG] = vec4(0.57, 0.57, 0.64, 1.00)
+    c[COL_TABLE_BORDER_LIGHT] = vec4(0.68, 0.68, 0.74, 1.00)
+    c[COL_TABLE_ROW_BG_ALT] = vec4(0.30, 0.30, 0.30, 0.09)
+    return st
+
+pub fn format_float(v, precision: i64) -> str:
+    let x = float(v)
+    let neg = false
+    if x < 0.0:
+        neg = true
+        x = -x
+    let p = clamp_i(precision, 0, 6)
+    let scale = 1.0
+    for _ in 0..p:
+        scale = scale * 10.0
+    let scaled = int(x * scale + 0.5)
+    let iscale = int(scale)
+    let ipart = scaled / iscale
+    let fpart = scaled % iscale
+    let out = ""
+    if neg and scaled != 0:
+        out = "-"
+    out = out + str(ipart)
+    if p > 0:
+        let fs = str(fpart)
+        while len(fs) < p:
+            fs = "0" + fs
+        out = out + "." + fs
+    return out

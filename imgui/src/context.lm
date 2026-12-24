@@ -1,0 +1,441 @@
+import bytes
+import .types
+import .draw
+import .font
+
+const MAX_WINDOWS = 256
+const MAX_ID_STACK = 128
+const MAX_INPUT_QUEUE = 1024
+
+pub fn create_context() -> map:
+    let atlas = font.font_atlas_new()
+    font.add_font_default(atlas, 2)
+    font.build_atlas(atlas)
+    return {
+        "style": types.style_dark(),
+        "atlas": atlas,
+        "font_id": 0,
+        "display_size": types.vec2(800.0, 600.0),
+        "delta_time": 1.0 / 60.0,
+        "frame_count": 0,
+        # Input state
+        "mouse_pos": types.vec2(-1.0, -1.0),
+        "mouse_prev": types.vec2(-1.0, -1.0),
+        "mouse_delta": types.vec2(0.0, 0.0),
+        "mouse_down": [false, false, false],
+        "mouse_clicked": [false, false, false],
+        "mouse_released": [false, false, false],
+        "mouse_wheel": 0.0,
+        "mouse_wheel_h": 0.0,
+        "keys_down": {},
+        "keys_pressed": {},
+        "input_chars": [],
+        # Persistent UI state across frames
+        "windows": {},
+        "window_order": [],
+        "active_id": 0,
+        "active_id_window": "",
+        "hovered_id": 0,
+        "last_item_id": 0,
+        "last_item_hovered": false,
+        "last_item_active": false,
+        "last_item_rect": types.rect(0.0, 0.0, 0.0, 0.0),
+        "widget_state": {},
+        "open_popups": [],
+        # Per-frame transient state
+        "current_window_stack": [],
+        "frame_windows": [],
+        "next_win_pos": nil,
+        "next_win_pos_cond": 0,
+        "next_win_size": nil,
+        "next_win_size_cond": 0,
+        "style_color_stack": [],
+        "disabled_depth": 0,
+        "bg_draw_list": draw.draw_list_new(atlas["white_u"], atlas["white_v"]),
+        "fg_draw_list": draw.draw_list_new(atlas["white_u"], atlas["white_v"]),
+        "draw_data": {"valid": false, "cmd_lists": [], "total_vtx": 0, "total_idx": 0, "display_size": types.vec2(800.0, 600.0)},
+        "in_frame": false,
+    }
+
+pub fn set_display_size(ctx: map, w, h):
+    let fw = types.clamp_f(w, 1.0, 8192.0)
+    let fh = types.clamp_f(h, 1.0, 8192.0)
+    ctx["display_size"] = types.vec2(fw, fh)
+
+pub fn set_style(ctx: map, style: map):
+    ctx["style"] = style
+
+pub fn set_font_atlas(ctx: map, atlas: map):
+    if not atlas["built"]:
+        font.build_atlas(atlas)
+    ctx["atlas"] = atlas
+    ctx["font_id"] = 0
+
+pub fn set_font(ctx: map, font_id: i64):
+    ctx["font_id"] = font_id
+
+pub fn add_mouse_pos(ctx: map, x, y):
+    ctx["mouse_pos"] = types.vec2(x, y)
+
+pub fn add_mouse_button(ctx: map, button: i64, down: bool):
+    if button < 0 or button >= 3:
+        return
+    let was = ctx["mouse_down"][button]
+    ctx["mouse_down"][button] = down
+    if down and not was:
+        ctx["mouse_clicked"][button] = true
+    if (not down) and was:
+        ctx["mouse_released"][button] = true
+
+pub fn add_mouse_wheel(ctx: map, wheel_x, wheel_y):
+    ctx["mouse_wheel_h"] = ctx["mouse_wheel_h"] + float(wheel_x)
+    ctx["mouse_wheel"] = ctx["mouse_wheel"] + float(wheel_y)
+
+pub fn add_key_event(ctx: map, key: i64, down: bool):
+    let k = str(key)
+    let was = false
+    if ctx["keys_down"].has(k):
+        was = ctx["keys_down"][k]
+    ctx["keys_down"][k] = down
+    if down and not was:
+        ctx["keys_pressed"][k] = true
+
+pub fn add_input_char(ctx: map, codepoint: i64):
+    if codepoint < 32 or codepoint > 126:
+        return
+    if len(ctx["input_chars"]) >= MAX_INPUT_QUEUE:
+        return
+    ctx["input_chars"].push(codepoint)
+
+pub fn add_input_text(ctx: map, text: str):
+    let bs = bytes.from_str(text)
+    for i in 0..len(bs):
+        add_input_char(ctx, bs[i])
+
+pub fn is_mouse_down(ctx: map, button: i64) -> bool:
+    if button < 0 or button >= 3:
+        return false
+    return ctx["mouse_down"][button]
+
+pub fn is_mouse_clicked(ctx: map, button: i64) -> bool:
+    if button < 0 or button >= 3:
+        return false
+    return ctx["mouse_clicked"][button]
+
+pub fn is_mouse_released(ctx: map, button: i64) -> bool:
+    if button < 0 or button >= 3:
+        return false
+    return ctx["mouse_released"][button]
+
+pub fn is_key_pressed(ctx: map, key: i64) -> bool:
+    let k = str(key)
+    if ctx["keys_pressed"].has(k):
+        return ctx["keys_pressed"][k]
+    return false
+
+pub fn get_color_u32(ctx: map, col_idx: i64) -> i64:
+    let cols = ctx["style"]["colors"]
+    if col_idx < 0 or col_idx >= len(cols):
+        return types.col32(255, 255, 255, 255)
+    let alpha = ctx["style"]["alpha"]
+    if ctx["disabled_depth"] > 0:
+        alpha = alpha * 0.60
+    return types.color_with_alpha(types.color_float4_to_u32(cols[col_idx]), alpha)
+
+pub fn push_style_color(ctx: map, col_idx: i64, vec4_col: map):
+    let cols = ctx["style"]["colors"]
+    if col_idx < 0 or col_idx >= len(cols):
+        return
+    let prev = cols[col_idx]
+    ctx["style_color_stack"].push({"idx": col_idx, "prev": prev})
+    cols[col_idx] = vec4_col
+
+pub fn pop_style_color(ctx: map, count: i64):
+    let st = ctx["style_color_stack"]
+    let cols = ctx["style"]["colors"]
+    let n = count
+    if n < 0:
+        n = 1
+    for _ in 0..n:
+        if len(st) == 0:
+            return
+        let item = st.pop()
+        cols[item["idx"]] = item["prev"]
+
+pub fn get_font_size(ctx: map) -> f64:
+    return font.get_font(ctx["atlas"], ctx["font_id"])["font_size"]
+
+pub fn calc_text_size(ctx: map, text: str) -> map:
+    return font.atlas_calc_text_size(ctx["atlas"], ctx["font_id"], text)
+
+pub fn new_frame(ctx: map):
+    let atlas = ctx["atlas"]
+    if not atlas["built"]:
+        font.build_atlas(atlas)
+    ctx["frame_count"] = ctx["frame_count"] + 1
+    ctx["in_frame"] = true
+    ctx["hovered_id"] = 0
+    ctx["frame_windows"] = []
+    ctx["current_window_stack"] = []
+    ctx["mouse_delta"] = types.vec2(
+        ctx["mouse_pos"]["x"] - ctx["mouse_prev"]["x"],
+        ctx["mouse_pos"]["y"] - ctx["mouse_prev"]["y"],
+    )
+    draw.draw_list_clear(ctx["bg_draw_list"], atlas["white_u"], atlas["white_v"])
+    draw.draw_list_clear(ctx["fg_draw_list"], atlas["white_u"], atlas["white_v"])
+    let ds = ctx["display_size"]
+    let full = types.rect(0.0, 0.0, ds["x"], ds["y"])
+    draw.push_clip_rect(ctx["bg_draw_list"], full, false)
+    draw.push_clip_rect(ctx["fg_draw_list"], full, false)
+
+pub fn end_frame(ctx: map):
+    if not ctx["in_frame"]:
+        return
+    if len(ctx["current_window_stack"]) != 0:
+        raise "imgui: mismatched begin_window / end_window calls"
+    if not ctx["mouse_down"][0]:
+        ctx["active_id"] = 0
+    ctx["mouse_prev"] = types.vec2(ctx["mouse_pos"]["x"], ctx["mouse_pos"]["y"])
+    ctx["mouse_clicked"] = [false, false, false]
+    ctx["mouse_released"] = [false, false, false]
+    ctx["mouse_wheel"] = 0.0
+    ctx["mouse_wheel_h"] = 0.0
+    ctx["keys_pressed"] = {}
+    ctx["input_chars"] = []
+    ctx["in_frame"] = false
+
+pub fn render(ctx: map) -> map:
+    if ctx["in_frame"]:
+        end_frame(ctx)
+    let lists = []
+    let total_vtx = 0
+    let total_idx = 0
+
+    let bg = ctx["bg_draw_list"]
+    if len(bg["idx"]) > 0:
+        lists.push(bg)
+        total_vtx = total_vtx + len(bg["vtx"])
+        total_idx = total_idx + len(bg["idx"])
+
+    for name in ctx["frame_windows"]:
+        let win = ctx["windows"][name]
+        let dl = win["draw_list"]
+        if len(dl["idx"]) > 0:
+            lists.push(dl)
+            total_vtx = total_vtx + len(dl["vtx"])
+            total_idx = total_idx + len(dl["idx"])
+
+    let fg = ctx["fg_draw_list"]
+    if len(fg["idx"]) > 0:
+        lists.push(fg)
+        total_vtx = total_vtx + len(fg["vtx"])
+        total_idx = total_idx + len(fg["idx"])
+
+    let dd = {
+        "valid": true,
+        "cmd_lists": lists,
+        "total_vtx": total_vtx,
+        "total_idx": total_idx,
+        "display_size": ctx["display_size"],
+    }
+    ctx["draw_data"] = dd
+    return dd
+
+pub fn current_window(ctx: map) -> map:
+    let st = ctx["current_window_stack"]
+    if len(st) == 0:
+        raise "imgui: widget called outside begin_window/end_window"
+    return st[len(st) - 1]
+
+pub fn current_draw_list(ctx: map) -> map:
+    return current_window(ctx)["draw_list"]
+
+pub fn get_id_str(ctx: map, s: str) -> i64:
+    let win = current_window(ctx)
+    let st = win["id_stack"]
+    let seed = st[len(st) - 1]
+    return types.hash_str(s, seed)
+
+pub fn get_id_int(ctx: map, n: i64) -> i64:
+    let win = current_window(ctx)
+    let st = win["id_stack"]
+    let seed = st[len(st) - 1]
+    return types.hash_int(n, seed)
+
+pub fn push_id(ctx: map, s: str):
+    let win = current_window(ctx)
+    let st = win["id_stack"]
+    if len(st) >= MAX_ID_STACK:
+        raise "imgui: ID stack overflow"
+    let seed = st[len(st) - 1]
+    st.push(types.hash_str(s, seed))
+
+pub fn push_id_int(ctx: map, n: i64):
+    let win = current_window(ctx)
+    let st = win["id_stack"]
+    if len(st) >= MAX_ID_STACK:
+        raise "imgui: ID stack overflow"
+    let seed = st[len(st) - 1]
+    st.push(types.hash_int(n, seed))
+
+pub fn pop_id(ctx: map):
+    let win = current_window(ctx)
+    let st = win["id_stack"]
+    if len(st) <= 1:
+        raise "imgui: pop_id on empty stack"
+    st.pop()
+
+pub fn push_item_width(ctx: map, width):
+    let win = current_window(ctx)
+    win["item_width_stack"].push(float(width))
+
+pub fn pop_item_width(ctx: map):
+    let win = current_window(ctx)
+    let st = win["item_width_stack"]
+    if len(st) > 0:
+        st.pop()
+
+pub fn calc_item_width(ctx: map) -> f64:
+    let win = current_window(ctx)
+    let st = win["item_width_stack"]
+    if len(st) > 0:
+        let w = st[len(st) - 1]
+        if w > 0.0:
+            return w
+        return types.max_f(20.0, get_content_region_avail(ctx)["x"] + w)
+    return types.max_f(20.0, get_content_region_avail(ctx)["x"] * 0.65)
+
+pub fn get_cursor_screen_pos(ctx: map) -> map:
+    let win = current_window(ctx)
+    return types.vec2(win["cursor_x"], win["cursor_y"])
+
+pub fn set_cursor_screen_pos(ctx: map, x, y):
+    let win = current_window(ctx)
+    win["cursor_x"] = float(x)
+    win["cursor_y"] = float(y)
+
+pub fn get_cursor_pos(ctx: map) -> map:
+    let win = current_window(ctx)
+    return types.vec2(
+        win["cursor_x"] - win["content_origin_x"] + win["scroll_x"],
+        win["cursor_y"] - win["content_origin_y"] + win["scroll_y"],
+    )
+
+pub fn set_cursor_pos(ctx: map, x, y):
+    let win = current_window(ctx)
+    win["cursor_x"] = win["content_origin_x"] - win["scroll_x"] + float(x)
+    win["cursor_y"] = win["content_origin_y"] - win["scroll_y"] + float(y)
+
+pub fn get_content_region_avail(ctx: map) -> map:
+    let win = current_window(ctx)
+    return types.vec2(
+        types.max_f(0.0, win["inner_x1"] - win["cursor_x"]),
+        types.max_f(0.0, win["inner_y1"] - win["cursor_y"]),
+    )
+
+pub fn item_size(ctx: map, w, h):
+    let win = current_window(ctx)
+    let sp = ctx["style"]["item_spacing"]
+    let fw = float(w)
+    let fh = float(h)
+    let line_h = types.max_f(win["prev_line_h"], fh)
+    win["prev_max_x"] = win["cursor_x"] + fw
+    win["prev_line_y"] = win["cursor_y"]
+    win["prev_line_h"] = line_h
+    win["cursor_x"] = win["content_origin_x"] + win["indent"] - win["scroll_x"]
+    win["cursor_y"] = win["cursor_y"] + line_h + sp["y"]
+    win["prev_line_h"] = 0.0
+    win["curr_line_h"] = line_h
+    let max_x = win["prev_max_x"] - win["content_origin_x"] + win["scroll_x"]
+    let max_y = win["cursor_y"] - win["content_origin_y"] + win["scroll_y"]
+    if max_x > win["content_max_x"]:
+        win["content_max_x"] = max_x
+    if max_y > win["content_max_y"]:
+        win["content_max_y"] = max_y
+    win["same_line_active"] = false
+
+pub fn same_line(ctx: map, offset_from_start_x, spacing):
+    let win = current_window(ctx)
+    let sp = spacing
+    if float(sp) < 0.0:
+        sp = ctx["style"]["item_spacing"]["x"]
+    if float(offset_from_start_x) > 0.0:
+        win["cursor_x"] = win["content_origin_x"] - win["scroll_x"] + float(offset_from_start_x)
+    else:
+        win["cursor_x"] = win["prev_max_x"] + float(sp)
+    win["cursor_y"] = win["prev_line_y"]
+    win["prev_line_h"] = win["curr_line_h"]
+    win["same_line_active"] = true
+
+pub fn new_line(ctx: map):
+    let win = current_window(ctx)
+    let h = get_font_size(ctx)
+    item_size(ctx, 0.0, h)
+
+pub fn spacing(ctx: map):
+    item_size(ctx, 0.0, 0.0)
+
+pub fn dummy(ctx: map, w, h):
+    item_size(ctx, w, h)
+
+pub fn indent(ctx: map, indent_w):
+    let win = current_window(ctx)
+    let w = float(indent_w)
+    if w <= 0.0:
+        w = ctx["style"]["indent_spacing"]
+    win["indent"] = win["indent"] + w
+    win["cursor_x"] = win["content_origin_x"] + win["indent"] - win["scroll_x"]
+
+pub fn unindent(ctx: map, indent_w):
+    let win = current_window(ctx)
+    let w = float(indent_w)
+    if w <= 0.0:
+        w = ctx["style"]["indent_spacing"]
+    win["indent"] = types.max_f(0.0, win["indent"] - w)
+    win["cursor_x"] = win["content_origin_x"] + win["indent"] - win["scroll_x"]
+
+pub fn separator(ctx: map):
+    let win = current_window(ctx)
+    let dl = win["draw_list"]
+    let y = win["cursor_y"] + 2.0
+    let col = get_color_u32(ctx, types.COL_SEPARATOR)
+    draw.add_line(dl, win["inner_x0"], y, win["inner_x1"], y, col, 1.0)
+    item_size(ctx, win["inner_x1"] - win["inner_x0"], 4.0)
+
+pub fn button_behavior(ctx: map, bb: map, id: i64) -> map:
+    let win = current_window(ctx)
+    let clipped = types.rect_clip(bb, win["clip_rect"])
+    let mp = ctx["mouse_pos"]
+    let hovered = false
+    if ctx["disabled_depth"] == 0 and types.rect_contains(clipped, mp["x"], mp["y"]):
+        hovered = true
+        ctx["hovered_id"] = id
+    let pressed = false
+    if hovered and ctx["mouse_clicked"][0]:
+        ctx["active_id"] = id
+        ctx["active_id_window"] = win["name"]
+    let held = (ctx["active_id"] == id) and ctx["mouse_down"][0]
+    if ctx["active_id"] == id and ctx["mouse_released"][0]:
+        if hovered:
+            pressed = true
+        ctx["active_id"] = 0
+    ctx["last_item_id"] = id
+    ctx["last_item_hovered"] = hovered
+    ctx["last_item_active"] = held
+    ctx["last_item_rect"] = bb
+    return {"hovered": hovered, "held": held, "pressed": pressed}
+
+pub fn is_item_hovered(ctx: map) -> bool:
+    return ctx["last_item_hovered"]
+
+pub fn is_item_active(ctx: map) -> bool:
+    return ctx["last_item_active"]
+
+pub fn is_item_clicked(ctx: map) -> bool:
+    return ctx["last_item_hovered"] and ctx["mouse_clicked"][0]
+
+pub fn get_window_count(ctx: map) -> i64:
+    return len(ctx["frame_windows"])
+
+pub fn get_max_windows() -> i64:
+    return MAX_WINDOWS

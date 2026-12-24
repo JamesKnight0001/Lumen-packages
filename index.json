@@ -108,6 +108,15 @@
       "files": ["src/lib.lm", "src/tables.lm", "src/glyph.lm", "src/raster.lm"],
       "sha256": "cf0e35a76c008fa083de3c8e6cb5c55a35af3e86b637e6a0e398389128b69127",
       "keywords": ["font", "ttf", "truetype", "glyph", "rasterizer", "stb_truetype"]
+    },
+    {
+      "name": "imgui",
+      "version": "0.1.0",
+      "description": "Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b with font atlas, widgets, and software BMP/PNG renderer",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/types.lm", "src/draw.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/render.lm"],
+      "sha256": "d1232c3a4ae9d55c05aa4dc3d4aee0c0f4fa4e5c7739ec570d7cf7964339e488",
+      "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
     }
   ]
 }

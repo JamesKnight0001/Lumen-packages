@@ -1,0 +1,487 @@
+import .types
+import .draw
+import .font
+import .context
+
+pub fn set_next_window_pos(ctx: map, x, y, cond: i64):
+    ctx["next_win_pos"] = types.vec2(x, y)
+    ctx["next_win_pos_cond"] = cond
+
+pub fn set_next_window_size(ctx: map, w, h, cond: i64):
+    ctx["next_win_size"] = types.vec2(w, h)
+    ctx["next_win_size_cond"] = cond
+
+fn get_or_create_window(ctx: map, name: str, flags: i64) -> map:
+    let wins = ctx["windows"]
+    if wins.has(name):
+        return wins[name]
+    if len(wins) >= context.get_max_windows():
+        raise "imgui: maximum window count exceeded"
+    let atlas = ctx["atlas"]
+    let win_id = types.hash_str(name, 0)
+    let w = {
+        "name": name,
+        "id": win_id,
+        "x": 60.0,
+        "y": 60.0,
+        "w": 320.0,
+        "h": 240.0,
+        "collapsed": false,
+        "scroll_x": 0.0,
+        "scroll_y": 0.0,
+        "scroll_max_x": 0.0,
+        "scroll_max_y": 0.0,
+        "content_max_x": 0.0,
+        "content_max_y": 0.0,
+        "content_prev_x": 0.0,
+        "content_prev_y": 0.0,
+        "first_use": true,
+        "flags": flags,
+        "draw_list": draw.draw_list_new(atlas["white_u"], atlas["white_v"]),
+        "id_stack": [win_id],
+        "item_width_stack": [],
+        "content_origin_x": 60.0,
+        "content_origin_y": 60.0,
+        "cursor_x": 60.0,
+        "cursor_y": 60.0,
+        "prev_line_y": 60.0,
+        "prev_line_h": 0.0,
+        "curr_line_h": 0.0,
+        "prev_max_x": 60.0,
+        "indent": 0.0,
+        "same_line_active": false,
+        "inner_x0": 60.0,
+        "inner_y0": 60.0,
+        "inner_x1": 380.0,
+        "inner_y1": 300.0,
+        "clip_rect": types.rect(60.0, 60.0, 380.0, 300.0),
+        "menu_bar_x": 0.0,
+        "menu_bar_y": 0.0,
+        "menu_bar_h": 0.0,
+        "in_menu_bar": false,
+        "saved_cursor_x": 0.0,
+        "saved_cursor_y": 0.0,
+        "tables": [],
+    }
+    wins[name] = w
+    ctx["window_order"].push(name)
+    return w
+
+fn apply_next_window_hints(ctx: map, win: map):
+    let first = win["first_use"]
+    if ctx["next_win_pos"] != nil:
+        let cond = ctx["next_win_pos_cond"]
+        if cond == 0 or cond == types.COND_ALWAYS or (cond == types.COND_FIRST_USE_EVER and first) or (cond == types.COND_ONCE and first):
+            win["x"] = ctx["next_win_pos"]["x"]
+            win["y"] = ctx["next_win_pos"]["y"]
+        ctx["next_win_pos"] = nil
+        ctx["next_win_pos_cond"] = 0
+    if ctx["next_win_size"] != nil:
+        let cond = ctx["next_win_size_cond"]
+        if cond == 0 or cond == types.COND_ALWAYS or (cond == types.COND_FIRST_USE_EVER and first) or (cond == types.COND_ONCE and first):
+            let min_sz = ctx["style"]["window_min_size"]
+            win["w"] = types.max_f(min_sz["x"], ctx["next_win_size"]["x"])
+            win["h"] = types.max_f(min_sz["y"], ctx["next_win_size"]["y"])
+        ctx["next_win_size"] = nil
+        ctx["next_win_size_cond"] = 0
+    win["first_use"] = false
+
+fn update_window_interactions(ctx: map, win: map, title_h, flags: i64):
+    let no_title = (flags & types.WIN_NO_TITLE_BAR) != 0
+    let no_move = (flags & types.WIN_NO_MOVE) != 0
+    let no_resize = (flags & types.WIN_NO_RESIZE) != 0
+    let no_collapse = (flags & types.WIN_NO_COLLAPSE) != 0
+    let mp = ctx["mouse_pos"]
+
+    if not no_title:
+        let title_rect = types.rect(win["x"], win["y"], win["x"] + win["w"], win["y"] + title_h)
+        if not no_collapse:
+            let col_btn_rect = types.rect(win["x"] + 2.0, win["y"] + 2.0, win["x"] + title_h, win["y"] + title_h - 2.0)
+            let col_id = types.hash_str("#COLLAPSE", win["id"])
+            let cb = context.button_behavior(ctx, col_btn_rect, col_id)
+            if cb["pressed"]:
+                win["collapsed"] = not win["collapsed"]
+        if not no_move:
+            let move_id = types.hash_str("#MOVE", win["id"])
+            if types.rect_contains(title_rect, mp["x"], mp["y"]) and ctx["mouse_clicked"][0] and ctx["active_id"] == 0:
+                ctx["active_id"] = move_id
+            if ctx["active_id"] == move_id:
+                if ctx["mouse_down"][0]:
+                    win["x"] = win["x"] + ctx["mouse_delta"]["x"]
+                    win["y"] = win["y"] + ctx["mouse_delta"]["y"]
+                else:
+                    ctx["active_id"] = 0
+
+    if (not win["collapsed"]) and (not no_resize):
+        let grip_sz = 14.0
+        let grip_rect = types.rect(win["x"] + win["w"] - grip_sz, win["y"] + win["h"] - grip_sz, win["x"] + win["w"], win["y"] + win["h"])
+        let res_id = types.hash_str("#RESIZE", win["id"])
+        if types.rect_contains(grip_rect, mp["x"], mp["y"]) and ctx["mouse_clicked"][0] and ctx["active_id"] == 0:
+            ctx["active_id"] = res_id
+        if ctx["active_id"] == res_id:
+            if ctx["mouse_down"][0]:
+                let min_sz = ctx["style"]["window_min_size"]
+                win["w"] = types.max_f(min_sz["x"], win["w"] + ctx["mouse_delta"]["x"])
+                win["h"] = types.max_f(min_sz["y"], win["h"] + ctx["mouse_delta"]["y"])
+            else:
+                ctx["active_id"] = 0
+
+pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
+    if not ctx["in_frame"]:
+        raise "imgui: begin_window called before new_frame"
+    let win = get_or_create_window(ctx, name, flags)
+    win["flags"] = flags
+    apply_next_window_hints(ctx, win)
+
+    let atlas = ctx["atlas"]
+    let dl = win["draw_list"]
+    draw.draw_list_clear(dl, atlas["white_u"], atlas["white_v"])
+    let ds = ctx["display_size"]
+    let full = types.rect(0.0, 0.0, ds["x"], ds["y"])
+    draw.push_clip_rect(dl, full, false)
+
+    let style = ctx["style"]
+    let wp = style["window_padding"]
+    let fp = style["frame_padding"]
+    let font_h = context.get_font_size(ctx)
+    let no_title = (flags & types.WIN_NO_TITLE_BAR) != 0
+    let title_h = 0.0
+    if not no_title:
+        title_h = font_h + fp["y"] * 2.0
+    let has_menu_bar = (flags & types.WIN_MENU_BAR) != 0
+    let menu_h = 0.0
+    if has_menu_bar and not win["collapsed"]:
+        menu_h = font_h + fp["y"] * 2.0
+
+    # Initialize clip_rect before interaction checks
+    win["clip_rect"] = full
+    ctx["current_window_stack"].push(win)
+    ctx["frame_windows"].push(name)
+
+    win["id_stack"] = [win["id"]]
+    win["item_width_stack"] = []
+    win["tables"] = []
+    win["in_menu_bar"] = false
+
+    if (flags & types.WIN_CHILD) == 0 and (flags & types.WIN_POPUP) == 0:
+        update_window_interactions(ctx, win, title_h, flags)
+
+    let wx = win["x"]
+    let wy = win["y"]
+    let ww = win["w"]
+    let wh = win["h"]
+    if win["collapsed"]:
+        wh = title_h
+
+    # Auto-resize from previous frame content
+    if (flags & types.WIN_AUTO_RESIZE) != 0 and not win["collapsed"]:
+        let auto_w = win["content_prev_x"] + wp["x"] * 2.0
+        let auto_h = title_h + menu_h + win["content_prev_y"] + wp["y"] * 2.0
+        if auto_w > ww:
+            ww = auto_w
+        if auto_h > wh:
+            wh = auto_h
+        win["w"] = ww
+        win["h"] = wh
+
+    # Window background & border
+    let no_bg = (flags & types.WIN_NO_BACKGROUND) != 0
+    if not no_bg:
+        let bg_col = context.get_color_u32(ctx, types.COL_WINDOW_BG)
+        if (flags & types.WIN_POPUP) != 0:
+            bg_col = context.get_color_u32(ctx, types.COL_POPUP_BG)
+        elif (flags & types.WIN_CHILD) != 0:
+            bg_col = context.get_color_u32(ctx, types.COL_CHILD_BG)
+        draw.add_rect_filled(dl, wx, wy, wx + ww, wy + wh, bg_col)
+
+    # Title bar
+    if not no_title:
+        let tcol = context.get_color_u32(ctx, types.COL_TITLE_BG_ACTIVE)
+        if win["collapsed"]:
+            tcol = context.get_color_u32(ctx, types.COL_TITLE_BG_COLLAPSED)
+        draw.add_rect_filled(dl, wx, wy, wx + ww, wy + title_h, tcol)
+        let text_x = wx + wp["x"]
+        if (flags & types.WIN_NO_COLLAPSE) == 0:
+            let cx_mid = wx + title_h * 0.5
+            let cy_mid = wy + title_h * 0.5
+            let tri_col = context.get_color_u32(ctx, types.COL_TEXT)
+            if win["collapsed"]:
+                draw.add_triangle_filled(dl, cx_mid - 3.0, cy_mid - 4.0, cx_mid - 3.0, cy_mid + 4.0, cx_mid + 4.0, cy_mid, tri_col)
+            else:
+                draw.add_triangle_filled(dl, cx_mid - 4.0, cy_mid - 3.0, cx_mid + 4.0, cy_mid - 3.0, cx_mid, cy_mid + 4.0, tri_col)
+            text_x = wx + title_h + 2.0
+        let disp = types.find_rendered_text_end(name)
+        font.render_text(dl, atlas, ctx["font_id"], text_x, wy + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+
+    # Border
+    let bsz = style["window_border_size"]
+    if (flags & types.WIN_CHILD) != 0:
+        bsz = style["child_border_size"]
+    elif (flags & types.WIN_POPUP) != 0:
+        bsz = style["popup_border_size"]
+    if bsz > 0.0:
+        draw.add_rect(dl, wx, wy, wx + ww, wy + wh, context.get_color_u32(ctx, types.COL_BORDER), bsz)
+
+    if win["collapsed"]:
+        return false
+
+    # Menu bar background strip
+    if has_menu_bar:
+        let my = wy + title_h
+        draw.add_rect_filled(dl, wx + bsz, my, wx + ww - bsz, my + menu_h, context.get_color_u32(ctx, types.COL_MENU_BAR_BG))
+        win["menu_bar_x"] = wx + wp["x"]
+        win["menu_bar_y"] = my
+        win["menu_bar_h"] = menu_h
+
+    # Scrollbars calculation from previous frame's content extents
+    let sb_size = style["scrollbar_size"]
+    let no_scroll = (flags & types.WIN_NO_SCROLLBAR) != 0
+    let body_y0 = wy + title_h + menu_h
+    let avail_h = wh - title_h - menu_h - wp["y"] * 2.0
+    let need_sb_y = (not no_scroll) and (win["content_prev_y"] > avail_h + 1.0)
+    let sb_w = 0.0
+    if need_sb_y:
+        sb_w = sb_size
+
+    let inner_x0 = wx + wp["x"]
+    let inner_y0 = body_y0 + wp["y"]
+    let inner_x1 = wx + ww - wp["x"] - sb_w
+    let inner_y1 = wy + wh - wp["y"]
+
+    win["scroll_max_y"] = types.max_f(0.0, win["content_prev_y"] - types.max_f(0.0, inner_y1 - inner_y0))
+    win["scroll_y"] = types.clamp_f(win["scroll_y"], 0.0, win["scroll_max_y"])
+
+    # Mouse wheel scrolling when hovered over window body
+    let body_rect = types.rect(wx, body_y0, wx + ww, wy + wh)
+    let mp = ctx["mouse_pos"]
+    if (not no_scroll) and types.rect_contains(body_rect, mp["x"], mp["y"]) and ctx["mouse_wheel"] != 0.0:
+        let step = font_h * 3.0
+        win["scroll_y"] = types.clamp_f(win["scroll_y"] - ctx["mouse_wheel"] * step, 0.0, win["scroll_max_y"])
+
+    win["inner_x0"] = inner_x0
+    win["inner_y0"] = inner_y0
+    win["inner_x1"] = inner_x1
+    win["inner_y1"] = inner_y1
+    win["content_origin_x"] = inner_x0
+    win["content_origin_y"] = inner_y0
+    win["cursor_x"] = inner_x0 - win["scroll_x"]
+    win["cursor_y"] = inner_y0 - win["scroll_y"]
+    win["prev_line_y"] = win["cursor_y"]
+    win["prev_line_h"] = 0.0
+    win["curr_line_h"] = 0.0
+    win["prev_max_x"] = win["cursor_x"]
+    win["indent"] = 0.0
+    win["content_max_x"] = 0.0
+    win["content_max_y"] = 0.0
+    win["same_line_active"] = false
+
+    let content_clip = types.rect_clip(full, types.rect(wx + bsz, body_y0, wx + ww - sb_w - bsz, wy + wh - bsz))
+    win["clip_rect"] = content_clip
+    draw.push_clip_rect(dl, content_clip, false)
+
+    win["has_sb_y"] = need_sb_y
+    win["sb_y_rect"] = types.rect(wx + ww - sb_size, body_y0, wx + ww, wy + wh)
+    return true
+
+pub fn end_window(ctx: map):
+    let st = ctx["current_window_stack"]
+    if len(st) == 0:
+        raise "imgui: end_window without matching begin_window"
+    let win = st[len(st) - 1]
+    win["content_prev_x"] = win["content_max_x"]
+    win["content_prev_y"] = win["content_max_y"]
+
+    let dl = win["draw_list"]
+    if not win["collapsed"]:
+        draw.pop_clip_rect(dl)
+        # Render vertical scrollbar outside content clip
+        if win["has_sb_y"]:
+            let sr = win["sb_y_rect"]
+            let pad = ctx["style"]["scrollbar_padding"]
+            draw.add_rect_filled(dl, sr["x0"], sr["y0"], sr["x1"], sr["y1"], context.get_color_u32(ctx, types.COL_SCROLLBAR_BG))
+            let track_h = types.max_f(1.0, sr["y1"] - sr["y0"] - pad * 2.0)
+            let total_h = types.max_f(1.0, win["content_prev_y"])
+            let vis_h = types.max_f(1.0, win["inner_y1"] - win["inner_y0"])
+            let grab_h = types.max_f(ctx["style"]["grab_min_size"], track_h * types.min_f(1.0, vis_h / total_h))
+            let max_scroll = types.max_f(1.0, win["scroll_max_y"])
+            let grab_y = sr["y0"] + pad + (track_h - grab_h) * (win["scroll_y"] / max_scroll)
+            let grab_rect = types.rect(sr["x0"] + pad, grab_y, sr["x1"] - pad, grab_y + grab_h)
+            let sb_id = types.hash_str("#SCROLLY", win["id"])
+            let ds = ctx["display_size"]
+            win["clip_rect"] = types.rect(0.0, 0.0, ds["x"], ds["y"])
+            let sb = context.button_behavior(ctx, sr, sb_id)
+            if sb["held"]:
+                let ratio = types.clamp_f((ctx["mouse_pos"]["y"] - sr["y0"] - pad - grab_h * 0.5) / types.max_f(1.0, track_h - grab_h), 0.0, 1.0)
+                win["scroll_y"] = ratio * win["scroll_max_y"]
+            let gcol = context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB)
+            if sb["held"]:
+                gcol = context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB_ACTIVE)
+            elif sb["hovered"]:
+                gcol = context.get_color_u32(ctx, types.COL_SCROLLBAR_GRAB_HOVERED)
+            draw.add_rect_filled(dl, grab_rect["x0"], grab_rect["y0"], grab_rect["x1"], grab_rect["y1"], gcol)
+
+        # Resize grip triangle
+        if (win["flags"] & types.WIN_NO_RESIZE) == 0 and (win["flags"] & types.WIN_CHILD) == 0 and (win["flags"] & types.WIN_POPUP) == 0:
+            let gx = win["x"] + win["w"]
+            let gy = win["y"] + win["h"]
+            let gsz = 12.0
+            draw.add_triangle_filled(dl, gx - gsz, gy - 1.0, gx - 1.0, gy - 1.0, gx - 1.0, gy - gsz, context.get_color_u32(ctx, types.COL_RESIZE_GRIP))
+
+    draw.pop_clip_rect(dl)
+    st.pop()
+
+pub fn set_scroll_y(ctx: map, scroll_y):
+    let win = context.current_window(ctx)
+    win["scroll_y"] = types.clamp_f(scroll_y, 0.0, types.max_f(0.0, win["scroll_max_y"]))
+
+pub fn get_scroll_y(ctx: map) -> f64:
+    return context.current_window(ctx)["scroll_y"]
+
+pub fn get_scroll_max_y(ctx: map) -> f64:
+    return context.current_window(ctx)["scroll_max_y"]
+
+pub fn begin_child(ctx: map, str_id: str, w, h, border: bool, flags: i64) -> bool:
+    let parent = context.current_window(ctx)
+    let avail = context.get_content_region_avail(ctx)
+    let cw = float(w)
+    let ch = float(h)
+    if cw <= 0.0:
+        cw = avail["x"]
+    if ch <= 0.0:
+        ch = avail["y"]
+    let cx0 = parent["cursor_x"]
+    let cy0 = parent["cursor_y"]
+    let child_name = parent["name"] + "/##" + str_id
+    set_next_window_pos(ctx, cx0, cy0, types.COND_ALWAYS)
+    set_next_window_size(ctx, cw, ch, types.COND_ALWAYS)
+    let cflags = flags | types.WIN_CHILD | types.WIN_NO_TITLE_BAR | types.WIN_NO_MOVE | types.WIN_NO_RESIZE
+    let ok = begin_window(ctx, child_name, cflags)
+    if not border:
+        context.current_window(ctx)["flags"] = cflags
+    return ok
+
+pub fn end_child(ctx: map):
+    let child = context.current_window(ctx)
+    let cw = child["w"]
+    let ch = child["h"]
+    end_window(ctx)
+    context.item_size(ctx, cw, ch)
+
+pub fn begin_menu_bar(ctx: map) -> bool:
+    let win = context.current_window(ctx)
+    if (win["flags"] & types.WIN_MENU_BAR) == 0:
+        return false
+    draw.pop_clip_rect(win["draw_list"])
+    win["in_menu_bar"] = true
+    win["saved_cursor_x"] = win["cursor_x"]
+    win["saved_cursor_y"] = win["cursor_y"]
+    win["cursor_x"] = win["menu_bar_x"]
+    win["cursor_y"] = win["menu_bar_y"] + ctx["style"]["frame_padding"]["y"]
+    let ds = ctx["display_size"]
+    let bar_clip = types.rect_clip(types.rect(0.0, 0.0, ds["x"], ds["y"]), types.rect(win["x"], win["menu_bar_y"], win["x"] + win["w"], win["menu_bar_y"] + win["menu_bar_h"]))
+    win["clip_rect"] = bar_clip
+    draw.push_clip_rect(win["draw_list"], bar_clip, false)
+    return true
+
+pub fn end_menu_bar(ctx: map):
+    let win = context.current_window(ctx)
+    if not win["in_menu_bar"]:
+        return
+    draw.pop_clip_rect(win["draw_list"])
+    win["in_menu_bar"] = false
+    win["cursor_x"] = win["saved_cursor_x"]
+    win["cursor_y"] = win["saved_cursor_y"]
+    let ds = ctx["display_size"]
+    let full = types.rect(0.0, 0.0, ds["x"], ds["y"])
+    let bsz = ctx["style"]["window_border_size"]
+    let body_y0 = win["menu_bar_y"] + win["menu_bar_h"]
+    let content_clip = types.rect_clip(full, types.rect(win["x"] + bsz, body_y0, win["x"] + win["w"] - bsz, win["y"] + win["h"] - bsz))
+    win["clip_rect"] = content_clip
+    draw.push_clip_rect(win["draw_list"], content_clip, false)
+
+pub fn open_popup(ctx: map, str_id: str):
+    let popups = ctx["open_popups"]
+    for p in popups:
+        if p == str_id:
+            return
+    popups.push(str_id)
+
+pub fn close_current_popup(ctx: map):
+    let popups = ctx["open_popups"]
+    if len(popups) > 0:
+        popups.pop()
+
+pub fn is_popup_open(ctx: map, str_id: str) -> bool:
+    for p in ctx["open_popups"]:
+        if p == str_id:
+            return true
+    return false
+
+pub fn begin_popup(ctx: map, str_id: str) -> bool:
+    if not is_popup_open(ctx, str_id):
+        return false
+    let flags = types.WIN_POPUP | types.WIN_NO_TITLE_BAR | types.WIN_NO_RESIZE | types.WIN_NO_MOVE | types.WIN_AUTO_RESIZE
+    return begin_window(ctx, "##popup_" + str_id, flags)
+
+pub fn end_popup(ctx: map):
+    end_window(ctx)
+
+pub fn begin_menu(ctx: map, label: str) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fp = ctx["style"]["frame_padding"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let id = context.get_id_str(ctx, label)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"] - fp["y"]
+    let w = ts["x"] + fp["x"] * 2.0
+    let h = ts["y"] + fp["y"] * 2.0
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let res = context.button_behavior(ctx, bb, id)
+    let popup_key = "menu_" + str(id)
+    if res["pressed"]:
+        if is_popup_open(ctx, popup_key):
+            close_current_popup(ctx)
+        else:
+            open_popup(ctx, popup_key)
+    let open = is_popup_open(ctx, popup_key)
+    if res["hovered"] or open:
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_HEADER_HOVERED))
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+    win["cursor_x"] = x0 + w + ctx["style"]["item_spacing"]["x"]
+    if not open:
+        return false
+    set_next_window_pos(ctx, x0, y0 + h, types.COND_ALWAYS)
+    set_next_window_size(ctx, 160.0, 20.0, types.COND_ALWAYS)
+    let flags = types.WIN_POPUP | types.WIN_NO_TITLE_BAR | types.WIN_NO_RESIZE | types.WIN_NO_MOVE | types.WIN_AUTO_RESIZE
+    return begin_window(ctx, "##menu_" + str(id), flags)
+
+pub fn end_menu(ctx: map):
+    end_window(ctx)
+
+pub fn menu_item(ctx: map, label: str, shortcut: str, selected: bool) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fp = ctx["style"]["frame_padding"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let id = context.get_id_str(ctx, label)
+    let w = types.max_f(context.get_content_region_avail(ctx)["x"], ts["x"] + fp["x"] * 2.0)
+    let h = ts["y"] + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let res = context.button_behavior(ctx, bb, id)
+    if res["hovered"]:
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_HEADER_HOVERED))
+    elif selected:
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_HEADER))
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+    if len(shortcut) > 0:
+        let ss = context.calc_text_size(ctx, shortcut)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], bb["x1"] - ss["x"] - fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT_DISABLED), shortcut)
+    context.item_size(ctx, w, h)
+    if res["pressed"]:
+        close_current_popup(ctx)
+    return res["pressed"]
