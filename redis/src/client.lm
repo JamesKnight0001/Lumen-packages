@@ -1,0 +1,179 @@
+import bytes
+import net
+import .resp
+
+const DEFAULT_TIMEOUT_MS = 5000
+const RECV_CHUNK = 65536
+
+pub fn connect(host: str, port: i64, timeout_ms: i64 = DEFAULT_TIMEOUT_MS) -> map:
+    if len(host) == 0:
+        raise "redis: host must not be empty"
+    if port < 1 or port > 65535:
+        raise "redis: port must be in 1..65535"
+    let sock = net.connect(host, port)
+    if sock < 0:
+        raise "redis: failed to connect to " + host + ":" + str(port)
+    if timeout_ms > 0:
+        net.set_timeout(sock, timeout_ms)
+    return {"sock": sock, "mock": nil, "closed": false}
+
+pub fn connect_mock(responder) -> map:
+    return {"sock": -1, "mock": responder, "closed": false}
+
+pub fn close(client: map):
+    if client["closed"]:
+        return
+    client["closed"] = true
+    let s = client["sock"]
+    if s >= 0:
+        net.close(s)
+        client["sock"] = -1
+
+fn roundtrip_bytes(client: map, payload: list) -> list:
+    if client["closed"]:
+        raise "redis: connection is closed"
+    let mock = client["mock"]
+    if mock != nil:
+        return mock(payload)
+    let sock = client["sock"]
+    let sent = net.send(sock, bytes.to_str(payload))
+    if sent < 0:
+        raise "redis: send failed"
+    let chunk = net.recv(sock, RECV_CHUNK)
+    if chunk == nil:
+        raise "redis: recv failed or timed out"
+    return bytes.from_str(chunk)
+
+pub fn execute_command(client: map, args: list):
+    let wire = resp.pack_command(args)
+    let raw = roundtrip_bytes(client, wire)
+    let parsed = resp.parse_response(raw)
+    if parsed.has("is_error") and parsed["is_error"]:
+        raise "redis: " + parsed["value"]["error"]
+    return parsed["value"]
+
+pub fn pipeline(client: map, cmds: list) -> list:
+    if len(cmds) == 0:
+        return []
+    let wire = resp.pack_commands(cmds)
+    let raw = roundtrip_bytes(client, wire)
+    let items = resp.parse_all(raw)
+    if len(items) != len(cmds):
+        raise "redis: pipeline response count mismatch"
+    let out = []
+    for item in items:
+        out.push(item["value"])
+    return out
+
+# High-level commands mirroring redis-py
+pub fn ping(client: map):
+    return execute_command(client, ["PING"])
+
+pub fn echo(client: map, msg: str):
+    return execute_command(client, ["ECHO", msg])
+
+pub fn get(client: map, key: str):
+    return execute_command(client, ["GET", key])
+
+pub fn set(client: map, key: str, value):
+    return execute_command(client, ["SET", key, str(value)])
+
+pub fn set_ex(client: map, key: str, value, seconds: i64):
+    if seconds <= 0:
+        raise "redis: EX seconds must be positive"
+    return execute_command(client, ["SET", key, str(value), "EX", seconds])
+
+pub fn set_nx(client: map, key: str, value):
+    return execute_command(client, ["SET", key, str(value), "NX"])
+
+pub fn delete(client: map, key: str):
+    return execute_command(client, ["DEL", key])
+
+pub fn exists(client: map, key: str):
+    return execute_command(client, ["EXISTS", key])
+
+pub fn incr(client: map, key: str):
+    return execute_command(client, ["INCR", key])
+
+pub fn decr(client: map, key: str):
+    return execute_command(client, ["DECR", key])
+
+pub fn expire(client: map, key: str, seconds: i64):
+    return execute_command(client, ["EXPIRE", key, seconds])
+
+pub fn ttl(client: map, key: str):
+    return execute_command(client, ["TTL", key])
+
+pub fn mget(client: map, keys: list):
+    let cmd = ["MGET"]
+    for k in keys:
+        cmd.push(str(k))
+    return execute_command(client, cmd)
+
+pub fn mset(client: map, mapping: map):
+    let cmd = ["MSET"]
+    for k in mapping.keys():
+        cmd.push(str(k))
+        cmd.push(str(mapping[k]))
+    return execute_command(client, cmd)
+
+pub fn hset(client: map, name: str, key: str, value):
+    return execute_command(client, ["HSET", name, key, str(value)])
+
+pub fn hget(client: map, name: str, key: str):
+    return execute_command(client, ["HGET", name, key])
+
+pub fn hgetall(client: map, name: str) -> map:
+    let raw = execute_command(client, ["HGETALL", name])
+    if raw == nil:
+        return {}
+    if type(raw) == "map":
+        return raw
+    let out = {}
+    let i = 0
+    while i + 1 < len(raw):
+        out[str(raw[i])] = raw[i + 1]
+        i = i + 2
+    return out
+
+pub fn hdel(client: map, name: str, key: str):
+    return execute_command(client, ["HDEL", name, key])
+
+pub fn lpush(client: map, name: str, value):
+    return execute_command(client, ["LPUSH", name, str(value)])
+
+pub fn rpush(client: map, name: str, value):
+    return execute_command(client, ["RPUSH", name, str(value)])
+
+pub fn lpop(client: map, name: str):
+    return execute_command(client, ["LPOP", name])
+
+pub fn rpop(client: map, name: str):
+    return execute_command(client, ["RPOP", name])
+
+pub fn lrange(client: map, name: str, start: i64, stop: i64):
+    return execute_command(client, ["LRANGE", name, start, stop])
+
+pub fn sadd(client: map, name: str, value):
+    return execute_command(client, ["SADD", name, str(value)])
+
+pub fn smembers(client: map, name: str):
+    return execute_command(client, ["SMEMBERS", name])
+
+pub fn srem(client: map, name: str, value):
+    return execute_command(client, ["SREM", name, str(value)])
+
+pub fn zadd(client: map, name: str, member: str, score):
+    return execute_command(client, ["ZADD", name, float(score), member])
+
+pub fn zrange(client: map, name: str, start: i64, stop: i64):
+    return execute_command(client, ["ZRANGE", name, start, stop])
+
+pub fn publish(client: map, channel: str, msg: str):
+    return execute_command(client, ["PUBLISH", channel, msg])
+
+pub fn select(client: map, db: i64):
+    return execute_command(client, ["SELECT", db])
+
+pub fn auth(client: map, password: str):
+    return execute_command(client, ["AUTH", password])

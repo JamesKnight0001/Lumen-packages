@@ -1,0 +1,11 @@
+[package]
+name = "redis"
+version = "0.1.0"
+description = "Pure Lumen Redis client and RESP2/RESP3 protocol encoder/decoder ported from redis-py v7.4.1"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["redis", "resp", "resp2", "resp3", "database", "client", "tcp"]
+files = ["src/lib.lm", "src/resp.lm", "src/client.lm"]
+
+[dependencies]

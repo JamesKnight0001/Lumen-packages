@@ -1,0 +1,210 @@
+import bytes
+
+const MAX_DEPTH = 64
+const MAX_BULK_LEN = 67108864
+const MAX_ELEMENTS = 100000
+
+fn push_bytes_str(buf, s: str):
+    let bs = bytes.from_str(s)
+    for i in 0..len(bs):
+        bytes.buf_push(buf, bs[i])
+
+fn push_crlf(buf):
+    bytes.buf_push(buf, 13)
+    bytes.buf_push(buf, 10)
+
+pub fn pack_command(args: list) -> list:
+    let n = len(args)
+    if n == 0:
+        raise "redis: empty command"
+    let buf = bytes.buf_new()
+    bytes.buf_push(buf, 42) # '*'
+    push_bytes_str(buf, str(n))
+    push_crlf(buf)
+    for arg in args:
+        let bs = bytes.from_str(str(arg))
+        bytes.buf_push(buf, 36) # '$'
+        push_bytes_str(buf, str(len(bs)))
+        push_crlf(buf)
+        for i in 0..len(bs):
+            bytes.buf_push(buf, bs[i])
+        push_crlf(buf)
+    let out = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return out
+
+pub fn pack_commands(cmds: list) -> list:
+    let buf = bytes.buf_new()
+    for cmd in cmds:
+        let chunk = pack_command(cmd)
+        for i in 0..len(chunk):
+            bytes.buf_push(buf, chunk[i])
+    let out = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return out
+
+fn find_crlf(data: list, start: i64) -> i64:
+    let n = len(data)
+    let i = start
+    while i + 1 < n:
+        if data[i] == 13 and data[i + 1] == 10:
+            return i
+        i = i + 1
+    raise "redis: truncated RESP line (missing CRLF)"
+
+fn slice_str(data: list, start: i64, end_pos: i64) -> str:
+    if end_pos < start or end_pos > len(data):
+        raise "redis: slice out of bounds"
+    let buf = bytes.buf_new()
+    for i in start..end_pos:
+        bytes.buf_push(buf, data[i])
+    let s = bytes.to_str(bytes.buf_to_bytes(buf))
+    bytes.buf_free(buf)
+    return s
+
+fn parse_i64(s: str) -> i64:
+    if len(s) == 0:
+        raise "redis: empty integer"
+    let bs = bytes.from_str(s)
+    let neg = false
+    let i = 0
+    if bs[0] == 45:
+        neg = true
+        i = 1
+    elif bs[0] == 43:
+        i = 1
+    if i >= len(bs):
+        raise "redis: invalid integer " + s
+    let val = 0
+    while i < len(bs):
+        let b = bs[i]
+        if b < 48 or b > 57:
+            raise "redis: invalid integer " + s
+        val = val * 10 + (b - 48)
+        i = i + 1
+    if neg:
+        return -val
+    return val
+
+fn parse_one(data: list, pos: i64, depth: i64) -> map:
+    if depth > MAX_DEPTH:
+        raise "redis: RESP nesting depth exceeded"
+    if pos >= len(data):
+        raise "redis: unexpected end of RESP stream"
+    let prefix = data[pos]
+    let p = pos + 1
+
+    # '+' Simple String
+    if prefix == 43:
+        let e = find_crlf(data, p)
+        return {"value": slice_str(data, p, e), "next": e + 2}
+
+    # '-' Simple Error
+    if prefix == 45:
+        let e = find_crlf(data, p)
+        return {"value": {"error": slice_str(data, p, e)}, "next": e + 2, "is_error": true}
+
+    # ':' Integer
+    if prefix == 58:
+        let e = find_crlf(data, p)
+        return {"value": parse_i64(slice_str(data, p, e)), "next": e + 2}
+
+    # '_' RESP3 Null
+    if prefix == 95:
+        let e = find_crlf(data, p)
+        if e != p:
+            raise "redis: invalid RESP3 null"
+        return {"value": nil, "next": e + 2}
+
+    # '#' RESP3 Boolean
+    if prefix == 35:
+        let e = find_crlf(data, p)
+        let s = slice_str(data, p, e)
+        if s == "t":
+            return {"value": true, "next": e + 2}
+        if s == "f":
+            return {"value": false, "next": e + 2}
+        raise "redis: invalid RESP3 boolean"
+
+    # ',' RESP3 Double
+    if prefix == 44:
+        let e = find_crlf(data, p)
+        let s = slice_str(data, p, e)
+        return {"value": float(s), "next": e + 2}
+
+    # '(' RESP3 Big Number (returned as string to preserve precision)
+    if prefix == 40:
+        let e = find_crlf(data, p)
+        return {"value": slice_str(data, p, e), "next": e + 2}
+
+    # '$' Bulk String / '!' Bulk Error / '=' Verbatim String
+    if prefix == 36 or prefix == 33 or prefix == 61:
+        let e = find_crlf(data, p)
+        let blen = parse_i64(slice_str(data, p, e))
+        let start = e + 2
+        if blen == -1 and prefix == 36:
+            return {"value": nil, "next": start}
+        if blen < 0 or blen > MAX_BULK_LEN:
+            raise "redis: invalid bulk length " + str(blen)
+        if start + blen + 2 > len(data):
+            raise "redis: truncated bulk payload"
+        if data[start + blen] != 13 or data[start + blen + 1] != 10:
+            raise "redis: bulk payload missing trailing CRLF"
+        let text = slice_str(data, start, start + blen)
+        if prefix == 33:
+            return {"value": {"error": text}, "next": start + blen + 2, "is_error": true}
+        if prefix == 61:
+            if blen >= 4:
+                let sep = data[start + 3]
+                if sep == 58: # ':'
+                    text = slice_str(data, start + 4, start + blen)
+        return {"value": text, "next": start + blen + 2}
+
+    # '*' Array / '~' Set / '>' Push
+    if prefix == 42 or prefix == 126 or prefix == 62:
+        let e = find_crlf(data, p)
+        let cnt = parse_i64(slice_str(data, p, e))
+        let cur = e + 2
+        if cnt == -1 and prefix == 42:
+            return {"value": nil, "next": cur}
+        if cnt < 0 or cnt > MAX_ELEMENTS:
+            raise "redis: invalid array length " + str(cnt)
+        let out = []
+        for _ in 0..cnt:
+            let item = parse_one(data, cur, depth + 1)
+            out.push(item["value"])
+            cur = item["next"]
+        return {"value": out, "next": cur}
+
+    # '%' RESP3 Map
+    if prefix == 37:
+        let e = find_crlf(data, p)
+        let cnt = parse_i64(slice_str(data, p, e))
+        let cur = e + 2
+        if cnt < 0 or cnt > MAX_ELEMENTS:
+            raise "redis: invalid map length " + str(cnt)
+        let m = {}
+        for _ in 0..cnt:
+            let k = parse_one(data, cur, depth + 1)
+            cur = k["next"]
+            let v = parse_one(data, cur, depth + 1)
+            cur = v["next"]
+            m[str(k["value"])] = v["value"]
+        return {"value": m, "next": cur}
+
+    raise "redis: unknown RESP type prefix byte " + str(prefix)
+
+pub fn parse_response(data: list) -> map:
+    if len(data) == 0:
+        raise "redis: empty RESP response"
+    return parse_one(data, 0, 0)
+
+pub fn parse_all(data: list) -> list:
+    let out = []
+    let pos = 0
+    let n = len(data)
+    while pos < n:
+        let res = parse_one(data, pos, 0)
+        out.push(res)
+        pos = res["next"]
+    return out

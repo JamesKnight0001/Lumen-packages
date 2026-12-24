@@ -144,6 +144,15 @@
       "files": ["src/lib.lm", "src/tables.lm", "src/segment.lm"],
       "sha256": "18b5f411ef8ada2c3fa3c8aa6787a7c5672a080cb87b6b33f380b85785b77c9e",
       "keywords": ["qrcode", "qr", "barcode", "encoding", "nayuki"]
+    },
+    {
+      "name": "redis",
+      "version": "0.1.0",
+      "description": "Pure Lumen Redis RESP2/RESP3 protocol encoder/decoder and TCP client ported from redis-py v7.4.1",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/resp.lm", "src/client.lm"],
+      "sha256": "e9e9d16a03b10987b2b4ac12e47447df6a546118705cb9e901adba293a3d6a27",
+      "keywords": ["redis", "resp", "resp2", "resp3", "database", "client", "tcp"]
     }
   ]
 }

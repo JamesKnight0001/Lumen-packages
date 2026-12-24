@@ -1,0 +1,9 @@
+import bytes
+import redis
+
+fn main():
+    let wire = redis.pack_command(["SET", "greeting", "hello world", "EX", 60])
+    let parsed = redis.parse_response(bytes.from_str("+OK\r\n"))
+    let resp3 = redis.parse_response(bytes.from_str("%2\r\n$4\r\nname\r\n$3\r\nAda\r\n$5\r\nscore\r\n:42\r\n"))
+    print(f"wire_hex={bytes.to_hex(wire)}")
+    print(f"simple={parsed['value']} map={resp3['value']['name']}:{resp3['value']['score']}")
