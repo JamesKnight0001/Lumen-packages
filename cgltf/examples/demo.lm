@@ -1,0 +1,12 @@
+import cgltf
+
+fn main():
+    # Minimal valid glTF 2.0 triangle with embedded base64 buffer
+    let gltf_json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"lumen-test\"},\"buffers\":[{\"byteLength\":42,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIA\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"nodes\":[{\"mesh\":0,\"translation\":[1,2,3]}]}"
+    let data = cgltf.parse_json(gltf_json)
+    cgltf.load_buffers(data)
+    cgltf.validate(data)
+    let pos = cgltf.accessor_unpack_floats(data, 0)
+    let idx = cgltf.accessor_unpack_indices(data, 1)
+    let wm = cgltf.node_transform_world(data, 0)
+    print(f"version={data['asset']['version']} verts={len(pos)/3} indices={idx} tx={wm[12]} ty={wm[13]} tz={wm[14]}")

@@ -1,0 +1,38 @@
+# Pure Lumen PostgreSQL v3.0 wire protocol, auth (cleartext/MD5/SCRAM-SHA-256), and TCP client ported from pg8000 (BSD-3-Clause).
+
+import .wire
+import .auth
+import .client
+
+pub const PROTOCOL_V3 = wire.PROTOCOL_V3
+pub const OID_BOOL = wire.OID_BOOL
+pub const OID_BYTEA = wire.OID_BYTEA
+pub const OID_INT8 = wire.OID_INT8
+pub const OID_INT2 = wire.OID_INT2
+pub const OID_INT4 = wire.OID_INT4
+pub const OID_TEXT = wire.OID_TEXT
+pub const OID_FLOAT4 = wire.OID_FLOAT4
+pub const OID_FLOAT8 = wire.OID_FLOAT8
+pub const OID_VARCHAR = wire.OID_VARCHAR
+
+pub fn startup_message(user: str, database: str, extra) -> list = wire.startup_message(user, database, extra)
+pub fn password_message(password: str) -> list = wire.password_message(password)
+pub fn query_message(sql: str) -> list = wire.query_message(sql)
+pub fn parse_message(stmt_name: str, sql: str, param_oids: list) -> list = wire.parse_message(stmt_name, sql, param_oids)
+pub fn bind_message(portal: str, stmt_name: str, params: list) -> list = wire.bind_message(portal, stmt_name, params)
+pub fn describe_message(kind: str, name: str) -> list = wire.describe_message(kind, name)
+pub fn execute_message(portal: str, max_rows: i64) -> list = wire.execute_message(portal, max_rows)
+pub fn sync_message() -> list = wire.sync_message()
+pub fn terminate_message() -> list = wire.terminate_message()
+pub fn decode_value(oid: i64, raw_text) = wire.decode_value(oid, raw_text)
+pub fn parse_message_at(data: list, pos: i64) -> map = wire.parse_message_at(data, pos)
+pub fn parse_all_messages(data: list) -> list = wire.parse_all_messages(data)
+
+pub fn md5_hex(msg: list) -> str = auth.md5_hex(msg)
+pub fn md5_password(user: str, password: str, salt: list) -> str = auth.md5_password(user, password, salt)
+pub fn scram_client_final(password: str, client_first_bare: str, server_first: str) -> map = auth.scram_client_final(password, client_first_bare, server_first)
+
+pub fn connect(host: str, port: i64, user: str, password: str, database: str, timeout_ms: i64 = 5000) -> map = client.connect(host, port, user, password, database, timeout_ms)
+pub fn connect_mock(user: str, password: str, database: str, responder) -> map = client.connect_mock(user, password, database, responder)
+pub fn query(conn: map, sql: str) -> map = client.query(conn, sql)
+pub fn close(conn: map) = client.close(conn)

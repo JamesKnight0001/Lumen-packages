@@ -1,0 +1,157 @@
+import stb_image as stbi
+import bytes
+import compress
+import crypto
+
+fn fnv1a(data: list) -> i64:
+    let h = 2166136261
+    for i in 0..len(data):
+        h = ((h ^ (data[i] & 255)) * 16777619) & 4294967295
+    return h
+
+fn push_u32_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 24) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn push_chunk(buf, tag: str, body: list):
+    push_u32_be(buf, len(body))
+    let tb = bytes.buf_new()
+    bytes.buf_push_bytes(tb, bytes.from_str(tag))
+    bytes.buf_push_bytes(tb, body)
+    let tb_bytes = bytes.buf_to_bytes(tb)
+    bytes.buf_free(tb)
+    bytes.buf_push_bytes(buf, tb_bytes)
+    push_u32_be(buf, crypto.crc32(tb_bytes) & 4294967295)
+
+fn build_gradient_png_256() -> list:
+    let raw = bytes.buf_new()
+    for y in 0..256:
+        bytes.buf_push(raw, 0)
+        for x in 0..256:
+            bytes.buf_push(raw, x)
+            bytes.buf_push(raw, y)
+            bytes.buf_push(raw, (x ^ y) & 255)
+            bytes.buf_push(raw, 255)
+    let raw_bytes = bytes.buf_to_bytes(raw)
+    bytes.buf_free(raw)
+    let zdata = compress.zlib_compress(raw_bytes)
+    let out = bytes.buf_new()
+    bytes.buf_push_bytes(out, bytes.from_hex("89504e470d0a1a0a"))
+    let ihdr = bytes.buf_new()
+    push_u32_be(ihdr, 256)
+    push_u32_be(ihdr, 256)
+    bytes.buf_push(ihdr, 8)
+    bytes.buf_push(ihdr, 6)
+    bytes.buf_push(ihdr, 0)
+    bytes.buf_push(ihdr, 0)
+    bytes.buf_push(ihdr, 0)
+    let ihdr_b = bytes.buf_to_bytes(ihdr)
+    bytes.buf_free(ihdr)
+    push_chunk(out, "IHDR", ihdr_b)
+    push_chunk(out, "IDAT", zdata)
+    push_chunk(out, "IEND", [])
+    let png = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return png
+
+fn must_fail_hex(hex: str, label: str):
+    let failed = false
+    try:
+        stbi.load_from_memory(bytes.from_hex(hex))
+    catch e:
+        failed = true
+    if not failed:
+        raise f"expected decode failure for: {label}"
+
+# Expected FNV-1a checksums and edge pixels below were generated directly by
+# upstream nothings/stb stb_image.h v2.34 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+@test
+fn test_png_and_channel_conversion():
+    let png1 = bytes.from_hex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8dfe070060006cd028c19037d230000000049454e44ae426082")
+    let i1 = stbi.info_from_memory(png1)
+    assert(i1["width"] == 1 and i1["height"] == 1 and i1["channels"] == 4)
+    let m1 = stbi.load_from_memory(png1)
+    assert(fnv1a(m1["pixels"]) == 1783253622)
+
+    let pf = bytes.from_hex("89504e470d0a1a0a0000000d4948445200000004000000050802000000edcfda8c0000004549444154789c63e01291d330b2710b884ac9ab60e49754d68001a69d1ff967dffd5d7bf279fcd6cbcc2b64e5ef5b9dedfd247dedec1196cff73c1aef9ed8d4b8518ec31100b7a41a5f4e45b1c40000000049454e44ae426082")
+    assert(fnv1a(stbi.load_from_memory(pf, 0)["pixels"]) == 46927608)
+    assert(fnv1a(stbi.load_from_memory(pf, 1)["pixels"]) == 2817799102)
+    assert(fnv1a(stbi.load_from_memory(pf, 2)["pixels"]) == 838685880)
+    assert(fnv1a(stbi.load_from_memory(pf, 4)["pixels"]) == 2471292290)
+
+    let pg = bytes.from_hex("89504e470d0a1a0a0000000d494844520000000200000002080000000057dd52f80000000e49444154789c6360a86768f80f00040101ff4a2c44c50000000049454e44ae426082")
+    assert(fnv1a(stbi.load_from_memory(pg, 0)["pixels"]) == 2221244365)
+    assert(fnv1a(stbi.load_from_memory(pg, 4)["pixels"]) == 2188931045)
+
+    let pi = bytes.from_hex("89504e470d0a1a0a0000000d49484452000000020000000208030000004568fd160000000c504c5445ff000000ff000000fffffffffb0060f60000000374524e53ff80007f6d68780000000e49444154789c6360606460620600001100079ea22a120000000049454e44ae426082")
+    assert(fnv1a(stbi.load_from_memory(pi, 0)["pixels"]) == 1102346225)
+
+@test
+fn test_bmp_tga_pnm_and_flip():
+    let b24 = bytes.from_hex("424d4e000000000000003600000028000000030000000200000001001800000000001800000000000000000000000000000000000000ff000000ff000000ff0000000a141e28323c46505a000000")
+    assert(fnv1a(stbi.load_from_memory(b24)["pixels"]) == 2797313862)
+
+    let b32 = bytes.from_hex("424d4600000000000000360000002800000002000000feffffff010020000000000010000000000000000000000000000000000000000a141eff28323c8046505a40646e7800")
+    let ib32 = stbi.load_from_memory(b32)
+    assert(ib32["width"] == 2 and ib32["height"] == 2 and ib32["channels"] == 4)
+    assert(ib32["pixels"][0] == 30 and ib32["pixels"][1] == 20 and ib32["pixels"][2] == 10 and ib32["pixels"][3] == 255)
+    let flipped = stbi.flip_vertically(ib32)
+    assert(flipped["pixels"][0] == 90 and flipped["pixels"][1] == 80 and flipped["pixels"][2] == 70 and flipped["pixels"][3] == 64)
+
+    let t24 = bytes.from_hex("0000020000000000000000000200020018201e140a3c32285a5046786e64")
+    assert(fnv1a(stbi.load_from_memory(t24)["pixels"]) == 3300748325)
+
+    let trle = bytes.from_hex("00000a00000000000000000002000200200881ff0000ff0100ff00c80000ff64")
+    assert(fnv1a(stbi.load_from_memory(trle)["pixels"]) == 1033087927)
+
+    let tg = bytes.from_hex("0000030000000000000000000200020008200a3264c8")
+    assert(fnv1a(stbi.load_from_memory(tg)["pixels"]) == 3117386793)
+
+    let p5 = bytes.from_hex("50350a2320636f6d6d656e740a3220320a3235350a004080ff")
+    assert(fnv1a(stbi.load_from_memory(p5)["pixels"]) == 352693784)
+
+    let p6 = bytes.from_hex("50360a2320636f6d6d656e740a3220320a3235350aff000000ff000000ff0a141e")
+    assert(fnv1a(stbi.load_from_memory(p6)["pixels"]) == 328185010)
+
+@test
+fn test_large_256x256_png():
+    let png = build_gradient_png_256()
+    let img = stbi.load_from_memory(png)
+    assert(img["width"] == 256 and img["height"] == 256 and img["channels"] == 4)
+    assert(len(img["pixels"]) == 262144)
+    assert(fnv1a(img["pixels"]) == 1392235973)
+
+@test
+fn test_broken_and_hostile_inputs():
+    must_fail_hex("", "empty input")
+    must_fail_hex("deadbeef", "garbage bytes")
+    must_fail_hex("ffd8ffe000104a464946", "unsupported JPEG header")
+    must_fail_hex("89504e470d0a1a0a0000000d49484452", "truncated PNG")
+    # Corrupted CRC in 1x1 PNG (last byte of IHDR CRC flipped)
+    must_fail_hex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4880000000d49444154789c63f8dfe070060006cd028c19037d230000000049454e44ae426082", "corrupted PNG CRC")
+    # Hostile PNG dimension bomb (100000 x 100000)
+    let bomb = bytes.buf_new()
+    bytes.buf_push_bytes(bomb, bytes.from_hex("89504e470d0a1a0a"))
+    let ihdr = bytes.buf_new()
+    push_u32_be(ihdr, 100000)
+    push_u32_be(ihdr, 100000)
+    bytes.buf_push_bytes(ihdr, [8, 6, 0, 0, 0])
+    let ib = bytes.buf_to_bytes(ihdr)
+    bytes.buf_free(ihdr)
+    push_chunk(bomb, "IHDR", ib)
+    push_chunk(bomb, "IEND", [])
+    let bomb_b = bytes.buf_to_bytes(bomb)
+    bytes.buf_free(bomb)
+    let failed_bomb = false
+    try:
+        stbi.load_from_memory(bomb_b)
+    catch e:
+        failed_bomb = true
+    assert(failed_bomb)
+    # Hostile TGA RLE overflow packet (2x2 image, packet claims 10 pixels)
+    must_fail_hex("00000a00000000000000000002000200200889ff0000ff", "TGA RLE overflow")
+    # Hostile PNM dimension bomb
+    must_fail_hex("50360a313030303030203130303030300a3235350a", "PNM dimension bomb")

@@ -1,0 +1,12 @@
+import jinja
+
+fn main():
+    let env = jinja.env_new({
+        "base": "<html><body>{% block body %}DEFAULT{% endblock %}</body></html>",
+        "page": "{% extends 'base' %}{% block body %}<h1>{{ title|upper }}</h1><ul>{% for item in items %}<li>{{ loop.index }}: {{ item }}</li>{% endfor %}</ul>{% endblock %}",
+    }, true)
+    let html = jinja.env_render(env, "page", {
+        "title": "Lumen & Jinja",
+        "items": ["fast", "safe <html/>", "pure Lumen"],
+    })
+    print(html)

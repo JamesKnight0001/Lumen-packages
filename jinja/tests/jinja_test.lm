@@ -1,0 +1,132 @@
+import jinja
+
+fn must_fail(tpl: str, ctx: map, label: str):
+    let failed = false
+    try:
+        jinja.render(tpl, ctx)
+    catch e:
+        failed = true
+    if not failed:
+        raise f"expected failure for case: {label}"
+
+fn must_fail_env(env: map, name: str, ctx: map, label: str):
+    let failed = false
+    try:
+        jinja.env_render(env, name, ctx)
+    catch e:
+        failed = true
+    if not failed:
+        raise f"expected failure for env case: {label}"
+
+# Expected outputs verified directly against Python 3.11.0 + Jinja2 3.1.6
+# (commit 15206881c006c79667fe5154fe80c01c65410679).
+
+@test
+fn test_empty_and_basics():
+    assert(jinja.render("", {}) == "")
+    assert(jinja.render("   ", {}) == "   ")
+    assert(jinja.render("{# only comment #}", {}) == "")
+    assert(jinja.render("{{ missing }}", {}) == "")
+    assert(jinja.render("{{ x }}", {"x": nil}) == "None")
+    assert(jinja.render("{{ true }}|{{ false }}", {}) == "True|False")
+    assert(jinja.render("{{ user.name }}:{{ items[1] }}", {"user": {"name": "Ada"}, "items": ["a", "b"]}) == "Ada:b")
+
+@test
+fn test_expressions_and_whitespace():
+    assert(jinja.render("{{ 7 / 2 }}|{{ 7 // 2 }}|{{ 7 % 2 }}|{{ 2 ** 10 }}|{{ -7 // 2 }}", {}) == "3.5|3|1|1024|-4")
+    assert(jinja.render("{{ 'a' ~ 1 ~ 'b' }}", {}) == "a1b")
+    assert(jinja.render("a  {{- 'b' -}}  c", {}) == "abc")
+    assert(jinja.render("{% raw %}{{ x }}{% endraw %}", {"x": 1}) == "{{ x }}")
+    assert(jinja.render("{{ 'yes' if ok else 'no' }}|{{ 'yes' if not ok else 'no' }}", {"ok": true}) == "yes|no")
+    assert(jinja.render("{{ 'abcdef'[1:4] }}|{{ [1,2,3,4,5][1:4]|join(',') }}", {}) == "bcd|2,3,4")
+    assert(jinja.render("{{ 2 in [1,2,3] }}|{{ 9 not in [1,2,3] }}", {}) == "True|True")
+
+@test
+fn test_filters():
+    assert(jinja.render("{{ s|escape }}", {"s": "<a href=\"x\">'&</a>"}) == "&lt;a href=&#34;x&#34;&gt;&#39;&amp;&lt;/a&gt;")
+    assert(jinja.render("{{ 'hi'|upper }}|{{ 'HI'|lower }}|{{ 'hI tHERE'|capitalize }}|{{ 'hello world'|title }}", {}) == "HI|hi|Hi there|Hello World")
+    assert(jinja.render("{{ '  hi  '|trim }}|{{ 'a,b,a'|replace('a', 'x') }}", {}) == "hi|x,b,x")
+    assert(jinja.render("{{ [10,20,30]|length }}|{{ [10,20,30]|first }}|{{ [10,20,30]|last }}", {}) == "3|10|30")
+    assert(jinja.render("{{ [3,1,2]|sort|join(',') }}|{{ [1,2,3]|reverse|join(',') }}|{{ [1,2,1,3,2]|unique|join(',') }}", {}) == "1,2,3|3,2,1|1,2,3")
+    assert(jinja.render("{{ missing|default('fb') }}|{{ ''|default('fb', true) }}|{{ ''|default('fb') }}", {}) == "fb|fb|")
+    assert(jinja.render("{{ 3.14159|round(2) }}|{{ 3.6|round }}", {}) == "3.14|4.0")
+    assert(jinja.render("{{ 'a\nb'|indent(2) }}", {}) == "a\n  b")
+    assert(jinja.render("{{ 'a\nb'|indent(2, true) }}", {}) == "  a\n  b")
+    assert(jinja.render("{{ 'hello world foo bar'|truncate(12, true, '...') }}", {}) == "hello wor...")
+    assert(jinja.render("{{ 'hello world foo bar'|truncate(12) }}", {}) == "hello...")
+    assert(jinja.render("{{ 'one two   three'|wordcount }}", {}) == "3")
+    assert(jinja.render("{{ 'a b&c=d'|urlencode }}", {}) == "a%20b%26c%3Dd")
+    assert(jinja.render("{{ 'a/b c'|urlencode }}", {}) == "a/b%20c")
+    assert(jinja.render("{{ {'a': 1, 'b': 'x'}|tojson }}", {}) == "{\"a\": 1, \"b\": \"x\"}")
+    assert(jinja.render("{{ '42'|int + 1 }}|{{ '2.5'|float * 2 }}|{{ -7|abs }}", {}) == "43|5.0|7")
+
+@test
+fn test_tests():
+    let tpl = "{{ x is defined }}|{{ missing is undefined }}|{{ n is none }}|{{ 3 is odd }}|{{ 4 is even }}|{{ 6 is divisibleby(3) }}|{{ 'abc' is lower }}|{{ 'ABC' is upper }}|{{ 'hi' is string }}|{{ 3 is integer }}|{{ 3.0 is float }}|{{ true is boolean }}|{{ {} is mapping }}|{{ [] is sequence }}|{{ 3 is number }}|{{ 3 is not even }}|{{ missing is not defined }}"
+    assert(jinja.render(tpl, {"x": 1, "n": nil}) == "True|True|True|True|True|True|True|True|True|True|True|True|True|True|True|True|True")
+
+@test
+fn test_control_flow_macros_and_blocks():
+    assert(jinja.render("{% if a > 5 %}hi{% elif a > 0 %}mid{% else %}lo{% endif %}", {"a": 3}) == "mid")
+    let l_tpl = "{% for x in ['a','b','c'] %}{{ loop.index }}/{{ loop.index0 }}/{{ loop.revindex }}/{{ loop.revindex0 }}/{{ loop.first }}/{{ loop.last }}/{{ loop.length }}:{{ x }};{% endfor %}"
+    assert(jinja.render(l_tpl, {}) == "1/0/3/2/True/False/3:a;2/1/2/1/False/False/3:b;3/2/1/0/False/True/3:c;")
+    assert(jinja.render("{% for x in [] %}X{% else %}EMPTY{% endfor %}", {}) == "EMPTY")
+    assert(jinja.render("{% for k, v in d|items %}{{ k }}={{ v }};{% endfor %}", {"d": {"a": 1, "b": 2}}) == "a=1;b=2;")
+    assert(jinja.render("{% macro hi(name, p='!') %}Hi {{ name }}{{ p }}{% endmacro %}{{ hi('Ada') }}|{{ hi('Bob', '?') }}", {}) == "Hi Ada!|Hi Bob?")
+    assert(jinja.render("{% set s %}hello {{ name }}{% endset %}[{{ s|upper }}]", {"name": "ada"}) == "[HELLO ADA]")
+    assert(jinja.render("{% filter upper %}hi {{ name }}{% endfilter %}", {"name": "ada"}) == "HI ADA")
+    assert(jinja.render("{% with a = 1, b = 2 %}{{ a + b }}{% endwith %}|{{ a }}", {}) == "3|")
+
+@test
+fn test_autoescape_include_and_extends():
+    assert(jinja.render_autoescape("{{ x }}|{{ x|safe }}|{{ x|safe|escape }}|{{ y }}", {"x": "<b>\"'&</b>", "y": jinja.safe("<i>ok</i>")}) == "&lt;b&gt;&#34;&#39;&amp;&lt;/b&gt;|<b>\"'&</b>|<b>\"'&</b>|<i>ok</i>")
+    let env = jinja.env_new({
+        "base": "[{% block body %}BASE{% endblock %}]",
+        "mid": "{% extends 'base' %}{% block body %}({{ super() }}|MID){% endblock %}",
+        "leaf": "{% extends 'mid' %}{% block body %}<{{ super() }}|LEAF>{% endblock %}",
+        "part": "({{ who }})",
+        "host": "HI {% include 'part' %}",
+    }, false)
+    assert(jinja.env_render(env, "leaf", {}) == "[<(BASE|MID)|LEAF>]")
+    assert(jinja.env_render(env, "host", {"who": "Lumen"}) == "HI (Lumen)")
+    let c = jinja.compile("Hello {{ name }}!")
+    assert(jinja.render_compiled(c, {"name": "World"}) == "Hello World!")
+
+@test
+fn test_large_template():
+    let items = []
+    for i in 0..500:
+        items.push({"id": i, "name": f"item_{i}", "active": (i % 2 == 0)})
+    let tpl = "{% for it in items %}{% if it.active %}{{ it.id }}:{{ it.name|upper }};{% endif %}{% endfor %}"
+    let out = jinja.render(tpl, {"items": items})
+    assert(out.starts_with("0:ITEM_0;2:ITEM_2;"))
+    assert(out.ends_with("498:ITEM_498;"))
+    assert(out.contains("250:ITEM_250;"))
+    assert(not out.contains("251:ITEM_251;"))
+
+@test
+fn test_broken_and_hostile_inputs():
+    must_fail("{{ unclosed", {}, "unclosed var")
+    must_fail("{% if true %}", {}, "unclosed if")
+    must_fail("{# unclosed comment", {}, "unclosed comment")
+    must_fail("{% raw %}abc", {}, "unclosed raw")
+    must_fail("{% for x in [1] %}a{% endif %}", {}, "mismatched block end")
+    must_fail("{{ x|no_such_filter }}", {"x": 1}, "unknown filter")
+    must_fail("{{ x is no_such_test }}", {"x": 1}, "unknown test")
+    must_fail("{{ 1 / 0 }}", {}, "division by zero")
+    must_fail("{% macro f() %}{{ f() }}{% endmacro %}{{ f() }}", {}, "infinite macro recursion")
+    must_fail("{% if true %}".repeat(80) + "x" + "{% endif %}".repeat(80), {}, "excessive block nesting")
+    must_fail("{% for i in range(1000000) %}x{% endfor %}", {}, "huge range limit")
+
+    let cyc_env = jinja.env_new({
+        "a": "{% include 'b' %}",
+        "b": "{% include 'a' %}",
+        "e1": "{% extends 'e2' %}",
+        "e2": "{% extends 'e1' %}",
+        "miss_inc": "{% include 'nope' %}",
+        "miss_ext": "{% extends 'nope' %}",
+    }, false)
+    must_fail_env(cyc_env, "a", {}, "cyclic include")
+    must_fail_env(cyc_env, "e1", {}, "cyclic extends")
+    must_fail_env(cyc_env, "miss_inc", {}, "missing include")
+    must_fail_env(cyc_env, "miss_ext", {}, "missing extends")

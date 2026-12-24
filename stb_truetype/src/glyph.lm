@@ -1,0 +1,260 @@
+# glyph.lm — Glyph offset, bounding box, and outline vertex extraction for stb_truetype v1.28
+# Ported from nothings/stb stb_truetype.h v1.28 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+import math
+import .tables
+
+const MAX_COMPOUND_DEPTH = 16
+
+pub fn get_glyph_offset(font: map, glyph_index: i64) -> i64:
+    if glyph_index < 0 or glyph_index >= font["num_glyphs"]:
+        return -1
+    let d = font["data"]
+    let loca = font["loca"]
+    let g1 = 0
+    let g2 = 0
+    if font["index_to_loc_format"] == 0:
+        g1 = font["glyf"] + tables.u16_be(d, loca + glyph_index * 2) * 2
+        g2 = font["glyf"] + tables.u16_be(d, loca + glyph_index * 2 + 2) * 2
+    else:
+        g1 = font["glyf"] + tables.u32_be(d, loca + glyph_index * 4)
+        g2 = font["glyf"] + tables.u32_be(d, loca + glyph_index * 4 + 4)
+    if g1 == g2:
+        return -1
+    if g1 < 0 or g2 > len(d) or g1 > g2:
+        raise f"stb_truetype: glyph {glyph_index} offset out of bounds ({g1}..{g2})"
+    return g1
+
+pub fn get_glyph_box(font: map, glyph_index: i64) -> map:
+    let g = get_glyph_offset(font, glyph_index)
+    if g < 0:
+        return {"ok": false, "x0": 0, "y0": 0, "x1": 0, "y1": 0}
+    let d = font["data"]
+    return {
+        "ok": true,
+        "x0": tables.i16_be(d, g + 2),
+        "y0": tables.i16_be(d, g + 4),
+        "x1": tables.i16_be(d, g + 6),
+        "y1": tables.i16_be(d, g + 8),
+    }
+
+pub fn get_glyph_bitmap_box_subpixel(font: map, glyph_index: i64, scale_x, scale_y, shift_x, shift_y) -> map:
+    let box = get_glyph_box(font, glyph_index)
+    if not box["ok"]:
+        return {"ix0": 0, "iy0": 0, "ix1": 0, "iy1": 0}
+    let sx = float(scale_x)
+    let sy = float(scale_y)
+    let shx = float(shift_x)
+    let shy = float(shift_y)
+    return {
+        "ix0": int(math.floor(float(box["x0"]) * sx + shx)),
+        "iy0": int(math.floor(0.0 - float(box["y1"]) * sy + shy)),
+        "ix1": int(math.ceil(float(box["x1"]) * sx + shx)),
+        "iy1": int(math.ceil(0.0 - float(box["y0"]) * sy + shy)),
+    }
+
+fn v_move(x: i64, y: i64) -> map:
+    return {"type": "move", "x": x, "y": y, "cx": 0, "cy": 0}
+
+fn v_line(x: i64, y: i64) -> map:
+    return {"type": "line", "x": x, "y": y, "cx": 0, "cy": 0}
+
+fn v_curve(x: i64, y: i64, cx: i64, cy: i64) -> map:
+    return {"type": "curve", "x": x, "y": y, "cx": cx, "cy": cy}
+
+fn close_contour(verts: list, was_off: bool, start_off: bool, sx: i64, sy: i64, scx: i64, scy: i64, cx: i64, cy: i64):
+    if start_off:
+        if was_off:
+            verts.push(v_curve((cx + scx) / 2, (cy + scy) / 2, cx, cy))
+        verts.push(v_curve(sx, sy, scx, scy))
+    else:
+        if was_off:
+            verts.push(v_curve(sx, sy, cx, cy))
+        else:
+            verts.push(v_line(sx, sy))
+
+fn decode_simple_shape(d: list, g: i64, num_contours: i64) -> list:
+    if num_contours == 0:
+        return []
+    let end_pts_off = g + 10
+    let ins = tables.u16_be(d, end_pts_off + num_contours * 2)
+    let p = end_pts_off + num_contours * 2 + 2 + ins
+    let n = 1 + tables.u16_be(d, end_pts_off + num_contours * 2 - 2)
+
+    let flags = []
+    while len(flags) < n:
+        let fl = tables.u8(d, p)
+        p += 1
+        flags.push(fl)
+        if (fl & 8) != 0:
+            let rep = tables.u8(d, p)
+            p += 1
+            for r in 0..rep:
+                if len(flags) >= n:
+                    raise "stb_truetype: flag repeat overflow in simple glyph"
+                flags.push(fl)
+
+    let xs = []
+    let x = 0
+    for i in 0..n:
+        let fl = flags[i]
+        if (fl & 2) != 0:
+            let dx = tables.u8(d, p)
+            p += 1
+            if (fl & 16) != 0:
+                x += dx
+            else:
+                x -= dx
+        elif (fl & 16) == 0:
+            x += tables.i16_be(d, p)
+            p += 2
+        xs.push(x)
+
+    let ys = []
+    let y = 0
+    for i in 0..n:
+        let fl = flags[i]
+        if (fl & 4) != 0:
+            let dy = tables.u8(d, p)
+            p += 1
+            if (fl & 32) != 0:
+                y += dy
+            else:
+                y -= dy
+        elif (fl & 32) == 0:
+            y += tables.i16_be(d, p)
+            p += 2
+        ys.push(y)
+
+    let verts = []
+    let j = 0
+    let next_move = 0
+    let sx = 0
+    let sy = 0
+    let scx = 0
+    let scy = 0
+    let cx = 0
+    let cy = 0
+    let was_off = false
+    let start_off = false
+
+    for i in 0..n:
+        let fl = flags[i]
+        let px = xs[i]
+        let py = ys[i]
+        if next_move == i:
+            if i != 0:
+                close_contour(verts, was_off, start_off, sx, sy, scx, scy, cx, cy)
+            start_off = (fl & 1) == 0
+            if start_off:
+                scx = px
+                scy = py
+                if (flags[i + 1] & 1) == 0:
+                    sx = (px + xs[i + 1]) / 2
+                    sy = (py + ys[i + 1]) / 2
+                else:
+                    sx = xs[i + 1]
+                    sy = ys[i + 1]
+                was_off = false
+            else:
+                sx = px
+                sy = py
+                was_off = false
+            verts.push(v_move(sx, sy))
+            next_move = 1 + tables.u16_be(d, end_pts_off + j * 2)
+            j += 1
+        else:
+            if (fl & 1) == 0:
+                if was_off:
+                    verts.push(v_curve((cx + px) / 2, (cy + py) / 2, cx, cy))
+                cx = px
+                cy = py
+                was_off = true
+            else:
+                if was_off:
+                    verts.push(v_curve(px, py, cx, cy))
+                else:
+                    verts.push(v_line(px, py))
+                was_off = false
+    close_contour(verts, was_off, start_off, sx, sy, scx, scy, cx, cy)
+    return verts
+
+fn read_f2dot14(d: list, off: i64) -> f64:
+    return float(tables.i16_be(d, off)) / 16384.0
+
+fn get_glyph_shape_depth(font: map, glyph_index: i64, depth: i64) -> list:
+    if depth > MAX_COMPOUND_DEPTH:
+        raise f"stb_truetype: compound glyph recursion limit ({MAX_COMPOUND_DEPTH}) exceeded"
+    let g = get_glyph_offset(font, glyph_index)
+    if g < 0:
+        return []
+    let d = font["data"]
+    let num_contours = tables.i16_be(d, g)
+    if num_contours >= 0:
+        return decode_simple_shape(d, g, num_contours)
+
+    # Compound glyph
+    let out = []
+    let p = g + 10
+    let more = true
+    while more:
+        let fl = tables.u16_be(d, p)
+        let sub_gid = tables.u16_be(d, p + 2)
+        p += 4
+        let mtx0 = 1.0
+        let mtx1 = 0.0
+        let mtx2 = 0.0
+        let mtx3 = 1.0
+        let mtx4 = 0.0
+        let mtx5 = 0.0
+        let arg1 = 0
+        let arg2 = 0
+        if (fl & 1) != 0:
+            arg1 = tables.i16_be(d, p)
+            arg2 = tables.i16_be(d, p + 2)
+            p += 4
+        else:
+            arg1 = tables.i8(d, p)
+            arg2 = tables.i8(d, p + 1)
+            p += 2
+        if (fl & 2) != 0:
+            mtx4 = float(arg1)
+            mtx5 = float(arg2)
+        if (fl & 8) != 0:
+            let s = read_f2dot14(d, p)
+            mtx0 = s
+            mtx3 = s
+            p += 2
+        elif (fl & 64) != 0:
+            mtx0 = read_f2dot14(d, p)
+            mtx3 = read_f2dot14(d, p + 2)
+            p += 4
+        elif (fl & 128) != 0:
+            mtx0 = read_f2dot14(d, p)
+            mtx1 = read_f2dot14(d, p + 2)
+            mtx2 = read_f2dot14(d, p + 4)
+            mtx3 = read_f2dot14(d, p + 6)
+            p += 8
+        let m_len = math.sqrt(mtx0 * mtx0 + mtx1 * mtx1)
+        let n_len = math.sqrt(mtx2 * mtx2 + mtx3 * mtx3)
+        let sub_verts = get_glyph_shape_depth(font, sub_gid, depth + 1)
+        for v in sub_verts:
+            let vx = float(v["x"])
+            let vy = float(v["y"])
+            let nx = int(round(m_len * (mtx0 * vx + mtx2 * vy + mtx4)))
+            let ny = int(round(n_len * (mtx1 * vx + mtx3 * vy + mtx5)))
+            if v["type"] == "curve":
+                let vcx = float(v["cx"])
+                let vcy = float(v["cy"])
+                let ncx = int(round(m_len * (mtx0 * vcx + mtx2 * vcy + mtx4)))
+                let ncy = int(round(n_len * (mtx1 * vcx + mtx3 * vcy + mtx5)))
+                out.push(v_curve(nx, ny, ncx, ncy))
+            elif v["type"] == "move":
+                out.push(v_move(nx, ny))
+            else:
+                out.push(v_line(nx, ny))
+        more = (fl & 32) != 0
+    return out
+
+pub fn get_glyph_shape(font: map, glyph_index: i64) -> list:
+    return get_glyph_shape_depth(font, glyph_index, 0)

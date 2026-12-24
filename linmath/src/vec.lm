@@ -1,0 +1,276 @@
+# vec.lm — vec2, vec3, vec4 operations matching cglm v0.9.7 (MIT)
+# Upstream commit: 888aca08d5bdf38e873ec23d6cac42d7f23a669c.
+
+import math
+
+fn check_len(v: list, expected: i64, name: str):
+    if len(v) != expected:
+        raise f"linmath: {name} expected length {expected}, got {len(v)}"
+
+pub fn vec2(x, y) -> list:
+    return [float(x), float(y)]
+
+pub fn vec3(x, y, z) -> list:
+    return [float(x), float(y), float(z)]
+
+pub fn vec4(x, y, z, w) -> list:
+    return [float(x), float(y), float(z), float(w)]
+
+pub fn vec2_zero() -> list:
+    return [0.0, 0.0]
+
+pub fn vec3_zero() -> list:
+    return [0.0, 0.0, 0.0]
+
+pub fn vec4_zero() -> list:
+    return [0.0, 0.0, 0.0, 0.0]
+
+pub fn vec2_one() -> list:
+    return [1.0, 1.0]
+
+pub fn vec3_one() -> list:
+    return [1.0, 1.0, 1.0]
+
+pub fn vec4_one() -> list:
+    return [1.0, 1.0, 1.0, 1.0]
+
+pub fn vec2_add(a: list, b: list) -> list:
+    check_len(a, 2, "vec2_add")
+    check_len(b, 2, "vec2_add")
+    return [a[0] + b[0], a[1] + b[1]]
+
+pub fn vec2_sub(a: list, b: list) -> list:
+    check_len(a, 2, "vec2_sub")
+    check_len(b, 2, "vec2_sub")
+    return [a[0] - b[0], a[1] - b[1]]
+
+pub fn vec2_mul(a: list, b: list) -> list:
+    check_len(a, 2, "vec2_mul")
+    check_len(b, 2, "vec2_mul")
+    return [a[0] * b[0], a[1] * b[1]]
+
+pub fn vec2_scale(a: list, s) -> list:
+    check_len(a, 2, "vec2_scale")
+    let sf = float(s)
+    return [a[0] * sf, a[1] * sf]
+
+pub fn vec2_neg(a: list) -> list:
+    check_len(a, 2, "vec2_neg")
+    return [0.0 - a[0], 0.0 - a[1]]
+
+pub fn vec2_dot(a: list, b: list) -> f64:
+    check_len(a, 2, "vec2_dot")
+    check_len(b, 2, "vec2_dot")
+    return a[0] * b[0] + a[1] * b[1]
+
+pub fn vec2_cross(a: list, b: list) -> f64:
+    check_len(a, 2, "vec2_cross")
+    check_len(b, 2, "vec2_cross")
+    return a[0] * b[1] - a[1] * b[0]
+
+pub fn vec2_norm2(a: list) -> f64:
+    check_len(a, 2, "vec2_norm2")
+    return a[0] * a[0] + a[1] * a[1]
+
+pub fn vec2_norm(a: list) -> f64:
+    return math.sqrt(vec2_norm2(a))
+
+pub fn vec2_distance(a: list, b: list) -> f64:
+    return vec2_norm(vec2_sub(a, b))
+
+pub fn vec2_normalize(a: list) -> list:
+    check_len(a, 2, "vec2_normalize")
+    let n = math.sqrt(a[0] * a[0] + a[1] * a[1])
+    if n == 0.0:
+        return [0.0, 0.0]
+    return [a[0] / n, a[1] / n]
+
+pub fn vec2_lerp(a: list, b: list, t) -> list:
+    check_len(a, 2, "vec2_lerp")
+    check_len(b, 2, "vec2_lerp")
+    let tf = float(t)
+    return [a[0] + (b[0] - a[0]) * tf, a[1] + (b[1] - a[1]) * tf]
+
+pub fn vec2_rotate(a: list, angle) -> list:
+    check_len(a, 2, "vec2_rotate")
+    let af = float(angle)
+    let c = math.cos(af)
+    let s = math.sin(af)
+    return [c * a[0] - s * a[1], s * a[0] + c * a[1]]
+
+pub fn vec2_min(a: list, b: list) -> list:
+    check_len(a, 2, "vec2_min")
+    check_len(b, 2, "vec2_min")
+    return [math.min(a[0], b[0]), math.min(a[1], b[1])]
+
+pub fn vec2_max(a: list, b: list) -> list:
+    check_len(a, 2, "vec2_max")
+    check_len(b, 2, "vec2_max")
+    return [math.max(a[0], b[0]), math.max(a[1], b[1])]
+
+pub fn vec2_clamp(a: list, lo, hi) -> list:
+    check_len(a, 2, "vec2_clamp")
+    let lf = float(lo)
+    let hf = float(hi)
+    return [math.min(math.max(a[0], lf), hf), math.min(math.max(a[1], lf), hf)]
+
+pub fn vec3_add(a: list, b: list) -> list:
+    check_len(a, 3, "vec3_add")
+    check_len(b, 3, "vec3_add")
+    return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+
+pub fn vec3_sub(a: list, b: list) -> list:
+    check_len(a, 3, "vec3_sub")
+    check_len(b, 3, "vec3_sub")
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+
+pub fn vec3_mul(a: list, b: list) -> list:
+    check_len(a, 3, "vec3_mul")
+    check_len(b, 3, "vec3_mul")
+    return [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
+
+pub fn vec3_scale(a: list, s) -> list:
+    check_len(a, 3, "vec3_scale")
+    let sf = float(s)
+    return [a[0] * sf, a[1] * sf, a[2] * sf]
+
+pub fn vec3_neg(a: list) -> list:
+    check_len(a, 3, "vec3_neg")
+    return [0.0 - a[0], 0.0 - a[1], 0.0 - a[2]]
+
+pub fn vec3_dot(a: list, b: list) -> f64:
+    check_len(a, 3, "vec3_dot")
+    check_len(b, 3, "vec3_dot")
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+pub fn vec3_cross(a: list, b: list) -> list:
+    check_len(a, 3, "vec3_cross")
+    check_len(b, 3, "vec3_cross")
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+pub fn vec3_norm2(a: list) -> f64:
+    check_len(a, 3, "vec3_norm2")
+    return a[0] * a[0] + a[1] * a[1] + a[2] * a[2]
+
+pub fn vec3_norm(a: list) -> f64:
+    return math.sqrt(vec3_norm2(a))
+
+pub fn vec3_distance(a: list, b: list) -> f64:
+    return vec3_norm(vec3_sub(a, b))
+
+pub fn vec3_normalize(a: list) -> list:
+    check_len(a, 3, "vec3_normalize")
+    let n = math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+    if n == 0.0:
+        return [0.0, 0.0, 0.0]
+    return [a[0] / n, a[1] / n, a[2] / n]
+
+pub fn vec3_lerp(a: list, b: list, t) -> list:
+    check_len(a, 3, "vec3_lerp")
+    check_len(b, 3, "vec3_lerp")
+    let tf = float(t)
+    return [
+        a[0] + (b[0] - a[0]) * tf,
+        a[1] + (b[1] - a[1]) * tf,
+        a[2] + (b[2] - a[2]) * tf,
+    ]
+
+pub fn vec3_min(a: list, b: list) -> list:
+    check_len(a, 3, "vec3_min")
+    check_len(b, 3, "vec3_min")
+    return [math.min(a[0], b[0]), math.min(a[1], b[1]), math.min(a[2], b[2])]
+
+pub fn vec3_max(a: list, b: list) -> list:
+    check_len(a, 3, "vec3_max")
+    check_len(b, 3, "vec3_max")
+    return [math.max(a[0], b[0]), math.max(a[1], b[1]), math.max(a[2], b[2])]
+
+pub fn vec3_clamp(a: list, lo, hi) -> list:
+    check_len(a, 3, "vec3_clamp")
+    let lf = float(lo)
+    let hf = float(hi)
+    return [
+        math.min(math.max(a[0], lf), hf),
+        math.min(math.max(a[1], lf), hf),
+        math.min(math.max(a[2], lf), hf),
+    ]
+
+pub fn vec3_reflect(v: list, n: list) -> list:
+    let d = vec3_dot(v, n)
+    return vec3_sub(v, vec3_scale(n, 2.0 * d))
+
+pub fn vec3_proj(a: list, b: list) -> list:
+    let denom = vec3_norm2(b)
+    if denom == 0.0:
+        return [0.0, 0.0, 0.0]
+    return vec3_scale(b, vec3_dot(a, b) / denom)
+
+pub fn vec3_angle(a: list, b: list) -> f64:
+    let na = vec3_norm(a)
+    let nb = vec3_norm(b)
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    let c = vec3_dot(a, b) / (na * nb)
+    if c > 1.0:
+        c = 1.0
+    elif c < -1.0:
+        c = -1.0
+    return math.acos(c)
+
+pub fn vec4_add(a: list, b: list) -> list:
+    check_len(a, 4, "vec4_add")
+    check_len(b, 4, "vec4_add")
+    return [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
+
+pub fn vec4_sub(a: list, b: list) -> list:
+    check_len(a, 4, "vec4_sub")
+    check_len(b, 4, "vec4_sub")
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
+
+pub fn vec4_mul(a: list, b: list) -> list:
+    check_len(a, 4, "vec4_mul")
+    check_len(b, 4, "vec4_mul")
+    return [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]
+
+pub fn vec4_scale(a: list, s) -> list:
+    check_len(a, 4, "vec4_scale")
+    let sf = float(s)
+    return [a[0] * sf, a[1] * sf, a[2] * sf, a[3] * sf]
+
+pub fn vec4_neg(a: list) -> list:
+    check_len(a, 4, "vec4_neg")
+    return [0.0 - a[0], 0.0 - a[1], 0.0 - a[2], 0.0 - a[3]]
+
+pub fn vec4_dot(a: list, b: list) -> f64:
+    check_len(a, 4, "vec4_dot")
+    check_len(b, 4, "vec4_dot")
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+
+pub fn vec4_norm2(a: list) -> f64:
+    check_len(a, 4, "vec4_norm2")
+    return a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]
+
+pub fn vec4_norm(a: list) -> f64:
+    return math.sqrt(vec4_norm2(a))
+
+pub fn vec4_normalize(a: list) -> list:
+    check_len(a, 4, "vec4_normalize")
+    let n = math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3])
+    if n == 0.0:
+        return [0.0, 0.0, 0.0, 0.0]
+    return [a[0] / n, a[1] / n, a[2] / n, a[3] / n]
+
+pub fn vec4_lerp(a: list, b: list, t) -> list:
+    check_len(a, 4, "vec4_lerp")
+    check_len(b, 4, "vec4_lerp")
+    let tf = float(t)
+    return [
+        a[0] + (b[0] - a[0]) * tf,
+        a[1] + (b[1] - a[1]) * tf,
+        a[2] + (b[2] - a[2]) * tf,
+        a[3] + (b[3] - a[3]) * tf,
+    ]

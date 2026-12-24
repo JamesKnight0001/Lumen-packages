@@ -1,0 +1,80 @@
+# bmp.lm — Pure Lumen BMP decoder (24-bit BGR and 32-bit BGRA, bottom-up & top-down)
+# Ported from nothings/stb stb_image.h v2.34 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+import .common
+
+pub fn is_bmp(data: list) -> bool:
+    if len(data) < 2:
+        return false
+    return data[0] == 66 and data[1] == 77
+
+fn parse_bmp_header(data: list) -> map:
+    if not is_bmp(data):
+        raise "stb_image: not a valid BMP signature"
+    common.ensure_len(data, 54, "bmp")
+    let data_offset = common.read_u32_le(data, 10)
+    let dib_size = common.read_u32_le(data, 14)
+    if dib_size < 40:
+        raise f"stb_image: bmp unsupported DIB header size {dib_size}"
+    let w = common.read_i32_le(data, 18)
+    let raw_h = common.read_i32_le(data, 22)
+    let top_down = false
+    let h = raw_h
+    if raw_h < 0:
+        top_down = true
+        h = 0 - raw_h
+    common.check_dims(w, h, "bmp")
+    let planes = common.read_u16_le(data, 26)
+    let bpp = common.read_u16_le(data, 28)
+    let comp = common.read_u32_le(data, 30)
+    if planes != 1:
+        raise f"stb_image: bmp invalid plane count {planes}"
+    if bpp != 24 and bpp != 32:
+        raise f"stb_image: bmp unsupported bits per pixel {bpp}"
+    if comp != 0 and comp != 3:
+        raise f"stb_image: bmp unsupported compression {comp}"
+    return {
+        "width": w,
+        "height": h,
+        "bpp": bpp,
+        "top_down": top_down,
+        "offset": data_offset,
+    }
+
+pub fn bmp_info(data: list) -> map:
+    let hdr = parse_bmp_header(data)
+    let ch = 3
+    if hdr["bpp"] == 32:
+        ch = 4
+    return {"width": hdr["width"], "height": hdr["height"], "channels": ch}
+
+pub fn decode_bmp(data: list) -> map:
+    let hdr = parse_bmp_header(data)
+    let w = hdr["width"]
+    let h = hdr["height"]
+    let bpp = hdr["bpp"]
+    let ch = 3
+    if bpp == 32:
+        ch = 4
+    let bytes_per_px = bpp / 8
+    let row_stride = ((w * bytes_per_px) + 3) & (0 - 4)
+    let offset = hdr["offset"]
+    common.ensure_len(data, offset + row_stride * h, "bmp")
+
+    let out = []
+    for y in 0..h:
+        let src_y = h - 1 - y
+        if hdr["top_down"]:
+            src_y = y
+        let row_off = offset + src_y * row_stride
+        for x in 0..w:
+            let p = row_off + x * bytes_per_px
+            let b = data[p] & 255
+            let g = data[p + 1] & 255
+            let r = data[p + 2] & 255
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            if ch == 4:
+                out.push(data[p + 3] & 255)
+    return common.make_image(w, h, ch, out)

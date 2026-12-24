@@ -1,0 +1,126 @@
+# html.lm — CommonMark HTML renderer matching cmark 0.31.2 output conventions
+# Ported from commonmark/cmark 0.31.2 (commit eec0eeba6d31189fd828314576494566d539b1e3, BSD-2-Clause).
+
+import .util
+import .inlines
+
+fn extract_plain_text(nodes: list) -> str:
+    let out = ""
+    for nd in nodes:
+        let k = nd["kind"]
+        if k == "text" or k == "code":
+            out = out + nd["val"]
+        elif k == "softbreak" or k == "linebreak":
+            out = out + " "
+        elif k == "emph" or k == "strong" or k == "link" or k == "image":
+            out = out + extract_plain_text(nd["children"])
+    return out
+
+fn render_inlines(nodes: list, unsafe_html: bool) -> str:
+    let out = []
+    for nd in nodes:
+        let k = nd["kind"]
+        if k == "text":
+            out.push(util.escape_html(nd["val"]))
+        elif k == "softbreak":
+            out.push("\n")
+        elif k == "linebreak":
+            out.push("<br />\n")
+        elif k == "code":
+            out.push("<code>" + util.escape_html(nd["val"]) + "</code>")
+        elif k == "emph":
+            out.push("<em>" + render_inlines(nd["children"], unsafe_html) + "</em>")
+        elif k == "strong":
+            out.push("<strong>" + render_inlines(nd["children"], unsafe_html) + "</strong>")
+        elif k == "link":
+            let url = nd["url"]
+            let href = ""
+            if unsafe_html or util.is_safe_url(url):
+                href = util.escape_href(url)
+            let attrs = " href=\"" + href + "\""
+            if len(nd["title"]) > 0:
+                attrs = attrs + " title=\"" + util.escape_html(nd["title"]) + "\""
+            out.push("<a" + attrs + ">" + render_inlines(nd["children"], unsafe_html) + "</a>")
+        elif k == "image":
+            let url = nd["url"]
+            let src = ""
+            if unsafe_html or util.is_safe_url(url):
+                src = util.escape_href(url)
+            let alt = util.escape_html(extract_plain_text(nd["children"]))
+            let attrs = " src=\"" + src + "\" alt=\"" + alt + "\""
+            if len(nd["title"]) > 0:
+                attrs = attrs + " title=\"" + util.escape_html(nd["title"]) + "\""
+            out.push("<img" + attrs + " />")
+        elif k == "html_inline":
+            if unsafe_html:
+                out.push(nd["val"])
+            else:
+                out.push("<!-- raw HTML omitted -->")
+    return "".join(out)
+
+fn render_blocks(blocks: list, refs: map, unsafe_html: bool, tight: bool) -> str:
+    let out = []
+    for blk in blocks:
+        let k = blk["kind"]
+        if k == "heading":
+            let lvl = str(blk["level"])
+            let inner = render_inlines(inlines.parse_inlines(blk["text"], refs), unsafe_html)
+            out.push("<h" + lvl + ">" + inner + "</h" + lvl + ">\n")
+        elif k == "paragraph":
+            let inner = render_inlines(inlines.parse_inlines(blk["text"], refs), unsafe_html)
+            if tight:
+                out.push(inner + "\n")
+            else:
+                out.push("<p>" + inner + "</p>\n")
+        elif k == "thematic_break":
+            out.push("<hr />\n")
+        elif k == "code_block":
+            let info = blk["info"]
+            let cls = ""
+            if len(info) > 0:
+                let sp = info.find(" ")
+                let lang = info
+                if sp >= 0:
+                    lang = info[0:sp]
+                if len(lang) > 0:
+                    cls = " class=\"language-" + util.escape_html(lang) + "\""
+            out.push("<pre><code" + cls + ">" + util.escape_html(blk["code"]) + "</code></pre>\n")
+        elif k == "html_block":
+            if unsafe_html:
+                out.push(blk["val"])
+                if not blk["val"].ends_with("\n"):
+                    out.push("\n")
+            else:
+                out.push("<!-- raw HTML omitted -->\n")
+        elif k == "block_quote":
+            let inner = render_blocks(blk["children"], refs, unsafe_html, false)
+            out.push("<blockquote>\n" + inner + "</blockquote>\n")
+        elif k == "list":
+            let is_tight = blk["tight"]
+            let tag = "ul"
+            let start_attr = ""
+            if blk["ordered"]:
+                tag = "ol"
+                if blk["start"] != 1:
+                    start_attr = " start=\"" + str(blk["start"]) + "\""
+            let parts = ["<" + tag + start_attr + ">\n"]
+            for item in blk["items"]:
+                let inner = render_blocks(item["children"], refs, unsafe_html, is_tight)
+                if len(inner) == 0:
+                    parts.push("<li></li>\n")
+                elif is_tight:
+                    let is_blk_first = inner.starts_with("<ul>") or inner.starts_with("<ol>") or inner.starts_with("<ol ") or inner.starts_with("<pre>") or inner.starts_with("<blockquote>") or inner.starts_with("<h1") or inner.starts_with("<h2") or inner.starts_with("<h3") or inner.starts_with("<h4") or inner.starts_with("<h5") or inner.starts_with("<h6") or inner.starts_with("<hr />") or inner.starts_with("<!-- raw HTML omitted -->")
+                    if is_blk_first:
+                        parts.push("<li>\n" + inner + "</li>\n")
+                    elif inner.ends_with("</ul>\n") or inner.ends_with("</ol>\n") or inner.ends_with("</blockquote>\n") or inner.ends_with("</pre>\n"):
+                        parts.push("<li>" + inner + "</li>\n")
+                    else:
+                        parts.push("<li>" + inner.rstrip() + "</li>\n")
+                else:
+                    parts.push("<li>\n" + inner + "</li>\n")
+            parts.push("</" + tag + ">\n")
+            out.push("".join(parts))
+    return "".join(out)
+
+pub fn render_document(doc: map, unsafe_html: bool = false) -> str:
+    return render_blocks(doc["children"], doc["refs"], unsafe_html, false)

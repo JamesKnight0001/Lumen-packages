@@ -1,0 +1,337 @@
+import math
+import .math2d
+import .collide
+
+const MAX_BODIES = 1024
+const MAX_JOINTS = 1024
+const MAX_ITERATIONS = 1000
+pub const STATIC_MASS = 1.0e30
+
+pub fn create_body(w, h, mass) -> map:
+    let fw = float(w)
+    let fh = float(h)
+    let fm = float(mass)
+    if (not math2d.is_finite_f(fw)) or (not math2d.is_finite_f(fh)) or fw <= 0.0 or fh <= 0.0:
+        raise "box2d: body dimensions must be positive finite numbers"
+    if (fm != fm) or fm < 0.0:
+        raise "box2d: body mass must be non-negative"
+    let inv_mass = 0.0
+    let inertia = STATIC_MASS
+    let inv_i = 0.0
+    if fm > 0.0 and fm < 1.0e29:
+        inv_mass = 1.0 / fm
+        inertia = fm * (fw * fw + fh * fh) / 12.0
+        inv_i = 1.0 / inertia
+    return {
+        "id": -1,
+        "width": math2d.vec2(fw, fh),
+        "position": math2d.vec2(0.0, 0.0),
+        "rotation": 0.0,
+        "velocity": math2d.vec2(0.0, 0.0),
+        "angular_velocity": 0.0,
+        "force": math2d.vec2(0.0, 0.0),
+        "torque": 0.0,
+        "friction": 0.2,
+        "mass": fm,
+        "inv_mass": inv_mass,
+        "inertia": inertia,
+        "inv_i": inv_i,
+    }
+
+pub fn create_joint(b1: map, b2: map, anchor_x, anchor_y) -> map:
+    let anchor = math2d.vec2(anchor_x, anchor_y)
+    let r1t = math2d.mat2_transpose(math2d.mat2_rot(b1["rotation"]))
+    let r2t = math2d.mat2_transpose(math2d.mat2_rot(b2["rotation"]))
+    return {
+        "body1": b1,
+        "body2": b2,
+        "local_anchor1": math2d.mat2_mul_vec(r1t, math2d.v_sub(anchor, b1["position"])),
+        "local_anchor2": math2d.mat2_mul_vec(r2t, math2d.v_sub(anchor, b2["position"])),
+        "r1": math2d.vec2(0.0, 0.0),
+        "r2": math2d.vec2(0.0, 0.0),
+        "m": math2d.mat2(0.0, 0.0, 0.0, 0.0),
+        "bias": math2d.vec2(0.0, 0.0),
+        "p": math2d.vec2(0.0, 0.0),
+        "bias_factor": 0.2,
+        "softness": 0.0,
+    }
+
+pub fn create_world(gx, gy, iterations: i64) -> map:
+    if (not math2d.is_finite_f(gx)) or (not math2d.is_finite_f(gy)):
+        raise "box2d: gravity must be finite"
+    if iterations < 1 or iterations > MAX_ITERATIONS:
+        raise "box2d: iterations must be in 1..1000"
+    return {
+        "gravity": math2d.vec2(gx, gy),
+        "iterations": iterations,
+        "bodies": [],
+        "joints": [],
+        "arbiters": {},
+        "accumulate_impulses": true,
+        "warm_starting": true,
+        "position_correction": true,
+        "next_body_id": 0,
+    }
+
+pub fn add_body(world: map, body: map) -> map:
+    let bodies = world["bodies"]
+    if len(bodies) >= MAX_BODIES:
+        raise "box2d: maximum body count exceeded"
+    let id = world["next_body_id"]
+    world["next_body_id"] = id + 1
+    body["id"] = id
+    bodies.push(body)
+    return body
+
+pub fn add_joint(world: map, joint: map) -> map:
+    let joints = world["joints"]
+    if len(joints) >= MAX_JOINTS:
+        raise "box2d: maximum joint count exceeded"
+    joints.push(joint)
+    return joint
+
+pub fn clear_world(world: map):
+    world["bodies"] = []
+    world["joints"] = []
+    world["arbiters"] = {}
+    world["next_body_id"] = 0
+
+fn update_arbiter(arb: map, new_contacts: list, warm_starting: bool):
+    let old_contacts = arb["contacts"]
+    let merged = []
+    for i in 0..len(new_contacts):
+        let cn = new_contacts[i]
+        let found = -1
+        for j in 0..len(old_contacts):
+            if cn["feature"] == old_contacts[j]["feature"]:
+                found = j
+                break
+        if found >= 0 and warm_starting:
+            let co = old_contacts[found]
+            cn["pn"] = co["pn"]
+            cn["pt"] = co["pt"]
+            cn["pnb"] = co["pnb"]
+        merged.push(cn)
+    arb["contacts"] = merged
+
+fn broad_phase(world: map):
+    let bodies = world["bodies"]
+    let arbs = world["arbiters"]
+    let n = len(bodies)
+    let warm = world["warm_starting"]
+    for i in 0..n:
+        let bi = bodies[i]
+        for j in (i + 1)..n:
+            let bj = bodies[j]
+            if bi["inv_mass"] == 0.0 and bj["inv_mass"] == 0.0:
+                continue
+            let b1 = bi
+            let b2 = bj
+            if bi["id"] > bj["id"]:
+                b1 = bj
+                b2 = bi
+            let key = str(b1["id"]) + ":" + str(b2["id"])
+            let contacts = collide.collide_boxes(b1, b2)
+            if len(contacts) > 0:
+                if arbs.has(key):
+                    update_arbiter(arbs[key], contacts, warm)
+                else:
+                    arbs[key] = {
+                        "body1": b1,
+                        "body2": b2,
+                        "contacts": contacts,
+                        "friction": math.sqrt(b1["friction"] * b2["friction"]),
+                    }
+            elif arbs.has(key):
+                arbs.remove(key)
+
+fn arbiter_pre_step(arb: map, inv_dt, accumulate: bool, pos_corr: bool):
+    let k_allowed_pen = 0.01
+    let k_bias = 0.0
+    if pos_corr:
+        k_bias = 0.2
+    let b1 = arb["body1"]
+    let b2 = arb["body2"]
+    let cs = arb["contacts"]
+    for i in 0..len(cs):
+        let c = cs[i]
+        let r1 = math2d.v_sub(c["position"], b1["position"])
+        let r2 = math2d.v_sub(c["position"], b2["position"])
+        let normal = c["normal"]
+
+        let rn1 = math2d.v_dot(r1, normal)
+        let rn2 = math2d.v_dot(r2, normal)
+        let k_normal = b1["inv_mass"] + b2["inv_mass"]
+        k_normal = k_normal + b1["inv_i"] * (math2d.v_dot(r1, r1) - rn1 * rn1) + b2["inv_i"] * (math2d.v_dot(r2, r2) - rn2 * rn2)
+        c["mass_normal"] = 1.0 / k_normal
+
+        let tangent = math2d.v_cross_vs(normal, 1.0)
+        let rt1 = math2d.v_dot(r1, tangent)
+        let rt2 = math2d.v_dot(r2, tangent)
+        let k_tangent = b1["inv_mass"] + b2["inv_mass"]
+        k_tangent = k_tangent + b1["inv_i"] * (math2d.v_dot(r1, r1) - rt1 * rt1) + b2["inv_i"] * (math2d.v_dot(r2, r2) - rt2 * rt2)
+        c["mass_tangent"] = 1.0 / k_tangent
+
+        c["bias"] = -k_bias * inv_dt * math2d.min_f(0.0, c["separation"] + k_allowed_pen)
+
+        if accumulate:
+            let p_vec = math2d.v_add(math2d.v_scale(normal, c["pn"]), math2d.v_scale(tangent, c["pt"]))
+            b1["velocity"] = math2d.v_sub(b1["velocity"], math2d.v_scale(p_vec, b1["inv_mass"]))
+            b1["angular_velocity"] = b1["angular_velocity"] - b1["inv_i"] * math2d.v_cross(r1, p_vec)
+            b2["velocity"] = math2d.v_add(b2["velocity"], math2d.v_scale(p_vec, b2["inv_mass"]))
+            b2["angular_velocity"] = b2["angular_velocity"] + b2["inv_i"] * math2d.v_cross(r2, p_vec)
+
+fn arbiter_apply_impulse(arb: map, accumulate: bool):
+    let b1 = arb["body1"]
+    let b2 = arb["body2"]
+    let friction = arb["friction"]
+    let cs = arb["contacts"]
+    for i in 0..len(cs):
+        let c = cs[i]
+        let r1 = math2d.v_sub(c["position"], b1["position"])
+        let r2 = math2d.v_sub(c["position"], b2["position"])
+        let normal = c["normal"]
+
+        let dv = math2d.v_sub(
+            math2d.v_add(b2["velocity"], math2d.v_cross_sv(b2["angular_velocity"], r2)),
+            math2d.v_add(b1["velocity"], math2d.v_cross_sv(b1["angular_velocity"], r1)),
+        )
+        let vn = math2d.v_dot(dv, normal)
+        let d_pn = c["mass_normal"] * (-vn + c["bias"])
+        if accumulate:
+            let pn0 = c["pn"]
+            c["pn"] = math2d.max_f(pn0 + d_pn, 0.0)
+            d_pn = c["pn"] - pn0
+        else:
+            d_pn = math2d.max_f(d_pn, 0.0)
+
+        let pn_vec = math2d.v_scale(normal, d_pn)
+        b1["velocity"] = math2d.v_sub(b1["velocity"], math2d.v_scale(pn_vec, b1["inv_mass"]))
+        b1["angular_velocity"] = b1["angular_velocity"] - b1["inv_i"] * math2d.v_cross(r1, pn_vec)
+        b2["velocity"] = math2d.v_add(b2["velocity"], math2d.v_scale(pn_vec, b2["inv_mass"]))
+        b2["angular_velocity"] = b2["angular_velocity"] + b2["inv_i"] * math2d.v_cross(r2, pn_vec)
+
+        dv = math2d.v_sub(
+            math2d.v_add(b2["velocity"], math2d.v_cross_sv(b2["angular_velocity"], r2)),
+            math2d.v_add(b1["velocity"], math2d.v_cross_sv(b1["angular_velocity"], r1)),
+        )
+        let tangent = math2d.v_cross_vs(normal, 1.0)
+        let vt = math2d.v_dot(dv, tangent)
+        let d_pt = c["mass_tangent"] * (-vt)
+        if accumulate:
+            let max_pt = friction * c["pn"]
+            let pt0 = c["pt"]
+            c["pt"] = math2d.clamp_f(pt0 + d_pt, -max_pt, max_pt)
+            d_pt = c["pt"] - pt0
+        else:
+            let max_pt = friction * d_pn
+            d_pt = math2d.clamp_f(d_pt, -max_pt, max_pt)
+
+        let pt_vec = math2d.v_scale(tangent, d_pt)
+        b1["velocity"] = math2d.v_sub(b1["velocity"], math2d.v_scale(pt_vec, b1["inv_mass"]))
+        b1["angular_velocity"] = b1["angular_velocity"] - b1["inv_i"] * math2d.v_cross(r1, pt_vec)
+        b2["velocity"] = math2d.v_add(b2["velocity"], math2d.v_scale(pt_vec, b2["inv_mass"]))
+        b2["angular_velocity"] = b2["angular_velocity"] + b2["inv_i"] * math2d.v_cross(r2, pt_vec)
+
+fn joint_pre_step(j: map, inv_dt, warm: bool, pos_corr: bool):
+    let b1 = j["body1"]
+    let b2 = j["body2"]
+    let r1 = math2d.mat2_mul_vec(math2d.mat2_rot(b1["rotation"]), j["local_anchor1"])
+    let r2 = math2d.mat2_mul_vec(math2d.mat2_rot(b2["rotation"]), j["local_anchor2"])
+    j["r1"] = r1
+    j["r2"] = r2
+
+    let im = b1["inv_mass"] + b2["inv_mass"]
+    let k1 = math2d.mat2(im, 0.0, 0.0, im)
+    let k2 = math2d.mat2(
+        b1["inv_i"] * r1["y"] * r1["y"], -b1["inv_i"] * r1["x"] * r1["y"],
+        -b1["inv_i"] * r1["x"] * r1["y"], b1["inv_i"] * r1["x"] * r1["x"],
+    )
+    let k3 = math2d.mat2(
+        b2["inv_i"] * r2["y"] * r2["y"], -b2["inv_i"] * r2["x"] * r2["y"],
+        -b2["inv_i"] * r2["x"] * r2["y"], b2["inv_i"] * r2["x"] * r2["x"],
+    )
+    let k = math2d.mat2_add(math2d.mat2_add(k1, k2), k3)
+    k["c1"]["x"] = k["c1"]["x"] + j["softness"]
+    k["c2"]["y"] = k["c2"]["y"] + j["softness"]
+    j["m"] = math2d.mat2_invert(k)
+
+    let p1 = math2d.v_add(b1["position"], r1)
+    let p2 = math2d.v_add(b2["position"], r2)
+    let dp = math2d.v_sub(p2, p1)
+    if pos_corr:
+        j["bias"] = math2d.v_scale(dp, -j["bias_factor"] * inv_dt)
+    else:
+        j["bias"] = math2d.vec2(0.0, 0.0)
+
+    if warm:
+        let pv = j["p"]
+        b1["velocity"] = math2d.v_sub(b1["velocity"], math2d.v_scale(pv, b1["inv_mass"]))
+        b1["angular_velocity"] = b1["angular_velocity"] - b1["inv_i"] * math2d.v_cross(r1, pv)
+        b2["velocity"] = math2d.v_add(b2["velocity"], math2d.v_scale(pv, b2["inv_mass"]))
+        b2["angular_velocity"] = b2["angular_velocity"] + b2["inv_i"] * math2d.v_cross(r2, pv)
+    else:
+        j["p"] = math2d.vec2(0.0, 0.0)
+
+fn joint_apply_impulse(j: map):
+    let b1 = j["body1"]
+    let b2 = j["body2"]
+    let r1 = j["r1"]
+    let r2 = j["r2"]
+    let dv = math2d.v_sub(
+        math2d.v_add(b2["velocity"], math2d.v_cross_sv(b2["angular_velocity"], r2)),
+        math2d.v_add(b1["velocity"], math2d.v_cross_sv(b1["angular_velocity"], r1)),
+    )
+    let rhs = math2d.v_sub(math2d.v_sub(j["bias"], dv), math2d.v_scale(j["p"], j["softness"]))
+    let imp = math2d.mat2_mul_vec(j["m"], rhs)
+    b1["velocity"] = math2d.v_sub(b1["velocity"], math2d.v_scale(imp, b1["inv_mass"]))
+    b1["angular_velocity"] = b1["angular_velocity"] - b1["inv_i"] * math2d.v_cross(r1, imp)
+    b2["velocity"] = math2d.v_add(b2["velocity"], math2d.v_scale(imp, b2["inv_mass"]))
+    b2["angular_velocity"] = b2["angular_velocity"] + b2["inv_i"] * math2d.v_cross(r2, imp)
+    j["p"] = math2d.v_add(j["p"], imp)
+
+pub fn step_world(world: map, dt):
+    let fdt = float(dt)
+    if (not math2d.is_finite_f(fdt)) or fdt < 0.0 or fdt > 1.0:
+        raise "box2d: dt must be finite and in 0..1"
+    let inv_dt = 0.0
+    if fdt > 0.0:
+        inv_dt = 1.0 / fdt
+
+    broad_phase(world)
+
+    let grav = world["gravity"]
+    let bodies = world["bodies"]
+    for i in 0..len(bodies):
+        let b = bodies[i]
+        if b["inv_mass"] == 0.0:
+            continue
+        let acc = math2d.v_add(grav, math2d.v_scale(b["force"], b["inv_mass"]))
+        b["velocity"] = math2d.v_add(b["velocity"], math2d.v_scale(acc, fdt))
+        b["angular_velocity"] = b["angular_velocity"] + fdt * b["inv_i"] * b["torque"]
+
+    let arbs = world["arbiters"]
+    let arb_keys = arbs.keys()
+    let acc_imp = world["accumulate_impulses"]
+    let warm = world["warm_starting"]
+    let pos_corr = world["position_correction"]
+
+    for k in arb_keys:
+        arbiter_pre_step(arbs[k], inv_dt, acc_imp, pos_corr)
+    let joints = world["joints"]
+    for i in 0..len(joints):
+        joint_pre_step(joints[i], inv_dt, warm, pos_corr)
+
+    let iters = world["iterations"]
+    for _ in 0..iters:
+        for k in arb_keys:
+            arbiter_apply_impulse(arbs[k], acc_imp)
+        for i in 0..len(joints):
+            joint_apply_impulse(joints[i])
+
+    for i in 0..len(bodies):
+        let b = bodies[i]
+        b["position"] = math2d.v_add(b["position"], math2d.v_scale(b["velocity"], fdt))
+        b["rotation"] = b["rotation"] + fdt * b["angular_velocity"]
+        b["force"] = math2d.vec2(0.0, 0.0)
+        b["torque"] = 0.0

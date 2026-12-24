@@ -1,0 +1,20 @@
+import markdown
+
+fn main():
+    let doc = "
+# Hello Lumen
+
+A paragraph with *emphasis*, **strong**, and `code()`.
+
+- item one
+- item two
+
+> quoted line
+
+```lumen
+print(\"hi\")
+```
+
+[Lumen](https://github.com/JamesKnight0001/Lumen \"Repo\")
+"
+    print(markdown.to_html(doc))

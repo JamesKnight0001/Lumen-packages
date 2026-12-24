@@ -1,0 +1,93 @@
+# Pure Lumen BPE tokenizer ported from openai/tiktoken 0.9.0 (MIT).
+
+import bytes
+import .bpe
+import .pretok
+
+const MAX_INPUT_BYTES = 1048576
+
+pub fn load_tiktoken_bpe(text: str) -> map = bpe.load_tiktoken_bpe(text)
+pub fn new_encoding(name: str, mergeable_ranks: map, special_tokens: map, pat_kind: str = "cl100k_base") -> map = bpe.new_encoding(name, mergeable_ranks, special_tokens, pat_kind)
+pub fn byte_pair_encode(piece: list, ranks: map) -> list = bpe.byte_pair_encode(piece, ranks)
+
+pub fn encode_ordinary(enc: map, text: str) -> list:
+    if len(bytes.from_str(text)) > MAX_INPUT_BYTES:
+        raise "tiktoken: input exceeds maximum byte limit"
+    let pieces = pretok.split_pieces(text, enc["pat_kind"])
+    let ranks = enc["mergeable_ranks"]
+    let tokens = []
+    for piece in pieces:
+        let ts = bpe.byte_pair_encode(piece, ranks)
+        for t in ts:
+            tokens.push(t)
+    return tokens
+
+pub fn encode(enc: map, text: str, allowed_special: list) -> list:
+    if len(bytes.from_str(text)) > MAX_INPUT_BYTES:
+        raise "tiktoken: input exceeds maximum byte limit"
+    let specials = enc["special_tokens"]
+    let sp_keys = specials.keys()
+    if len(sp_keys) == 0:
+        return encode_ordinary(enc, text)
+
+    let allowed = {}
+    for a in allowed_special:
+        allowed[a] = true
+
+    # Reject disallowed special tokens
+    for sk in sp_keys:
+        if not allowed.has(sk) and text.find(sk) >= 0:
+            raise "tiktoken: encountered disallowed special token " + sk
+
+    let tokens = []
+    let pos = 0
+    let n = len(text)
+    while pos < n:
+        let best_idx = -1
+        let best_tok = ""
+        for sk in sp_keys:
+            if allowed.has(sk):
+                let idx = text[pos:n].find(sk)
+                if idx >= 0:
+                    let abs_idx = pos + idx
+                    if best_idx < 0 or abs_idx < best_idx:
+                        best_idx = abs_idx
+                        best_tok = sk
+        if best_idx < 0:
+            let tail = encode_ordinary(enc, text[pos:n])
+            for t in tail:
+                tokens.push(t)
+            break
+        if best_idx > pos:
+            let head = encode_ordinary(enc, text[pos:best_idx])
+            for t in head:
+                tokens.push(t)
+        tokens.push(specials[best_tok])
+        pos = best_idx + len(best_tok)
+    return tokens
+
+pub fn decode_bytes(enc: map, tokens: list) -> list:
+    let dec = enc["decoder"]
+    let sdec = enc["special_decoder"]
+    let out = bytes.buf_new()
+    for t in tokens:
+        let k = str(t)
+        let bs = nil
+        if dec.has(k):
+            bs = dec[k]
+        elif sdec.has(k):
+            bs = sdec[k]
+        else:
+            bytes.buf_free(out)
+            raise "tiktoken: unknown token ID " + k
+        for b in bs:
+            bytes.buf_push(out, b)
+    let res = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return res
+
+pub fn decode(enc: map, tokens: list) -> str:
+    return bytes.to_str(decode_bytes(enc, tokens))
+
+pub fn count_tokens(enc: map, text: str) -> i64:
+    return len(encode_ordinary(enc, text))

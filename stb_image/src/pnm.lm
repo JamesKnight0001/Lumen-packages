@@ -1,0 +1,75 @@
+# pnm.lm — Pure Lumen PNM decoder (binary P5 PGM and P6 PPM, maxval 255)
+# Ported from nothings/stb stb_image.h v2.34 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+import .common
+
+pub fn is_pnm(data: list) -> bool:
+    if len(data) < 3:
+        return false
+    return data[0] == 80 and (data[1] == 53 or data[1] == 54) and (data[2] == 10 or data[2] == 13 or data[2] == 32 or data[2] == 9)
+
+fn is_ws_byte(b: i64) -> bool:
+    return b == 32 or b == 9 or b == 10 or b == 13
+
+fn read_pnm_int(data: list, state: map) -> i64:
+    let n = len(data)
+    let p = state["pos"]
+    while p < n:
+        let b = data[p] & 255
+        if is_ws_byte(b):
+            p += 1
+        elif b == 35:
+            while p < n and (data[p] & 255) != 10:
+                p += 1
+        else:
+            break
+    if p >= n:
+        raise "stb_image: pnm unexpected EOF in header"
+    let val = 0
+    let digits = 0
+    while p < n:
+        let b = data[p] & 255
+        if b >= 48 and b <= 57:
+            val = val * 10 + (b - 48)
+            digits += 1
+            if digits > 10:
+                raise "stb_image: pnm header integer overflow"
+            p += 1
+        else:
+            break
+    if digits == 0:
+        raise "stb_image: pnm invalid integer in header"
+    state["pos"] = p
+    return val
+
+fn parse_pnm_header(data: list) -> map:
+    if not is_pnm(data):
+        raise "stb_image: not a valid binary P5/P6 PNM header"
+    let ch = 1
+    if (data[1] & 255) == 54:
+        ch = 3
+    let st = {"pos": 2}
+    let w = read_pnm_int(data, st)
+    let h = read_pnm_int(data, st)
+    let maxval = read_pnm_int(data, st)
+    common.check_dims(w, h, "pnm")
+    if maxval != 255:
+        raise f"stb_image: pnm unsupported maxval {maxval} (expected 255)"
+    let p = st["pos"]
+    if p >= len(data) or not is_ws_byte(data[p] & 255):
+        raise "stb_image: pnm missing whitespace after maxval"
+    return {"width": w, "height": h, "channels": ch, "offset": p + 1}
+
+pub fn pnm_info(data: list) -> map:
+    let hdr = parse_pnm_header(data)
+    return {"width": hdr["width"], "height": hdr["height"], "channels": hdr["channels"]}
+
+pub fn decode_pnm(data: list) -> map:
+    let hdr = parse_pnm_header(data)
+    let w = hdr["width"]
+    let h = hdr["height"]
+    let ch = hdr["channels"]
+    let need = hdr["offset"] + w * h * ch
+    common.ensure_len(data, need, "pnm")
+    let px = data[hdr["offset"]:need]
+    return common.make_image(w, h, ch, px)

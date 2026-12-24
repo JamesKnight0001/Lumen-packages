@@ -1,0 +1,11 @@
+[package]
+name = "yaml"
+version = "0.1.0"
+description = "Pure Lumen YAML parser and emitter ported from PyYAML 6.0.3 (safe_load, safe_load_all, safe_dump, safe_dump_all)"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["yaml", "parser", "serializer", "config", "pyyaml"]
+files = ["src/lib.lm", "src/scalar.lm", "src/flow.lm", "src/parser.lm", "src/emitter.lm"]
+
+[dependencies]

@@ -12,6 +12,21 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `testkit` | `0.1.0` | Ergonomic assertions (`eq`, `ne`, `near`, `contains`, `ok`) | `lumen add testkit` |
 | `url` | `0.1.0` | URL parser (`url.parse`), builder, query codec, percent encoding | `lumen add url` |
 | `csv` | `0.1.0` | RFC 4180 CSV parser (`csv.parse`), record mapper, writer | `lumen add csv` |
+| `yaml` | `0.1.0` | Pure Lumen YAML 1.1 parser & emitter ported from PyYAML 6.0.3 | `lumen add yaml` |
+| `jinja` | `0.1.0` | Pure Lumen template engine ported from Jinja2 3.1.6 | `lumen add jinja` |
+| `markdown` | `0.1.0` | Pure Lumen CommonMark parser & HTML renderer ported from cmark 0.31.2 | `lumen add markdown` |
+| `msgpack` | `0.1.0` | Pure Lumen MessagePack serializer ported from msgpack-python v1.2.4 | `lumen add msgpack` |
+| `linmath` | `0.1.0` | Pure Lumen 2D/3D linear algebra ported from cglm v0.9.7 | `lumen add linmath` |
+| `stb_image` | `0.1.0` | Pure Lumen image decoder (PNG, BMP, TGA, PNM) ported from `stb_image.h` v2.34 | `lumen add stb_image` |
+| `stb_rect_pack` | `0.1.0` | Pure Lumen skyline rectangle packer ported from `stb_rect_pack.h` v1.02 | `lumen add stb_rect_pack` |
+| `stb_truetype` | `0.1.0` | Pure Lumen TrueType parser & rasterizer ported from `stb_truetype.h` v1.28 | `lumen add stb_truetype` |
+| `imgui` | `0.1.0` | Pure Lumen immediate-mode GUI ported from Dear ImGui v1.92.9b (with software BMP/PNG renderer) | `lumen add stb_rect_pack stb_truetype imgui` |
+| `cgltf` | `0.1.0` | Pure Lumen glTF 2.0 and GLB binary parser ported from `cgltf.h` v1.15 | `lumen add cgltf` |
+| `box2d` | `0.1.0` | Pure Lumen 2D rigid-body physics engine ported from Box2D Lite | `lumen add box2d` |
+| `qrcode` | `0.1.0` | Pure Lumen QR Code Model 2 generator (versions 1..40, L/M/Q/H) ported from Nayuki | `lumen add qrcode` |
+| `redis` | `0.1.0` | Pure Lumen Redis RESP2/RESP3 protocol and TCP client ported from `redis-py` v7.4.1 | `lumen add redis` |
+| `postgres` | `0.1.0` | Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from `pg8000` | `lumen add postgres` |
+| `tiktoken` | `0.1.0` | Pure Lumen BPE tokenizer (`.tiktoken` rank loader, special tokens, pre-tokenization) ported from `tiktoken` 0.9.0 | `lumen add tiktoken` |
 
 ## Search & Install
 

@@ -1,0 +1,161 @@
+# lib.lm — Public API for the Lumen linmath package
+# Ported from recp/cglm v0.9.7 (commit 888aca08d5bdf38e873ec23d6cac42d7f23a669c, MIT).
+
+import math
+import .vec
+import .mat
+import .quat
+
+# Scalar helpers
+pub fn rad(deg_val) -> f64:
+    return math.rad(float(deg_val))
+
+pub fn deg(rad_val) -> f64:
+    return math.deg(float(rad_val))
+
+pub fn clamp(x, lo, hi) -> f64:
+    return math.min(math.max(float(x), float(lo)), float(hi))
+
+pub fn lerp(a, b, t) -> f64:
+    let af = float(a)
+    return af + (float(b) - af) * float(t)
+
+pub fn smoothstep(edge0, edge1, x) -> f64:
+    let e0 = float(edge0)
+    let e1 = float(edge1)
+    if e0 == e1:
+        raise "linmath: smoothstep edges must not be equal"
+    let t = clamp((float(x) - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+# AABB & ray helpers
+pub fn aabb_merge(a_min: list, a_max: list, b_min: list, b_max: list) -> list:
+    return [vec.vec3_min(a_min, b_min), vec.vec3_max(a_max, b_max)]
+
+pub fn aabb_intersects(a_min: list, a_max: list, b_min: list, b_max: list) -> bool:
+    return a_min[0] <= b_max[0] and a_max[0] >= b_min[0] and a_min[1] <= b_max[1] and a_max[1] >= b_min[1] and a_min[2] <= b_max[2] and a_max[2] >= b_min[2]
+
+pub fn ray_intersects_aabb(origin: list, inv_dir: list, b_min: list, b_max: list) -> bool:
+    let t1 = (b_min[0] - origin[0]) * inv_dir[0]
+    let t2 = (b_max[0] - origin[0]) * inv_dir[0]
+    let tmin = math.min(t1, t2)
+    let tmax = math.max(t1, t2)
+    let t3 = (b_min[1] - origin[1]) * inv_dir[1]
+    let t4 = (b_max[1] - origin[1]) * inv_dir[1]
+    tmin = math.max(tmin, math.min(t3, t4))
+    tmax = math.min(tmax, math.max(t3, t4))
+    let t5 = (b_min[2] - origin[2]) * inv_dir[2]
+    let t6 = (b_max[2] - origin[2]) * inv_dir[2]
+    tmin = math.max(tmin, math.min(t5, t6))
+    tmax = math.min(tmax, math.max(t5, t6))
+    return tmax >= math.max(0.0, tmin)
+
+# Vector re-exports
+pub fn vec2(x, y) -> list = vec.vec2(x, y)
+pub fn vec3(x, y, z) -> list = vec.vec3(x, y, z)
+pub fn vec4(x, y, z, w) -> list = vec.vec4(x, y, z, w)
+pub fn vec2_zero() -> list = vec.vec2_zero()
+pub fn vec3_zero() -> list = vec.vec3_zero()
+pub fn vec4_zero() -> list = vec.vec4_zero()
+pub fn vec2_one() -> list = vec.vec2_one()
+pub fn vec3_one() -> list = vec.vec3_one()
+pub fn vec4_one() -> list = vec.vec4_one()
+pub fn vec2_add(a: list, b: list) -> list = vec.vec2_add(a, b)
+pub fn vec2_sub(a: list, b: list) -> list = vec.vec2_sub(a, b)
+pub fn vec2_mul(a: list, b: list) -> list = vec.vec2_mul(a, b)
+pub fn vec2_scale(a: list, s) -> list = vec.vec2_scale(a, s)
+pub fn vec2_neg(a: list) -> list = vec.vec2_neg(a)
+pub fn vec2_dot(a: list, b: list) -> f64 = vec.vec2_dot(a, b)
+pub fn vec2_cross(a: list, b: list) -> f64 = vec.vec2_cross(a, b)
+pub fn vec2_norm2(a: list) -> f64 = vec.vec2_norm2(a)
+pub fn vec2_norm(a: list) -> f64 = vec.vec2_norm(a)
+pub fn vec2_distance(a: list, b: list) -> f64 = vec.vec2_distance(a, b)
+pub fn vec2_normalize(a: list) -> list = vec.vec2_normalize(a)
+pub fn vec2_lerp(a: list, b: list, t) -> list = vec.vec2_lerp(a, b, t)
+pub fn vec2_rotate(a: list, angle) -> list = vec.vec2_rotate(a, angle)
+pub fn vec2_min(a: list, b: list) -> list = vec.vec2_min(a, b)
+pub fn vec2_max(a: list, b: list) -> list = vec.vec2_max(a, b)
+pub fn vec2_clamp(a: list, lo, hi) -> list = vec.vec2_clamp(a, lo, hi)
+
+pub fn vec3_add(a: list, b: list) -> list = vec.vec3_add(a, b)
+pub fn vec3_sub(a: list, b: list) -> list = vec.vec3_sub(a, b)
+pub fn vec3_mul(a: list, b: list) -> list = vec.vec3_mul(a, b)
+pub fn vec3_scale(a: list, s) -> list = vec.vec3_scale(a, s)
+pub fn vec3_neg(a: list) -> list = vec.vec3_neg(a)
+pub fn vec3_dot(a: list, b: list) -> f64 = vec.vec3_dot(a, b)
+pub fn vec3_cross(a: list, b: list) -> list = vec.vec3_cross(a, b)
+pub fn vec3_norm2(a: list) -> f64 = vec.vec3_norm2(a)
+pub fn vec3_norm(a: list) -> f64 = vec.vec3_norm(a)
+pub fn vec3_distance(a: list, b: list) -> f64 = vec.vec3_distance(a, b)
+pub fn vec3_normalize(a: list) -> list = vec.vec3_normalize(a)
+pub fn vec3_lerp(a: list, b: list, t) -> list = vec.vec3_lerp(a, b, t)
+pub fn vec3_min(a: list, b: list) -> list = vec.vec3_min(a, b)
+pub fn vec3_max(a: list, b: list) -> list = vec.vec3_max(a, b)
+pub fn vec3_clamp(a: list, lo, hi) -> list = vec.vec3_clamp(a, lo, hi)
+pub fn vec3_reflect(v: list, n: list) -> list = vec.vec3_reflect(v, n)
+pub fn vec3_proj(a: list, b: list) -> list = vec.vec3_proj(a, b)
+pub fn vec3_angle(a: list, b: list) -> f64 = vec.vec3_angle(a, b)
+
+pub fn vec4_add(a: list, b: list) -> list = vec.vec4_add(a, b)
+pub fn vec4_sub(a: list, b: list) -> list = vec.vec4_sub(a, b)
+pub fn vec4_mul(a: list, b: list) -> list = vec.vec4_mul(a, b)
+pub fn vec4_scale(a: list, s) -> list = vec.vec4_scale(a, s)
+pub fn vec4_neg(a: list) -> list = vec.vec4_neg(a)
+pub fn vec4_dot(a: list, b: list) -> f64 = vec.vec4_dot(a, b)
+pub fn vec4_norm2(a: list) -> f64 = vec.vec4_norm2(a)
+pub fn vec4_norm(a: list) -> f64 = vec.vec4_norm(a)
+pub fn vec4_normalize(a: list) -> list = vec.vec4_normalize(a)
+pub fn vec4_lerp(a: list, b: list, t) -> list = vec.vec4_lerp(a, b, t)
+
+# Matrix re-exports
+pub fn mat3_identity() -> list = mat.mat3_identity()
+pub fn mat3_zero() -> list = mat.mat3_zero()
+pub fn mat3_mul(a: list, b: list) -> list = mat.mat3_mul(a, b)
+pub fn mat3_mulv(m: list, v: list) -> list = mat.mat3_mulv(m, v)
+pub fn mat3_transpose(m: list) -> list = mat.mat3_transpose(m)
+pub fn mat3_det(m: list) -> f64 = mat.mat3_det(m)
+pub fn mat3_inv(m: list) -> list = mat.mat3_inv(m)
+pub fn mat3_scale(m: list, s) -> list = mat.mat3_scale(m, s)
+
+pub fn mat4_identity() -> list = mat.mat4_identity()
+pub fn mat4_zero() -> list = mat.mat4_zero()
+pub fn mat4_mul(a: list, b: list) -> list = mat.mat4_mul(a, b)
+pub fn mat4_mulv(m: list, v: list) -> list = mat.mat4_mulv(m, v)
+pub fn mat4_mulv3(m: list, v: list, last) -> list = mat.mat4_mulv3(m, v, last)
+pub fn mat4_transpose(m: list) -> list = mat.mat4_transpose(m)
+pub fn mat4_pick3(m: list) -> list = mat.mat4_pick3(m)
+pub fn mat4_det(m: list) -> f64 = mat.mat4_det(m)
+pub fn mat4_inv(m: list) -> list = mat.mat4_inv(m)
+pub fn mat4_translate(m: list, v: list) -> list = mat.mat4_translate(m, v)
+pub fn mat4_scale(m: list, v: list) -> list = mat.mat4_scale(m, v)
+pub fn mat4_rotate(m: list, angle, axis: list) -> list = mat.mat4_rotate(m, angle, axis)
+pub fn mat4_rotate_x(m: list, angle) -> list = mat.mat4_rotate_x(m, angle)
+pub fn mat4_rotate_y(m: list, angle) -> list = mat.mat4_rotate_y(m, angle)
+pub fn mat4_rotate_z(m: list, angle) -> list = mat.mat4_rotate_z(m, angle)
+
+pub fn perspective(fovy, aspect, near_z, far_z) -> list = mat.perspective(fovy, aspect, near_z, far_z)
+pub fn perspective_rh_zo(fovy, aspect, near_z, far_z) -> list = mat.perspective_rh_zo(fovy, aspect, near_z, far_z)
+pub fn ortho(left, right, bottom, top, near_z, far_z) -> list = mat.ortho(left, right, bottom, top, near_z, far_z)
+pub fn ortho_rh_zo(left, right, bottom, top, near_z, far_z) -> list = mat.ortho_rh_zo(left, right, bottom, top, near_z, far_z)
+pub fn lookat(eye: list, center: list, up: list) -> list = mat.lookat(eye, center, up)
+pub fn project(pos: list, m: list, vp: list) -> list = mat.project(pos, m, vp)
+pub fn unproject(pos: list, m: list, vp: list) -> list = mat.unproject(pos, m, vp)
+pub fn frustum_planes(m: list) -> list = mat.frustum_planes(m)
+
+# Quaternion re-exports
+pub fn quat(x, y, z, w) -> list = quat.quat(x, y, z, w)
+pub fn quat_identity() -> list = quat.quat_identity()
+pub fn quat_from_axis_angle(angle, axis: list) -> list = quat.quat_from_axis_angle(angle, axis)
+pub fn quat_from_euler_xyz(rx, ry, rz) -> list = quat.quat_from_euler_xyz(rx, ry, rz)
+pub fn quat_mul(p: list, q: list) -> list = quat.quat_mul(p, q)
+pub fn quat_conj(q: list) -> list = quat.quat_conj(q)
+pub fn quat_dot(a: list, b: list) -> f64 = quat.quat_dot(a, b)
+pub fn quat_norm(q: list) -> f64 = quat.quat_norm(q)
+pub fn quat_normalize(q: list) -> list = quat.quat_normalize(q)
+pub fn quat_inv(q: list) -> list = quat.quat_inv(q)
+pub fn quat_rotate_vec3(q: list, v: list) -> list = quat.quat_rotate_vec3(q, v)
+pub fn quat_nlerp(a: list, b: list, t) -> list = quat.quat_nlerp(a, b, t)
+pub fn quat_slerp(a: list, b: list, t) -> list = quat.quat_slerp(a, b, t)
+pub fn quat_to_mat3(q: list) -> list = quat.quat_to_mat3(q)
+pub fn quat_to_mat4(q: list) -> list = quat.quat_to_mat4(q)
+pub fn mat4_to_quat(m: list) -> list = quat.mat4_to_quat(m)

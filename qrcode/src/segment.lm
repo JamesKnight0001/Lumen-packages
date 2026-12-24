@@ -1,0 +1,134 @@
+import bytes
+
+pub const MODE_NUMERIC = 1
+pub const MODE_ALPHANUMERIC = 2
+pub const MODE_BYTE = 4
+pub const MODE_ECI = 7
+
+const ALNUM_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+pub fn bitbuf_new() -> list:
+    return []
+
+pub fn bitbuf_append(buf: list, val: i64, nbits: i64):
+    if nbits < 0 or nbits > 31 or (val >> nbits) != 0:
+        raise "qrcode: bitbuf value out of range"
+    let i = nbits - 1
+    while i >= 0:
+        buf.push((val >> i) & 1)
+        i = i - 1
+
+pub fn mode_num_char_count_bits(mode_bits: i64, ver: i64) -> i64:
+    let i = (ver + 7) / 17
+    if mode_bits == MODE_NUMERIC:
+        let t = [10, 12, 14]
+        return t[i]
+    if mode_bits == MODE_ALPHANUMERIC:
+        let t = [9, 11, 13]
+        return t[i]
+    if mode_bits == MODE_BYTE:
+        let t = [8, 16, 16]
+        return t[i]
+    if mode_bits == MODE_ECI:
+        return 0
+    raise "qrcode: unsupported segment mode"
+
+pub fn is_numeric(text: str) -> bool:
+    let bs = bytes.from_str(text)
+    for b in bs:
+        if b < 48 or b > 57:
+            return false
+    return true
+
+pub fn is_alphanumeric(text: str) -> bool:
+    let bs = bytes.from_str(text)
+    let ab = bytes.from_str(ALNUM_CHARS)
+    for b in bs:
+        let ok = false
+        for c in ab:
+            if b == c:
+                ok = true
+                break
+        if not ok:
+            return false
+    return true
+
+fn alnum_index(b: i64) -> i64:
+    let ab = bytes.from_str(ALNUM_CHARS)
+    for i in 0..len(ab):
+        if ab[i] == b:
+            return i
+    raise "qrcode: non-alphanumeric byte"
+
+pub fn make_bytes(data: list) -> map:
+    let bits = bitbuf_new()
+    for b in data:
+        if b < 0 or b > 255:
+            raise "qrcode: byte out of range"
+        bitbuf_append(bits, b, 8)
+    return {"mode": MODE_BYTE, "num_chars": len(data), "bits": bits}
+
+pub fn make_numeric(digits: str) -> map:
+    if not is_numeric(digits):
+        raise "qrcode: string contains non-numeric characters"
+    let bs = bytes.from_str(digits)
+    let bits = bitbuf_new()
+    let i = 0
+    let n = len(bs)
+    while i < n:
+        let chunk_len = n - i
+        if chunk_len > 3:
+            chunk_len = 3
+        let val = 0
+        for k in 0..chunk_len:
+            val = val * 10 + (bs[i + k] - 48)
+        bitbuf_append(bits, val, chunk_len * 3 + 1)
+        i = i + chunk_len
+    return {"mode": MODE_NUMERIC, "num_chars": n, "bits": bits}
+
+pub fn make_alphanumeric(text: str) -> map:
+    if not is_alphanumeric(text):
+        raise "qrcode: string contains non-alphanumeric characters"
+    let bs = bytes.from_str(text)
+    let bits = bitbuf_new()
+    let i = 0
+    let n = len(bs)
+    while i + 2 <= n:
+        let temp = alnum_index(bs[i]) * 45 + alnum_index(bs[i + 1])
+        bitbuf_append(bits, temp, 11)
+        i = i + 2
+    if i < n:
+        bitbuf_append(bits, alnum_index(bs[i]), 6)
+    return {"mode": MODE_ALPHANUMERIC, "num_chars": n, "bits": bits}
+
+pub fn make_eci(assign_val: i64) -> map:
+    let bits = bitbuf_new()
+    if assign_val < 0 or assign_val >= 1000000:
+        raise "qrcode: ECI assignment value out of range"
+    if assign_val < 128:
+        bitbuf_append(bits, assign_val, 8)
+    elif assign_val < 16384:
+        bitbuf_append(bits, 2, 2)
+        bitbuf_append(bits, assign_val, 14)
+    else:
+        bitbuf_append(bits, 6, 3)
+        bitbuf_append(bits, assign_val, 21)
+    return {"mode": MODE_ECI, "num_chars": 0, "bits": bits}
+
+pub fn make_segments(text: str) -> list:
+    if len(text) == 0:
+        return []
+    if is_numeric(text):
+        return [make_numeric(text)]
+    if is_alphanumeric(text):
+        return [make_alphanumeric(text)]
+    return [make_bytes(bytes.from_str(text))]
+
+pub fn get_total_bits(segs: list, ver: i64) -> i64:
+    let total = 0
+    for seg in segs:
+        let ccbits = mode_num_char_count_bits(seg["mode"], ver)
+        if seg["num_chars"] >= (1 << ccbits):
+            return -1
+        total = total + 4 + ccbits + len(seg["bits"])
+    return total

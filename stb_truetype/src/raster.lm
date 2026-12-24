@@ -1,0 +1,158 @@
+# raster.lm — Quadratic flattening and anti-aliased scanline rasterizer for stb_truetype v1.28
+# Ported from nothings/stb stb_truetype.h v1.28 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+import math
+import .glyph
+
+const MAX_BITMAP_DIM = 4096
+const MAX_FLATTEN_DEPTH = 16
+
+fn flatten_quad(pts: list, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, tol2: f64, depth: i64):
+    let mx = (x0 + 2.0 * x1 + x2) * 0.25
+    let my = (y0 + 2.0 * y1 + y2) * 0.25
+    let dx = (x0 + x2) * 0.5 - mx
+    let dy = (y0 + y2) * 0.5 - my
+    if depth >= MAX_FLATTEN_DEPTH or (dx * dx + dy * dy <= tol2):
+        pts.push([x2, y2])
+        return
+    let x01 = (x0 + x1) * 0.5
+    let y01 = (y0 + y1) * 0.5
+    let x12 = (x1 + x2) * 0.5
+    let y12 = (y1 + y2) * 0.5
+    let x012 = (x01 + x12) * 0.5
+    let y012 = (y01 + y12) * 0.5
+    flatten_quad(pts, x0, y0, x01, y01, x012, y012, tol2, depth + 1)
+    flatten_quad(pts, x012, y012, x12, y12, x2, y2, tol2, depth + 1)
+
+fn build_edges(verts: list, sx: f64, sy: f64, shx: f64, shy: f64, ix0: i64, iy0: i64) -> list:
+    let edges = []
+    let cx = 0.0
+    let cy = 0.0
+    let start_x = 0.0
+    let start_y = 0.0
+    let has_start = false
+    let tol2 = 0.35 * 0.35
+
+    let ox = float(ix0)
+    let oy = float(iy0)
+
+    for v in verts:
+        let vt = v["type"]
+        let vx = float(v["x"]) * sx + shx - ox
+        let vy = 0.0 - float(v["y"]) * sy + shy - oy
+        if vt == "move":
+            if has_start and (cx != start_x or cy != start_y):
+                if cy != start_y:
+                    edges.push(make_edge(cx, cy, start_x, start_y))
+            cx = vx
+            cy = vy
+            start_x = vx
+            start_y = vy
+            has_start = true
+        elif vt == "line":
+            if cy != vy:
+                edges.push(make_edge(cx, cy, vx, vy))
+            cx = vx
+            cy = vy
+        else:
+            let qx = float(v["cx"]) * sx + shx - ox
+            let qy = 0.0 - float(v["cy"]) * sy + shy - oy
+            let pts = []
+            flatten_quad(pts, cx, cy, qx, qy, vx, vy, tol2, 0)
+            for p in pts:
+                if cy != p[1]:
+                    edges.push(make_edge(cx, cy, p[0], p[1]))
+                cx = p[0]
+                cy = p[1]
+    if has_start and cy != start_y:
+        edges.push(make_edge(cx, cy, start_x, start_y))
+    return edges
+
+fn make_edge(x0: f64, y0: f64, x1: f64, y1: f64) -> map:
+    if y0 < y1:
+        return {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "dir": 1.0}
+    return {"x0": x1, "y0": y1, "x1": x0, "y1": y0, "dir": -1.0}
+
+pub fn get_glyph_bitmap_subpixel(font: map, scale_x, scale_y, shift_x, shift_y, glyph_index: i64) -> map:
+    let sx = float(scale_x)
+    let sy = float(scale_y)
+    let shx = float(shift_x)
+    let shy = float(shift_y)
+    if sx == 0.0 or sy == 0.0:
+        return {"width": 0, "height": 0, "xoff": 0, "yoff": 0, "pixels": []}
+    let box = glyph.get_glyph_bitmap_box_subpixel(font, glyph_index, sx, sy, shx, shy)
+    let w = box["ix1"] - box["ix0"]
+    let h = box["iy1"] - box["iy0"]
+    if w <= 0 or h <= 0:
+        return {"width": 0, "height": 0, "xoff": 0, "yoff": 0, "pixels": []}
+    if w > MAX_BITMAP_DIM or h > MAX_BITMAP_DIM:
+        raise f"stb_truetype: bitmap size {w}x{h} exceeds max {MAX_BITMAP_DIM}"
+
+    let verts = glyph.get_glyph_shape(font, glyph_index)
+    if len(verts) == 0:
+        return {"width": 0, "height": 0, "xoff": 0, "yoff": 0, "pixels": []}
+    let edges = build_edges(verts, sx, sy, shx, shy, box["ix0"], box["iy0"])
+
+    # 8x vertical oversampling scanline winding coverage -> [0..255] grayscale
+    let samples = 8
+    let inv_s = 1.0 / float(samples)
+    let pixels = []
+    let scan = []
+    for x in 0..w:
+        scan.push(0.0)
+
+    for y in 0..h:
+        for x in 0..w:
+            scan[x] = 0.0
+        for s in 0..samples:
+            let sy_pos = float(y) + (float(s) + 0.5) * inv_s
+            let xs = []
+            for e in edges:
+                if sy_pos >= e["y0"] and sy_pos < e["y1"]:
+                    let t = (sy_pos - e["y0"]) / (e["y1"] - e["y0"])
+                    let ix = e["x0"] + t * (e["x1"] - e["x0"])
+                    xs.push([ix, e["dir"]])
+            # Insertion sort crossings by x
+            let nx = len(xs)
+            for i in 1..nx:
+                let key = xs[i]
+                let j = i - 1
+                while j >= 0 and xs[j][0] > key[0]:
+                    xs[j + 1] = xs[j]
+                    j -= 1
+                xs[j + 1] = key
+            let wind = 0.0
+            let k = 0
+            while k < nx:
+                let x_cur = xs[k][0]
+                wind += xs[k][1]
+                if wind != 0.0 and k + 1 < nx:
+                    let x_next = xs[k + 1][0]
+                    if x_next > x_cur:
+                        let p0 = int(math.floor(x_cur))
+                        let p1 = int(math.floor(x_next))
+                        if p0 < 0:
+                            p0 = 0
+                        if p1 >= w:
+                            p1 = w - 1
+                        for px in p0..(p1 + 1):
+                            let lo = math.max(x_cur, float(px))
+                            let hi = math.min(x_next, float(px + 1))
+                            if hi > lo:
+                                scan[px] = scan[px] + (hi - lo) * inv_s
+                k += 1
+        for x in 0..w:
+            let v = int(round(scan[x] * 255.0))
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            pixels.push(v)
+
+    return {
+        "width": w,
+        "height": h,
+        "xoff": box["ix0"],
+        "yoff": box["iy0"],
+        "pixels": pixels,
+    }

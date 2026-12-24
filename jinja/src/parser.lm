@@ -1,0 +1,254 @@
+# parser.lm — Block and template AST parser for Jinja2 3.1.6 in pure Lumen
+# Ported from pallets/jinja 3.1.6 (commit 15206881c006c79667fe5154fe80c01c65410679, BSD-3-Clause).
+
+import .lexer
+import .expr
+
+const MAX_BLOCK_DEPTH = 64
+
+fn split_tag_head(tag: str) -> map:
+    let s = tag.trim()
+    let n = len(s)
+    let i = 0
+    while i < n:
+        let ch = s[i]
+        if ch == " " or ch == "\t" or ch == "\r" or ch == "\n":
+            return {"kw": s[0:i], "rest": s[i:n].trim()}
+        i += 1
+    return {"kw": s, "rest": ""}
+
+fn parse_for_header(rest: str) -> map:
+    let toks = lexer.tokenize_expr(rest)
+    let pos = {"i": 0}
+    let targets = []
+    while true:
+        let t = toks[pos["i"]]
+        if t["kind"] != "ident":
+            raise f"jinja: expected loop variable name in 'for', got '{t['val']}'"
+        targets.push(t["val"])
+        pos["i"] = pos["i"] + 1
+        if toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == ",":
+            pos["i"] = pos["i"] + 1
+        else:
+            break
+    let kw_in = toks[pos["i"]]
+    if kw_in["kind"] != "ident" or kw_in["val"] != "in":
+        raise "jinja: expected 'in' in 'for' tag"
+    pos["i"] = pos["i"] + 1
+    let iter_expr = expr.parse_expr_tokens(toks, pos)
+    if toks[pos["i"]]["kind"] != "eof":
+        raise f"jinja: unexpected token '{toks[pos['i']]['val']}' in 'for' header"
+    return {"targets": targets, "iter": iter_expr}
+
+fn parse_set_header(rest: str) -> map:
+    let toks = lexer.tokenize_expr(rest)
+    let pos = {"i": 0}
+    let name_tok = toks[pos["i"]]
+    if name_tok["kind"] != "ident":
+        raise f"jinja: expected variable name in 'set', got '{name_tok['val']}'"
+    pos["i"] = pos["i"] + 1
+    if toks[pos["i"]]["kind"] == "eof":
+        return {"name": name_tok["val"], "expr": nil}
+    let eq_tok = toks[pos["i"]]
+    if eq_tok["kind"] != "op" or eq_tok["val"] != "=":
+        raise "jinja: expected '=' in 'set' tag"
+    pos["i"] = pos["i"] + 1
+    let val_expr = expr.parse_expr_tokens(toks, pos)
+    if toks[pos["i"]]["kind"] != "eof":
+        raise f"jinja: unexpected token '{toks[pos['i']]['val']}' in 'set' tag"
+    return {"name": name_tok["val"], "expr": val_expr}
+
+fn parse_macro_header(rest: str) -> map:
+    let toks = lexer.tokenize_expr(rest)
+    let pos = {"i": 0}
+    let name_tok = toks[pos["i"]]
+    if name_tok["kind"] != "ident":
+        raise f"jinja: expected macro name, got '{name_tok['val']}'"
+    pos["i"] = pos["i"] + 1
+    if toks[pos["i"]]["kind"] != "punct" or toks[pos["i"]]["val"] != "(":
+        raise "jinja: expected '(' in 'macro' header"
+    pos["i"] = pos["i"] + 1
+    let params = []
+    while not (toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == ")"):
+        if toks[pos["i"]]["kind"] == "eof":
+            raise "jinja: unclosed '(' in 'macro' header"
+        let ptok = toks[pos["i"]]
+        if ptok["kind"] != "ident":
+            raise f"jinja: expected parameter name in 'macro', got '{ptok['val']}'"
+        pos["i"] = pos["i"] + 1
+        let def_expr = nil
+        if toks[pos["i"]]["kind"] == "op" and toks[pos["i"]]["val"] == "=":
+            pos["i"] = pos["i"] + 1
+            def_expr = expr.parse_expr_tokens(toks, pos)
+        params.push({"name": ptok["val"], "default": def_expr})
+        if toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == ",":
+            pos["i"] = pos["i"] + 1
+        else:
+            break
+    if toks[pos["i"]]["kind"] != "punct" or toks[pos["i"]]["val"] != ")":
+        raise "jinja: expected ')' in 'macro' header"
+    pos["i"] = pos["i"] + 1
+    if toks[pos["i"]]["kind"] != "eof":
+        raise "jinja: unexpected trailing token in 'macro' header"
+    return {"name": name_tok["val"], "params": params}
+
+fn parse_with_header(rest: str) -> list:
+    if len(rest) == 0:
+        return []
+    let toks = lexer.tokenize_expr(rest)
+    let pos = {"i": 0}
+    let bindings = []
+    while toks[pos["i"]]["kind"] != "eof":
+        let name_tok = toks[pos["i"]]
+        if name_tok["kind"] != "ident":
+            raise f"jinja: expected variable name in 'with', got '{name_tok['val']}'"
+        pos["i"] = pos["i"] + 1
+        if toks[pos["i"]]["kind"] != "op" or toks[pos["i"]]["val"] != "=":
+            raise "jinja: expected '=' in 'with' tag"
+        pos["i"] = pos["i"] + 1
+        let val_expr = expr.parse_expr_tokens(toks, pos)
+        bindings.push([name_tok["val"], val_expr])
+        if toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == ",":
+            pos["i"] = pos["i"] + 1
+        else:
+            break
+    if toks[pos["i"]]["kind"] != "eof":
+        raise f"jinja: unexpected token '{toks[pos['i']]['val']}' in 'with' tag"
+    return bindings
+
+fn parse_filter_header(rest: str) -> map:
+    let toks = lexer.tokenize_expr(rest)
+    let pos = {"i": 0}
+    let name_tok = toks[pos["i"]]
+    if name_tok["kind"] != "ident":
+        raise f"jinja: expected filter name in 'filter' tag, got '{name_tok['val']}'"
+    pos["i"] = pos["i"] + 1
+    let args = []
+    if toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == "(":
+        pos["i"] = pos["i"] + 1
+        while not (toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == ")"):
+            if toks[pos["i"]]["kind"] == "eof":
+                raise "jinja: unclosed '(' in 'filter' tag"
+            args.push(expr.parse_expr_tokens(toks, pos))
+            if toks[pos["i"]]["kind"] == "punct" and toks[pos["i"]]["val"] == ",":
+                pos["i"] = pos["i"] + 1
+            else:
+                break
+        if toks[pos["i"]]["kind"] != "punct" or toks[pos["i"]]["val"] != ")":
+            raise "jinja: expected ')' in 'filter' tag"
+        pos["i"] = pos["i"] + 1
+    if toks[pos["i"]]["kind"] != "eof":
+        raise "jinja: unexpected trailing token in 'filter' tag"
+    return {"name": name_tok["val"], "args": args}
+
+fn parse_body(toks: list, pos: map, stop_kws: list, blocks_out: map, depth: i64) -> map:
+    if depth > MAX_BLOCK_DEPTH:
+        raise f"jinja: maximum block nesting depth ({MAX_BLOCK_DEPTH}) exceeded"
+    let nodes = []
+    let extends_expr = nil
+    let n = len(toks)
+    while pos["i"] < n:
+        let tok = toks[pos["i"]]
+        if tok["kind"] == "text":
+            pos["i"] = pos["i"] + 1
+            nodes.push({"kind": "text", "val": tok["val"]})
+        elif tok["kind"] == "var":
+            pos["i"] = pos["i"] + 1
+            let e = expr.parse_expr(tok["val"])
+            nodes.push({"kind": "output", "expr": e})
+        elif tok["kind"] == "block":
+            let head = split_tag_head(tok["val"])
+            let kw = head["kw"]
+            let rest = head["rest"]
+            if stop_kws.contains(kw):
+                return {"nodes": nodes, "stop": kw, "stop_rest": rest, "extends": extends_expr}
+            pos["i"] = pos["i"] + 1
+            if kw == "if":
+                let branches = []
+                let cond = expr.parse_expr(rest)
+                let cur = parse_body(toks, pos, ["elif", "else", "endif"], blocks_out, depth + 1)
+                branches.push({"cond": cond, "body": cur["nodes"]})
+                while cur["stop"] == "elif":
+                    pos["i"] = pos["i"] + 1
+                    let econd = expr.parse_expr(cur["stop_rest"])
+                    cur = parse_body(toks, pos, ["elif", "else", "endif"], blocks_out, depth + 1)
+                    branches.push({"cond": econd, "body": cur["nodes"]})
+                let else_body = []
+                if cur["stop"] == "else":
+                    pos["i"] = pos["i"] + 1
+                    cur = parse_body(toks, pos, ["endif"], blocks_out, depth + 1)
+                    else_body = cur["nodes"]
+                if cur["stop"] != "endif":
+                    raise "jinja: unclosed '{% if %}' block"
+                pos["i"] = pos["i"] + 1
+                nodes.push({"kind": "if", "branches": branches, "else": else_body})
+            elif kw == "for":
+                let hdr = parse_for_header(rest)
+                let cur = parse_body(toks, pos, ["else", "endfor"], blocks_out, depth + 1)
+                let else_body = []
+                let fbody = cur["nodes"]
+                if cur["stop"] == "else":
+                    pos["i"] = pos["i"] + 1
+                    cur = parse_body(toks, pos, ["endfor"], blocks_out, depth + 1)
+                    else_body = cur["nodes"]
+                if cur["stop"] != "endfor":
+                    raise "jinja: unclosed '{% for %}' block"
+                pos["i"] = pos["i"] + 1
+                nodes.push({"kind": "for", "targets": hdr["targets"], "iter": hdr["iter"], "body": fbody, "else": else_body})
+            elif kw == "set":
+                let sh = parse_set_header(rest)
+                if sh["expr"] != nil:
+                    nodes.push({"kind": "set", "name": sh["name"], "expr": sh["expr"]})
+                else:
+                    let cur = parse_body(toks, pos, ["endset"], blocks_out, depth + 1)
+                    if cur["stop"] != "endset":
+                        raise "jinja: unclosed '{% set %}' block"
+                    pos["i"] = pos["i"] + 1
+                    nodes.push({"kind": "set_block", "name": sh["name"], "body": cur["nodes"]})
+            elif kw == "macro":
+                let mh = parse_macro_header(rest)
+                let cur = parse_body(toks, pos, ["endmacro"], blocks_out, depth + 1)
+                if cur["stop"] != "endmacro":
+                    raise "jinja: unclosed '{% macro %}' block"
+                pos["i"] = pos["i"] + 1
+                nodes.push({"kind": "macro", "name": mh["name"], "params": mh["params"], "body": cur["nodes"]})
+            elif kw == "with":
+                let bindings = parse_with_header(rest)
+                let cur = parse_body(toks, pos, ["endwith"], blocks_out, depth + 1)
+                if cur["stop"] != "endwith":
+                    raise "jinja: unclosed '{% with %}' block"
+                pos["i"] = pos["i"] + 1
+                nodes.push({"kind": "with", "bindings": bindings, "body": cur["nodes"]})
+            elif kw == "filter":
+                let fh = parse_filter_header(rest)
+                let cur = parse_body(toks, pos, ["endfilter"], blocks_out, depth + 1)
+                if cur["stop"] != "endfilter":
+                    raise "jinja: unclosed '{% filter %}' block"
+                pos["i"] = pos["i"] + 1
+                nodes.push({"kind": "filter_block", "name": fh["name"], "args": fh["args"], "body": cur["nodes"]})
+            elif kw == "include":
+                nodes.push({"kind": "include", "expr": expr.parse_expr(rest)})
+            elif kw == "extends":
+                if extends_expr != nil:
+                    raise "jinja: duplicate '{% extends %}' tag"
+                extends_expr = expr.parse_expr(rest)
+            elif kw == "block":
+                let bname = rest.trim()
+                if len(bname) == 0:
+                    raise "jinja: empty block name"
+                let cur = parse_body(toks, pos, ["endblock"], blocks_out, depth + 1)
+                if cur["stop"] != "endblock":
+                    raise f"jinja: unclosed '{{% block {bname} %}}'"
+                pos["i"] = pos["i"] + 1
+                blocks_out[bname] = cur["nodes"]
+                nodes.push({"kind": "block", "name": bname, "body": cur["nodes"]})
+            else:
+                raise f"jinja: unexpected or unsupported block tag '{{% {kw} %}}'"
+    return {"nodes": nodes, "stop": "", "stop_rest": "", "extends": extends_expr}
+
+pub fn parse_template(source: str) -> map:
+    let toks = lexer.tokenize_template(source)
+    let pos = {"i": 0}
+    let blocks = {}
+    let res = parse_body(toks, pos, [], blocks, 0)
+    return {"kind": "template", "body": res["nodes"], "extends": res["extends"], "blocks": blocks}

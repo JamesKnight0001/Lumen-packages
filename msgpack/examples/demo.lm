@@ -1,0 +1,18 @@
+import msgpack
+import bytes
+
+fn main():
+    let payload = {
+        "name": "Lumen",
+        "ver": 90,
+        "pi": 3.141592653589793,
+        "ok": true,
+        "empty": nil,
+        "tags": ["fast", "small"],
+        "blob": msgpack.bin(bytes.from_hex("010203")),
+        "ts": msgpack.ext(-1, bytes.from_hex("6553f100")),
+    }
+    let hex = msgpack.pack_hex(payload)
+    print("packed hex:", hex)
+    let out = msgpack.unpack_hex(hex)
+    print(out["name"], out["ver"], out["ok"], len(out["blob"]), out["ts"]["code"])

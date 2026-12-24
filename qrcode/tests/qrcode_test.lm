@@ -1,0 +1,110 @@
+import qrcode
+
+@test
+fn test_upstream_exact_fnv1a_vectors():
+    # Exact module FNV-1a checksums from nayuki/QR-Code-generator (9a217d443937f60cc56c1458c39a211d7f2d3af5)
+    let q1 = qrcode.encode_text("Hello, world!", qrcode.ECC_LOW)
+    assert(qrcode.get_version(q1) == 1)
+    assert(qrcode.get_size(q1) == 21)
+    assert(qrcode.get_mask(q1) == 2)
+    assert(qrcode.fnv1a(q1) == 2507438235)
+
+    let q2 = qrcode.encode_text("https://lumen.dev", qrcode.ECC_MEDIUM)
+    assert(qrcode.get_version(q2) == 2)
+    assert(qrcode.get_size(q2) == 25)
+    assert(qrcode.get_mask(q2) == 7)
+    assert(qrcode.fnv1a(q2) == 2572498795)
+
+    let q3 = qrcode.encode_text("12345678901234567890", qrcode.ECC_QUARTILE)
+    assert(qrcode.get_version(q3) == 1)
+    assert(qrcode.get_size(q3) == 21)
+    assert(qrcode.get_mask(q3) == 4)
+    assert(qrcode.fnv1a(q3) == 1148404081)
+
+    let q4 = qrcode.encode_text("HELLO WORLD 12345", qrcode.ECC_HIGH)
+    assert(qrcode.get_version(q4) == 2)
+    assert(qrcode.get_size(q4) == 25)
+    assert(qrcode.get_mask(q4) == 3)
+    assert(qrcode.fnv1a(q4) == 2897344787)
+
+    let q5 = qrcode.encode_text("", qrcode.ECC_LOW)
+    assert(qrcode.get_version(q5) == 1)
+    assert(qrcode.get_size(q5) == 21)
+    assert(qrcode.get_mask(q5) == 6)
+    assert(qrcode.fnv1a(q5) == 2499932775)
+
+    let q6 = qrcode.encode_text("A".repeat(200), qrcode.ECC_MEDIUM)
+    assert(qrcode.get_version(q6) == 8)
+    assert(qrcode.get_size(q6) == 49)
+    assert(qrcode.get_mask(q6) == 2)
+    assert(qrcode.fnv1a(q6) == 2229860789)
+
+    let q7 = qrcode.encode_segments([qrcode.make_alphanumeric("HELLO")], qrcode.ECC_LOW, 1, 1, 0, false)
+    assert(qrcode.get_version(q7) == 1)
+    assert(qrcode.get_mask(q7) == 0)
+    assert(qrcode.fnv1a(q7) == 1118211163)
+
+@test
+fn test_svg_ascii_binary_and_eci():
+    let qr = qrcode.encode_text("https://github.com/JamesKnight0001/Lumen-packages", qrcode.ECC_MEDIUM)
+    assert(qrcode.get_version(qr) == 4)
+    assert(qrcode.get_size(qr) == 33)
+    assert(qrcode.get_mask(qr) == 2)
+    assert(qrcode.fnv1a(qr) == 2832039294)
+
+    let svg = qrcode.to_svg(qr, 2)
+    assert(svg.starts_with("<svg "))
+    assert(svg.ends_with("</svg>"))
+
+    let ascii = qrcode.to_ascii(qr, 1)
+    assert(len(ascii) > 0)
+
+    let qb = qrcode.encode_binary([0, 1, 2, 255], qrcode.ECC_LOW)
+    assert(qrcode.get_size(qb) == 21)
+
+    let qe = qrcode.encode_segments([qrcode.make_eci(26), qrcode.make_bytes([65, 66])], qrcode.ECC_LOW, 1, 40, -1, true)
+    assert(qrcode.get_size(qe) >= 21)
+
+@test
+fn test_hostile_and_error_inputs():
+    let bad_ver = false
+    try:
+        qrcode.encode_segments([], qrcode.ECC_LOW, 0, 10, -1, true)
+    catch e:
+        bad_ver = true
+    assert(bad_ver)
+
+    let bad_mask = false
+    try:
+        qrcode.encode_segments([], qrcode.ECC_LOW, 1, 10, 9, true)
+    catch e:
+        bad_mask = true
+    assert(bad_mask)
+
+    let bad_ecc = false
+    try:
+        qrcode.encode_text("hi", 7)
+    catch e:
+        bad_ecc = true
+    assert(bad_ecc)
+
+    let too_long = false
+    try:
+        qrcode.encode_text("X".repeat(3000), qrcode.ECC_HIGH)
+    catch e:
+        too_long = true
+    assert(too_long)
+
+    let bad_num = false
+    try:
+        qrcode.make_numeric("12a")
+    catch e:
+        bad_num = true
+    assert(bad_num)
+
+    let bad_alnum = false
+    try:
+        qrcode.make_alphanumeric("abc")
+    catch e:
+        bad_alnum = true
+    assert(bad_alnum)

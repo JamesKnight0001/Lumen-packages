@@ -1,0 +1,112 @@
+# tga.lm — Pure Lumen TGA decoder (uncompressed & RLE, 8/24/32 bpp)
+# Ported from nothings/stb stb_image.h v2.34 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+import .common
+
+fn parse_tga_header(data: list) -> map:
+    common.ensure_len(data, 18, "tga")
+    let id_len = data[0] & 255
+    let color_map_type = data[1] & 255
+    let img_type = data[2] & 255
+    let w = common.read_u16_le(data, 12)
+    let h = common.read_u16_le(data, 14)
+    let bpp = data[16] & 255
+    let desc = data[17] & 255
+    if color_map_type != 0:
+        raise "stb_image: color-mapped TGA is not supported"
+    if img_type != 2 and img_type != 3 and img_type != 10 and img_type != 11:
+        raise f"stb_image: tga unsupported image type {img_type}"
+    common.check_dims(w, h, "tga")
+    if bpp != 8 and bpp != 24 and bpp != 32:
+        raise f"stb_image: tga unsupported bpp {bpp}"
+    let ch = 1
+    if bpp == 24:
+        ch = 3
+    elif bpp == 32:
+        ch = 4
+    let is_gray = (img_type == 3 or img_type == 11)
+    if is_gray and bpp != 8:
+        raise f"stb_image: tga grayscale expects 8 bpp, got {bpp}"
+    if (not is_gray) and bpp == 8:
+        raise "stb_image: tga color image expects 24 or 32 bpp"
+    let top_origin = (desc & 32) != 0
+    return {
+        "width": w,
+        "height": h,
+        "bpp": bpp,
+        "channels": ch,
+        "rle": (img_type == 10 or img_type == 11),
+        "offset": 18 + id_len,
+        "top_origin": top_origin,
+    }
+
+pub fn is_tga(data: list) -> bool:
+    if len(data) < 18:
+        return false
+    let cmt = data[1] & 255
+    let it = data[2] & 255
+    let bpp = data[16] & 255
+    let w = (data[12] & 255) | ((data[13] & 255) << 8)
+    let h = (data[14] & 255) | ((data[15] & 255) << 8)
+    if cmt != 0 or w == 0 or h == 0:
+        return false
+    if it != 2 and it != 3 and it != 10 and it != 11:
+        return false
+    return bpp == 8 or bpp == 24 or bpp == 32
+
+pub fn tga_info(data: list) -> map:
+    let hdr = parse_tga_header(data)
+    return {"width": hdr["width"], "height": hdr["height"], "channels": hdr["channels"]}
+
+fn push_tga_pixel(out: list, data: list, pos: i64, ch: i64):
+    if ch == 1:
+        out.push(data[pos] & 255)
+    elif ch == 3:
+        out.push(data[pos + 2] & 255)
+        out.push(data[pos + 1] & 255)
+        out.push(data[pos] & 255)
+    else:
+        out.push(data[pos + 2] & 255)
+        out.push(data[pos + 1] & 255)
+        out.push(data[pos] & 255)
+        out.push(data[pos + 3] & 255)
+
+pub fn decode_tga(data: list) -> map:
+    let hdr = parse_tga_header(data)
+    let w = hdr["width"]
+    let h = hdr["height"]
+    let ch = hdr["channels"]
+    let total_px = w * h
+    let pos = hdr["offset"]
+    let pixels = []
+
+    if not hdr["rle"]:
+        common.ensure_len(data, pos + total_px * ch, "tga")
+        for i in 0..total_px:
+            push_tga_pixel(pixels, data, pos, ch)
+            pos += ch
+    else:
+        let decoded = 0
+        while decoded < total_px:
+            common.ensure_len(data, pos + 1, "tga")
+            let packet = data[pos] & 255
+            pos += 1
+            let count = (packet & 127) + 1
+            if decoded + count > total_px:
+                raise "stb_image: tga RLE packet overflows image dimensions"
+            if (packet & 128) != 0:
+                common.ensure_len(data, pos + ch, "tga")
+                for k in 0..count:
+                    push_tga_pixel(pixels, data, pos, ch)
+                pos += ch
+            else:
+                common.ensure_len(data, pos + count * ch, "tga")
+                for k in 0..count:
+                    push_tga_pixel(pixels, data, pos, ch)
+                    pos += ch
+            decoded += count
+
+    let img = common.make_image(w, h, ch, pixels)
+    if not hdr["top_origin"]:
+        return common.flip_vertically(img)
+    return img

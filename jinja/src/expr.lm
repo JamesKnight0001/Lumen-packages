@@ -1,0 +1,316 @@
+# expr.lm — Recursive-descent expression parser for Jinja2 3.1.6 in pure Lumen
+# Ported from pallets/jinja 3.1.6 (commit 15206881c006c79667fe5154fe80c01c65410679, BSD-3-Clause).
+
+import .lexer
+
+const MAX_EXPR_DEPTH = 64
+
+fn peek(toks: list, pos: map) -> map:
+    let p = pos["i"]
+    if p >= len(toks):
+        return {"kind": "eof", "val": ""}
+    return toks[p]
+
+fn peek_at(toks: list, pos: map, off: i64) -> map:
+    let p = pos["i"] + off
+    if p >= len(toks) or p < 0:
+        return {"kind": "eof", "val": ""}
+    return toks[p]
+
+fn advance(toks: list, pos: map) -> map:
+    let t = peek(toks, pos)
+    pos["i"] = pos["i"] + 1
+    return t
+
+fn expect_punct(toks: list, pos: map, ch: str):
+    let t = advance(toks, pos)
+    if t["kind"] != "punct" or t["val"] != ch:
+        raise f"jinja: expected '{ch}', got '{t['val']}'"
+
+fn is_kw(tok: map, kw: str) -> bool:
+    return tok["kind"] == "ident" and tok["val"] == kw
+
+fn parse_primary(toks: list, pos: map, depth: i64) -> map:
+    if depth > MAX_EXPR_DEPTH:
+        raise "jinja: maximum expression nesting depth exceeded"
+    let t = peek(toks, pos)
+    let k = t["kind"]
+    let v = t["val"]
+
+    if k == "int":
+        advance(toks, pos)
+        return {"kind": "lit", "val": int(v)}
+    if k == "float":
+        advance(toks, pos)
+        return {"kind": "lit", "val": float(v)}
+    if k == "str":
+        advance(toks, pos)
+        return {"kind": "lit", "val": v}
+    if k == "ident":
+        if v == "true" or v == "True":
+            advance(toks, pos)
+            return {"kind": "lit", "val": true}
+        if v == "false" or v == "False":
+            advance(toks, pos)
+            return {"kind": "lit", "val": false}
+        if v == "none" or v == "None":
+            advance(toks, pos)
+            return {"kind": "lit", "val": nil}
+        advance(toks, pos)
+        return {"kind": "var", "name": v}
+    if k == "punct" and v == "(":
+        advance(toks, pos)
+        if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ")":
+            advance(toks, pos)
+            return {"kind": "list", "items": []}
+        let first = parse_ternary(toks, pos, depth + 1)
+        if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ",":
+            let items = [first]
+            while peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ",":
+                advance(toks, pos)
+                if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ")":
+                    break
+                items.push(parse_ternary(toks, pos, depth + 1))
+            expect_punct(toks, pos, ")")
+            return {"kind": "list", "items": items}
+        expect_punct(toks, pos, ")")
+        return first
+    if k == "punct" and v == "[":
+        advance(toks, pos)
+        let items = []
+        while not (peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == "]"):
+            if peek(toks, pos)["kind"] == "eof":
+                raise "jinja: unclosed '[' in expression"
+            items.push(parse_ternary(toks, pos, depth + 1))
+            if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ",":
+                advance(toks, pos)
+            else:
+                break
+        expect_punct(toks, pos, "]")
+        return {"kind": "list", "items": items}
+    if k == "punct" and v == "{":
+        advance(toks, pos)
+        let pairs = []
+        while not (peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == "}"):
+            if peek(toks, pos)["kind"] == "eof":
+                raise "jinja: unclosed '{' in expression"
+            let key_expr = parse_ternary(toks, pos, depth + 1)
+            expect_punct(toks, pos, ":")
+            let val_expr = parse_ternary(toks, pos, depth + 1)
+            pairs.push([key_expr, val_expr])
+            if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ",":
+                advance(toks, pos)
+            else:
+                break
+        expect_punct(toks, pos, "}")
+        return {"kind": "dict", "pairs": pairs}
+    raise f"jinja: unexpected token '{v}' ({k}) in expression"
+
+fn parse_arg_list(toks: list, pos: map, depth: i64) -> map:
+    # Returns {"args": [...], "kwargs": [...]}
+    let args = []
+    let kwargs = []
+    expect_punct(toks, pos, "(")
+    while not (peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ")"):
+        if peek(toks, pos)["kind"] == "eof":
+            raise "jinja: unclosed '(' in call arguments"
+        let t0 = peek(toks, pos)
+        let t1 = peek_at(toks, pos, 1)
+        if t0["kind"] == "ident" and t1["kind"] == "op" and t1["val"] == "=":
+            advance(toks, pos)
+            advance(toks, pos)
+            let val_expr = parse_ternary(toks, pos, depth + 1)
+            kwargs.push([t0["val"], val_expr])
+        else:
+            args.push(parse_ternary(toks, pos, depth + 1))
+        if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ",":
+            advance(toks, pos)
+        else:
+            break
+    expect_punct(toks, pos, ")")
+    return {"args": args, "kwargs": kwargs}
+
+fn parse_postfix(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_primary(toks, pos, depth)
+    while true:
+        let t = peek(toks, pos)
+        if t["kind"] == "punct" and t["val"] == ".":
+            advance(toks, pos)
+            let attr = advance(toks, pos)
+            if attr["kind"] != "ident" and attr["kind"] != "int":
+                raise f"jinja: expected attribute name after '.', got '{attr['val']}'"
+            node = {"kind": "attr", "obj": node, "name": attr["val"]}
+        elif t["kind"] == "punct" and t["val"] == "[":
+            advance(toks, pos)
+            let start_expr = nil
+            let stop_expr = nil
+            let is_slice = false
+            if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ":":
+                is_slice = true
+            else:
+                start_expr = parse_ternary(toks, pos, depth + 1)
+            if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == ":":
+                is_slice = true
+                advance(toks, pos)
+                if not (peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == "]"):
+                    stop_expr = parse_ternary(toks, pos, depth + 1)
+            expect_punct(toks, pos, "]")
+            if is_slice:
+                node = {"kind": "slice", "obj": node, "start": start_expr, "stop": stop_expr}
+            else:
+                node = {"kind": "index", "obj": node, "index": start_expr}
+        elif t["kind"] == "punct" and t["val"] == "(":
+            let call_info = parse_arg_list(toks, pos, depth)
+            node = {"kind": "call", "callee": node, "args": call_info["args"], "kwargs": call_info["kwargs"]}
+        else:
+            break
+    return node
+
+fn parse_pow(toks: list, pos: map, depth: i64) -> map:
+    let base = parse_postfix(toks, pos, depth)
+    if peek(toks, pos)["kind"] == "op" and peek(toks, pos)["val"] == "**":
+        advance(toks, pos)
+        let exp = parse_unary(toks, pos, depth + 1)
+        return {"kind": "binop", "op": "**", "left": base, "right": exp}
+    return base
+
+fn parse_unary(toks: list, pos: map, depth: i64) -> map:
+    if depth > MAX_EXPR_DEPTH:
+        raise "jinja: maximum expression nesting depth exceeded"
+    let t = peek(toks, pos)
+    if t["kind"] == "op" and (t["val"] == "-" or t["val"] == "+"):
+        advance(toks, pos)
+        let operand = parse_unary(toks, pos, depth + 1)
+        return {"kind": "unary", "op": t["val"], "operand": operand}
+    return parse_pow(toks, pos, depth)
+
+fn parse_filter(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_unary(toks, pos, depth)
+    while peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == "|":
+        advance(toks, pos)
+        let fname = advance(toks, pos)
+        if fname["kind"] != "ident":
+            raise f"jinja: expected filter name after '|', got '{fname['val']}'"
+        let fargs = []
+        let fkwargs = []
+        if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == "(":
+            let call_info = parse_arg_list(toks, pos, depth)
+            fargs = call_info["args"]
+            fkwargs = call_info["kwargs"]
+        node = {"kind": "filter", "val": node, "name": fname["val"], "args": fargs, "kwargs": fkwargs}
+    return node
+
+fn parse_mul(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_filter(toks, pos, depth)
+    while true:
+        let t = peek(toks, pos)
+        if t["kind"] == "op" and (t["val"] == "*" or t["val"] == "/" or t["val"] == "//" or t["val"] == "%"):
+            advance(toks, pos)
+            let right = parse_filter(toks, pos, depth + 1)
+            node = {"kind": "binop", "op": t["val"], "left": node, "right": right}
+        else:
+            break
+    return node
+
+fn parse_add(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_mul(toks, pos, depth)
+    while true:
+        let t = peek(toks, pos)
+        if t["kind"] == "op" and (t["val"] == "+" or t["val"] == "-"):
+            advance(toks, pos)
+            let right = parse_mul(toks, pos, depth + 1)
+            node = {"kind": "binop", "op": t["val"], "left": node, "right": right}
+        else:
+            break
+    return node
+
+fn parse_concat(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_add(toks, pos, depth)
+    while peek(toks, pos)["kind"] == "op" and peek(toks, pos)["val"] == "~":
+        advance(toks, pos)
+        let right = parse_add(toks, pos, depth + 1)
+        node = {"kind": "binop", "op": "~", "left": node, "right": right}
+    return node
+
+fn parse_compare(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_concat(toks, pos, depth)
+    let t = peek(toks, pos)
+    if t["kind"] == "op" and (t["val"] == "==" or t["val"] == "!=" or t["val"] == "<" or t["val"] == "<=" or t["val"] == ">" or t["val"] == ">="):
+        advance(toks, pos)
+        let right = parse_concat(toks, pos, depth + 1)
+        return {"kind": "binop", "op": t["val"], "left": node, "right": right}
+    if is_kw(t, "in"):
+        advance(toks, pos)
+        let right = parse_concat(toks, pos, depth + 1)
+        return {"kind": "binop", "op": "in", "left": node, "right": right}
+    if is_kw(t, "not") and is_kw(peek_at(toks, pos, 1), "in"):
+        advance(toks, pos)
+        advance(toks, pos)
+        let right = parse_concat(toks, pos, depth + 1)
+        return {"kind": "binop", "op": "not in", "left": node, "right": right}
+    if is_kw(t, "is"):
+        advance(toks, pos)
+        let negated = false
+        if is_kw(peek(toks, pos), "not"):
+            negated = true
+            advance(toks, pos)
+        let tname = advance(toks, pos)
+        if tname["kind"] != "ident":
+            raise f"jinja: expected test name after 'is', got '{tname['val']}'"
+        let targs = []
+        if peek(toks, pos)["kind"] == "punct" and peek(toks, pos)["val"] == "(":
+            let call_info = parse_arg_list(toks, pos, depth)
+            targs = call_info["args"]
+        elif peek(toks, pos)["kind"] == "int" or peek(toks, pos)["kind"] == "float" or peek(toks, pos)["kind"] == "str":
+            targs.push(parse_primary(toks, pos, depth + 1))
+        return {"kind": "test", "val": node, "name": tname["val"], "args": targs, "negated": negated}
+    return node
+
+fn parse_not(toks: list, pos: map, depth: i64) -> map:
+    if depth > MAX_EXPR_DEPTH:
+        raise "jinja: maximum expression nesting depth exceeded"
+    if is_kw(peek(toks, pos), "not"):
+        advance(toks, pos)
+        return {"kind": "unary", "op": "not", "operand": parse_not(toks, pos, depth + 1)}
+    return parse_compare(toks, pos, depth)
+
+fn parse_and(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_not(toks, pos, depth)
+    while is_kw(peek(toks, pos), "and"):
+        advance(toks, pos)
+        node = {"kind": "binop", "op": "and", "left": node, "right": parse_not(toks, pos, depth + 1)}
+    return node
+
+fn parse_or(toks: list, pos: map, depth: i64) -> map:
+    let node = parse_and(toks, pos, depth)
+    while is_kw(peek(toks, pos), "or"):
+        advance(toks, pos)
+        node = {"kind": "binop", "op": "or", "left": node, "right": parse_and(toks, pos, depth + 1)}
+    return node
+
+fn parse_ternary(toks: list, pos: map, depth: i64) -> map:
+    if depth > MAX_EXPR_DEPTH:
+        raise "jinja: maximum expression nesting depth exceeded"
+    let true_expr = parse_or(toks, pos, depth)
+    if is_kw(peek(toks, pos), "if"):
+        advance(toks, pos)
+        let cond_expr = parse_or(toks, pos, depth + 1)
+        let false_expr = {"kind": "lit", "val": ""}
+        if is_kw(peek(toks, pos), "else"):
+            advance(toks, pos)
+            false_expr = parse_ternary(toks, pos, depth + 1)
+        return {"kind": "ternary", "cond": cond_expr, "then": true_expr, "else": false_expr}
+    return true_expr
+
+pub fn parse_expr_tokens(toks: list, pos: map) -> map:
+    return parse_ternary(toks, pos, 0)
+
+pub fn parse_expr(src: str) -> map:
+    let toks = lexer.tokenize_expr(src)
+    let pos = {"i": 0}
+    if peek(toks, pos)["kind"] == "eof":
+        raise "jinja: empty expression"
+    let node = parse_ternary(toks, pos, 0)
+    if peek(toks, pos)["kind"] != "eof":
+        raise f"jinja: unexpected trailing token '{peek(toks, pos)['val']}' in expression"
+    return node

@@ -1,0 +1,493 @@
+# eval.lm — AST evaluator with inheritance, macros, autoescaping, and safety guards
+# Ported from pallets/jinja 3.1.6 (commit 15206881c006c79667fe5154fe80c01c65410679, BSD-3-Clause).
+
+import math
+import .parser
+import .filters
+
+const MAX_STEPS = 200000
+const MAX_CALL_DEPTH = 32
+const MAX_OUT_BYTES = 10000000
+const MAX_EXTENDS = 16
+
+fn bump_step(rt: map):
+    let s = rt["steps"] + 1
+    if s > MAX_STEPS:
+        raise "jinja: execution step limit exceeded"
+    rt["steps"] = s
+
+fn append_out(buf: list, text: str, rt: map):
+    if len(text) == 0:
+        return
+    let total = rt["out_bytes"] + len(text)
+    if total > MAX_OUT_BYTES:
+        raise "jinja: output size limit exceeded"
+    rt["out_bytes"] = total
+    buf.push(text)
+
+fn copy_ctx(ctx: map) -> map:
+    let out = {}
+    for k in ctx:
+        out[k] = ctx[k]
+    return out
+
+fn floor_div(a, b):
+    let bf = float(b)
+    if bf == 0.0:
+        raise "jinja: division by zero"
+    if type(a) == "i64" and type(b) == "i64":
+        let q = a / b
+        let r = a % b
+        if r != 0 and ((r < 0) != (b < 0)):
+            q -= 1
+        return q
+    return math.floor(float(a) / bf)
+
+fn eval_range(args: list):
+    let start = 0
+    let stop = 0
+    let step = 1
+    if len(args) == 1:
+        stop = int(args[0])
+    elif len(args) == 2:
+        start = int(args[0])
+        stop = int(args[1])
+    elif len(args) == 3:
+        start = int(args[0])
+        stop = int(args[1])
+        step = int(args[2])
+    else:
+        raise "jinja: range() expects 1 to 3 arguments"
+    if step == 0:
+        raise "jinja: range() step must not be zero"
+    let out = []
+    let i = start
+    if step > 0:
+        while i < stop:
+            if len(out) >= MAX_STEPS:
+                raise "jinja: range() size exceeds execution limit"
+            out.push(i)
+            i += step
+    else:
+        while i > stop:
+            if len(out) >= MAX_STEPS:
+                raise "jinja: range() size exceeds execution limit"
+            out.push(i)
+            i += step
+    return out
+
+fn eval_kwargs_map(kw_nodes: list, ctx: map, rt: map) -> map:
+    let out = {}
+    for pair in kw_nodes:
+        out[pair[0]] = eval_expr(pair[1], ctx, rt)
+    return out
+
+fn eval_args_list(arg_nodes: list, ctx: map, rt: map) -> list:
+    let out = []
+    for a in arg_nodes:
+        out.push(eval_expr(a, ctx, rt))
+    return out
+
+fn contains_val(hay, needle) -> bool:
+    let h = filters.unwrap_val(hay)
+    let nd = filters.unwrap_val(needle)
+    let th = type(h)
+    if th == "str":
+        return h.contains(filters.to_display_str(nd))
+    if th == "list":
+        return h.contains(nd)
+    if th == "map":
+        return h.has(nd)
+    return false
+
+fn eval_call(callee_node: map, args: list, kwargs: map, ctx: map, rt: map):
+    if callee_node["kind"] == "var":
+        let fname = callee_node["name"]
+        if fname == "range":
+            return eval_range(args)
+        if fname == "super":
+            let bctx = rt["block_stack"]
+            if len(bctx) == 0:
+                raise "jinja: super() called outside of a block"
+            let top = bctx[len(bctx) - 1]
+            let bname = top["name"]
+            let next_idx = top["idx"] + 1
+            let chain = rt["block_chains"][bname]
+            if next_idx >= len(chain):
+                return filters.make_safe("")
+            let rendered = render_block_at(bname, next_idx, ctx, rt)
+            return filters.make_safe(rendered)
+    let callee = eval_expr(callee_node, ctx, rt)
+    if type(callee) == "map" and callee.has("__jinja_macro__"):
+        if rt["call_depth"] >= MAX_CALL_DEPTH:
+            raise "jinja: maximum macro recursion depth exceeded"
+        let mctx = copy_ctx(callee["ctx"])
+        let params = callee["params"]
+        for i in 0..len(params):
+            let p = params[i]
+            let pname = p["name"]
+            if i < len(args):
+                mctx[pname] = args[i]
+            elif kwargs.has(pname):
+                mctx[pname] = kwargs[pname]
+            elif p["default"] != nil:
+                mctx[pname] = eval_expr(p["default"], mctx, rt)
+            else:
+                mctx[pname] = filters.make_undef()
+        rt["call_depth"] = rt["call_depth"] + 1
+        let buf = []
+        render_nodes(callee["body"], mctx, rt, buf)
+        rt["call_depth"] = rt["call_depth"] - 1
+        let text = "".join(buf)
+        if rt["autoescape"]:
+            return filters.make_safe(text)
+        return text
+    raise "jinja: value is not callable"
+
+fn eval_attr(obj, name: str):
+    if filters.is_undef(obj) or filters.is_safe(obj):
+        return filters.make_undef()
+    let t = type(obj)
+    if t == "map":
+        if obj.has(name):
+            return obj[name]
+        return filters.make_undef()
+    if t == "list":
+        if len(name) > 0 and ord(name[0]) >= 48 and ord(name[0]) <= 57:
+            let idx = int(name)
+            if idx >= 0 and idx < len(obj):
+                return obj[idx]
+        return filters.make_undef()
+    return filters.make_undef()
+
+fn eval_expr(node: map, ctx: map, rt: map):
+    bump_step(rt)
+    let k = node["kind"]
+    if k == "lit":
+        return node["val"]
+    if k == "var":
+        let name = node["name"]
+        if ctx.has(name):
+            return ctx[name]
+        return filters.make_undef()
+    if k == "list":
+        let out = []
+        for item in node["items"]:
+            out.push(eval_expr(item, ctx, rt))
+        return out
+    if k == "dict":
+        let out = {}
+        for pair in node["pairs"]:
+            let kv = filters.unwrap_val(eval_expr(pair[0], ctx, rt))
+            let vv = eval_expr(pair[1], ctx, rt)
+            out[kv] = vv
+        return out
+    if k == "attr":
+        let obj = eval_expr(node["obj"], ctx, rt)
+        return eval_attr(obj, node["name"])
+    if k == "index":
+        let obj = filters.unwrap_val(eval_expr(node["obj"], ctx, rt))
+        let idx = filters.unwrap_val(eval_expr(node["index"], ctx, rt))
+        if filters.is_undef(obj):
+            return filters.make_undef()
+        let t = type(obj)
+        if t == "map":
+            if obj.has(idx):
+                return obj[idx]
+            return filters.make_undef()
+        if t == "list" or t == "str":
+            let i = int(idx)
+            if i < 0:
+                i = len(obj) + i
+            if i < 0 or i >= len(obj):
+                return filters.make_undef()
+            return obj[i]
+        return filters.make_undef()
+    if k == "slice":
+        let obj = filters.unwrap_val(eval_expr(node["obj"], ctx, rt))
+        let n = len(obj)
+        let lo = 0
+        let hi = n
+        if node["start"] != nil:
+            lo = int(eval_expr(node["start"], ctx, rt))
+            if lo < 0:
+                lo = n + lo
+            if lo < 0:
+                lo = 0
+            if lo > n:
+                lo = n
+        if node["stop"] != nil:
+            hi = int(eval_expr(node["stop"], ctx, rt))
+            if hi < 0:
+                hi = n + hi
+            if hi < 0:
+                hi = 0
+            if hi > n:
+                hi = n
+        if hi < lo:
+            hi = lo
+        return obj[lo:hi]
+    if k == "unary":
+        let op = node["op"]
+        let v = eval_expr(node["operand"], ctx, rt)
+        if op == "not":
+            return not filters.is_truthy(v)
+        let uv = filters.unwrap_val(v)
+        if op == "-":
+            if type(uv) == "f64":
+                return 0.0 - uv
+            return 0 - int(uv)
+        if op == "+":
+            return uv
+    if k == "binop":
+        let op = node["op"]
+        if op == "and":
+            let lv = eval_expr(node["left"], ctx, rt)
+            if not filters.is_truthy(lv):
+                return lv
+            return eval_expr(node["right"], ctx, rt)
+        if op == "or":
+            let lv = eval_expr(node["left"], ctx, rt)
+            if filters.is_truthy(lv):
+                return lv
+            return eval_expr(node["right"], ctx, rt)
+        let lv = eval_expr(node["left"], ctx, rt)
+        let rv = eval_expr(node["right"], ctx, rt)
+        if op == "~":
+            return filters.to_display_str(lv) + filters.to_display_str(rv)
+        if op == "in":
+            return contains_val(rv, lv)
+        if op == "not in":
+            return not contains_val(rv, lv)
+        let l = filters.unwrap_val(lv)
+        let r = filters.unwrap_val(rv)
+        if op == "==":
+            return l == r
+        if op == "!=":
+            return l != r
+        if op == "<":
+            return l < r
+        if op == "<=":
+            return l <= r
+        if op == ">":
+            return l > r
+        if op == ">=":
+            return l >= r
+        if op == "+":
+            return l + r
+        if op == "-":
+            return l - r
+        if op == "*":
+            return l * r
+        if op == "/":
+            let rf = float(r)
+            if rf == 0.0:
+                raise "jinja: division by zero"
+            return float(l) / rf
+        if op == "//":
+            return floor_div(l, r)
+        if op == "%":
+            if float(r) == 0.0:
+                raise "jinja: modulo by zero"
+            return l % r
+        if op == "**":
+            if type(l) == "i64" and type(r) == "i64" and r >= 0:
+                return int(math.pow(float(l), float(r)))
+            return math.pow(float(l), float(r))
+    if k == "ternary":
+        let cond = eval_expr(node["cond"], ctx, rt)
+        if filters.is_truthy(cond):
+            return eval_expr(node["then"], ctx, rt)
+        return eval_expr(node["else"], ctx, rt)
+    if k == "filter":
+        let val = eval_expr(node["val"], ctx, rt)
+        let args = eval_args_list(node["args"], ctx, rt)
+        let kwargs = eval_kwargs_map(node["kwargs"], ctx, rt)
+        return filters.apply_filter(node["name"], val, args, kwargs, rt["autoescape"])
+    if k == "test":
+        let val = eval_expr(node["val"], ctx, rt)
+        let args = eval_args_list(node["args"], ctx, rt)
+        let res = filters.apply_test(node["name"], val, args)
+        if node["negated"]:
+            return not res
+        return res
+    if k == "call":
+        let args = eval_args_list(node["args"], ctx, rt)
+        let kwargs = eval_kwargs_map(node["kwargs"], ctx, rt)
+        return eval_call(node["callee"], args, kwargs, ctx, rt)
+    raise f"jinja: unknown expression kind '{k}'"
+
+fn load_template_ast(name: str, env: map) -> map:
+    let cache = env["cache"]
+    if cache.has(name):
+        return cache[name]
+    let tpls = env["templates"]
+    if not tpls.has(name):
+        raise f"jinja: template not found: '{name}'"
+    let ast = parser.parse_template(tpls[name])
+    cache[name] = ast
+    return ast
+
+fn render_block_at(bname: str, idx: i64, ctx: map, rt: map) -> str:
+    let chain = rt["block_chains"][bname]
+    let body = chain[idx]
+    let bstack = rt["block_stack"]
+    bstack.push({"name": bname, "idx": idx})
+    let buf = []
+    render_nodes(body, ctx, rt, buf)
+    bstack.pop()
+    return "".join(buf)
+
+fn render_nodes(nodes: list, ctx: map, rt: map, buf: list):
+    for node in nodes:
+        bump_step(rt)
+        let k = node["kind"]
+        if k == "text":
+            append_out(buf, node["val"], rt)
+        elif k == "output":
+            let val = eval_expr(node["expr"], ctx, rt)
+            append_out(buf, filters.format_output(val, rt["autoescape"]), rt)
+        elif k == "if":
+            let matched = false
+            for br in node["branches"]:
+                if filters.is_truthy(eval_expr(br["cond"], ctx, rt)):
+                    render_nodes(br["body"], ctx, rt, buf)
+                    matched = true
+                    break
+            if not matched:
+                render_nodes(node["else"], ctx, rt, buf)
+        elif k == "for":
+            let seq = filters.unwrap_val(eval_expr(node["iter"], ctx, rt))
+            if filters.is_undef(seq) or type(seq) == "nil":
+                seq = []
+            if type(seq) == "map":
+                seq = seq.keys()
+            let n = len(seq)
+            if n == 0:
+                render_nodes(node["else"], ctx, rt, buf)
+            else:
+                let targets = node["targets"]
+                let prev_loop = nil
+                let had_loop = ctx.has("loop")
+                if had_loop:
+                    prev_loop = ctx["loop"]
+                for i in 0..n:
+                    let item = seq[i]
+                    if len(targets) == 1:
+                        ctx[targets[0]] = item
+                    else:
+                        for ti in 0..len(targets):
+                            ctx[targets[ti]] = item[ti]
+                    ctx["loop"] = {
+                        "index": i + 1,
+                        "index0": i,
+                        "revindex": n - i,
+                        "revindex0": n - i - 1,
+                        "first": i == 0,
+                        "last": i == n - 1,
+                        "length": n,
+                    }
+                    render_nodes(node["body"], ctx, rt, buf)
+                if had_loop:
+                    ctx["loop"] = prev_loop
+                else:
+                    ctx.remove("loop")
+        elif k == "set":
+            ctx[node["name"]] = eval_expr(node["expr"], ctx, rt)
+        elif k == "set_block":
+            let sub = []
+            render_nodes(node["body"], ctx, rt, sub)
+            let s = "".join(sub)
+            if rt["autoescape"]:
+                ctx[node["name"]] = filters.make_safe(s)
+            else:
+                ctx[node["name"]] = s
+        elif k == "macro":
+            ctx[node["name"]] = {
+                "__jinja_macro__": true,
+                "params": node["params"],
+                "body": node["body"],
+                "ctx": copy_ctx(ctx),
+            }
+        elif k == "with":
+            let sub_ctx = copy_ctx(ctx)
+            for pair in node["bindings"]:
+                sub_ctx[pair[0]] = eval_expr(pair[1], sub_ctx, rt)
+            render_nodes(node["body"], sub_ctx, rt, buf)
+        elif k == "filter_block":
+            let sub = []
+            render_nodes(node["body"], ctx, rt, sub)
+            let fargs = eval_args_list(node["args"], ctx, rt)
+            let filtered = filters.apply_filter(node["name"], "".join(sub), fargs, {}, rt["autoescape"])
+            append_out(buf, filters.format_output(filtered, rt["autoescape"]), rt)
+        elif k == "include":
+            let tname = filters.to_display_str(eval_expr(node["expr"], ctx, rt))
+            let inc_stack = rt["include_stack"]
+            if inc_stack.contains(tname):
+                raise f"jinja: cyclic include detected for '{tname}'"
+            if len(inc_stack) >= MAX_CALL_DEPTH:
+                raise "jinja: maximum include depth exceeded"
+            let iast = load_template_ast(tname, rt["env"])
+            inc_stack.push(tname)
+            render_nodes(iast["body"], ctx, rt, buf)
+            inc_stack.pop()
+        elif k == "block":
+            let bname = node["name"]
+            let chains = rt["block_chains"]
+            if chains.has(bname):
+                append_out(buf, render_block_at(bname, 0, ctx, rt), rt)
+            else:
+                render_nodes(node["body"], ctx, rt, buf)
+
+pub fn render_ast(ast: map, ctx: map, env: map, autoescape: bool) -> str:
+    let rt = {
+        "env": env,
+        "autoescape": autoescape,
+        "steps": 0,
+        "out_bytes": 0,
+        "call_depth": 0,
+        "include_stack": [],
+        "block_stack": [],
+        "block_chains": {},
+    }
+    let work_ctx = copy_ctx(ctx)
+    let root_ast = ast
+    let chain = [ast]
+    let seen = {}
+    let cur = ast
+    while cur["extends"] != nil:
+        if len(chain) >= MAX_EXTENDS:
+            raise "jinja: maximum extends inheritance depth exceeded"
+        let parent_name = filters.to_display_str(eval_expr(cur["extends"], work_ctx, rt))
+        if seen.has(parent_name):
+            raise f"jinja: cyclic extends detected for '{parent_name}'"
+        seen[parent_name] = true
+        let parent_ast = load_template_ast(parent_name, env)
+        chain.push(parent_ast)
+        root_ast = parent_ast
+        cur = parent_ast
+
+    # Populate block_chains from most-derived (index 0 of chain) to root
+    let bchains = {}
+    for ast_item in chain:
+        let bmap = ast_item["blocks"]
+        for bname in bmap:
+            if not bchains.has(bname):
+                bchains[bname] = []
+            bchains[bname].push(bmap[bname])
+    rt["block_chains"] = bchains
+
+    # Execute top-level non-block statements from derived templates (e.g. {% set %}, {% macro %})
+    let i = len(chain) - 2
+    while i >= 0:
+        let d_ast = chain[i]
+        let sink = []
+        for node in d_ast["body"]:
+            let nk = node["kind"]
+            if nk == "set" or nk == "set_block" or nk == "macro":
+                render_nodes([node], work_ctx, rt, sink)
+        i -= 1
+
+    let buf = []
+    render_nodes(root_ast["body"], work_ctx, rt, buf)
+    return "".join(buf)

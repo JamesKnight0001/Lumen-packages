@@ -1,0 +1,19 @@
+# lib.lm — Public API for the Lumen markdown package
+# Ported from commonmark/cmark 0.31.2 (commit eec0eeba6d31189fd828314576494566d539b1e3, BSD-2-Clause).
+
+import .blocks
+import .html
+
+pub fn parse(src: str) -> map:
+    return blocks.parse_blocks(src)
+
+pub fn render_html(doc: map, unsafe_html: bool = false) -> str:
+    return html.render_document(doc, unsafe_html)
+
+pub fn to_html(src: str) -> str:
+    let doc = blocks.parse_blocks(src)
+    return html.render_document(doc, false)
+
+pub fn to_html_unsafe(src: str) -> str:
+    let doc = blocks.parse_blocks(src)
+    return html.render_document(doc, true)

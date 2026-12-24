@@ -1,0 +1,124 @@
+import bytes
+import tiktoken
+
+fn b64_enc_bytes(data: list) -> str:
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let s = ""
+    let n = len(data)
+    let i = 0
+    while i < n:
+        let b0 = data[i] & 255
+        let b1 = 0
+        let b2 = 0
+        let h1 = (i + 1) < n
+        let h2 = (i + 2) < n
+        if h1:
+            b1 = data[i + 1] & 255
+        if h2:
+            b2 = data[i + 2] & 255
+        let tr = (b0 << 16) | (b1 << 8) | b2
+        s = s + alpha[(tr >> 18) & 63] + alpha[(tr >> 12) & 63]
+        if h1:
+            s = s + alpha[(tr >> 6) & 63]
+        else:
+            s = s + "="
+        if h2:
+            s = s + alpha[tr & 63]
+        else:
+            s = s + "="
+        i = i + 3
+    return s
+
+fn build_test_bpe() -> str:
+    let s = ""
+    for b in 0..256:
+        s = s + b64_enc_bytes([b]) + " " + str(b) + "\n"
+    let merges = [
+        "th", "he", "the", "in", "er", "an", "re", "on", "at", "en",
+        "nd", "ti", "es", "or", "te", "of", "ed", "is", "it", "al",
+        "ar", "st", "to", "nt", "ng", "se", "ha", "as", "ou", "io",
+        "le", "ve", "co", "me", "de", "hi", "ri", "ro", "ic", "ne",
+        "ea", "ra", "ce", "ll", "lo", "hel", "hell", "hello", "wo",
+        "wor", "worl", "world", " the", " and", "ing", "tion", "ation",
+        "lu", "lum", "lume", "lumen", "Lu", "Lum", "Lume", "Lumen",
+    ]
+    let next_id = 256
+    for m in merges:
+        s = s + b64_enc_bytes(bytes.from_str(m)) + " " + str(next_id) + "\n"
+        next_id = next_id + 1
+    return s
+
+@test
+fn test_exact_byte_pair_merge_and_roundtrip():
+    # Exact token IDs verified against openai/tiktoken src/lib.rs _byte_pair_merge
+    let ranks = tiktoken.load_tiktoken_bpe(build_test_bpe())
+    let enc = tiktoken.new_encoding("mini", ranks, {"<|endoftext|>": 50256}, "raw")
+    let sample = "hello world! the quick brown fox in Lumen"
+    let toks = tiktoken.encode_ordinary(enc, sample)
+    let expected = [303, 32, 307, 33, 308, 32, 113, 117, 294, 107, 32, 98, 293, 119, 110, 32, 102, 111, 120, 32, 259, 32, 320]
+    assert(len(toks) == len(expected))
+    for i in 0..len(expected):
+        assert(toks[i] == expected[i])
+    assert(tiktoken.decode(enc, toks) == sample)
+    assert(tiktoken.count_tokens(enc, "") == 0)
+    assert(tiktoken.decode(enc, []) == "")
+
+@test
+fn test_pretok_and_special_tokens():
+    let ranks = tiktoken.load_tiktoken_bpe(build_test_bpe())
+    let enc = tiktoken.new_encoding("cl100k_mini", ranks, {"<|endoftext|>": 100257, "<|fim_prefix|>": 100258}, "cl100k_base")
+    let text = "hello world 12345's<|endoftext|>Lumen"
+    let toks = tiktoken.encode(enc, text, ["<|endoftext|>"])
+    assert(tiktoken.decode(enc, toks) == text)
+    let has_eot = false
+    for t in toks:
+        if t == 100257:
+            has_eot = true
+    assert(has_eot)
+
+    let disallowed = false
+    try:
+        tiktoken.encode(enc, "hi<|endoftext|>", [])
+    catch e:
+        disallowed = true
+    assert(disallowed)
+
+@test
+fn test_large_and_hostile_inputs():
+    let ranks = tiktoken.load_tiktoken_bpe(build_test_bpe())
+    let enc = tiktoken.new_encoding("mini", ranks, {}, "raw")
+    let unit = "hello world! the quick brown fox in Lumen "
+    let big = ""
+    for _ in 0..20:
+        big = big + unit
+    let toks = tiktoken.encode_ordinary(enc, big)
+    assert(len(toks) == 480)
+    assert(tiktoken.decode(enc, toks) == big)
+
+    let bad_line = false
+    try:
+        tiktoken.load_tiktoken_bpe("not_valid_line")
+    catch e:
+        bad_line = true
+    assert(bad_line)
+
+    let bad_b64 = false
+    try:
+        tiktoken.load_tiktoken_bpe("@@@ 0")
+    catch e:
+        bad_b64 = true
+    assert(bad_b64)
+
+    let bad_dup = false
+    try:
+        tiktoken.load_tiktoken_bpe("YQ== 0\nYQ== 1")
+    catch e:
+        bad_dup = true
+    assert(bad_dup)
+
+    let bad_unk = false
+    try:
+        tiktoken.decode(enc, [999999])
+    catch e:
+        bad_unk = true
+    assert(bad_unk)

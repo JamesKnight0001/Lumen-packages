@@ -1,0 +1,279 @@
+import bytes
+import imgui as ig
+
+const TEST_TTF_HEX = "000100000008008000030000636d6170000000000000008c00000044676c796600000000000000d000000098686561640000000000000168000000366868656100000000000001a000000024686d747800000000000001c4000000146b65726e00000000000001d8000000186c6f636100000000000001f0000000186d61787000000000000002080000002200000001000300010000000c000400380000000a000800020002002000410042004fffff0000002000410042004fffffffe1ffc1ffc2ffb400010000000000000000000000010032000001c202bc00030000010101010032000001900000000002bc0000fd440000000100320000022602bc00020000010101003200fa00fa000002bcfd44000000000100000000025802bc000700000100010001000100012c012c00000000fed4fed40000000000000000015e015e00000000fea2fea20000ffff0000000002bc02bc0023000200000000000300030064000000000001000000010000000000005f0f3cf5000003e8000000000000000000000000000000000000000002bc02bc000000000000000100000000000100000320ff38006402bc00000000000000010000000000000000000000000000000501f40032012c000002580032028a000002bc000000000001000000140001000100020000000000020003ffce000000000000002400000024000000440000007c00000098000100000005001000040010000400010000000000000000000000000000000200020000"
+
+@test
+fn test_upstream_hashes_and_colors():
+    # Exact values from compiled Dear ImGui v1.92.9b (f1cc2ae15e53a861a874c3034aae6798fde194ab)
+    assert(ig.hash_str("", 0) == 0x00000000)
+    assert(ig.hash_str("Hello", 0) == 0x81d90e1b)
+    assert(ig.hash_str("Button##1", 0) == 0x765b781f)
+    assert(ig.hash_str("Label###ID", 0) == 0x062160ba)
+    assert(ig.hash_str("ID", 0) == 0x062160ba)
+    assert(ig.hash_str("MyWin", 0) == 0xd1553eaf)
+    assert(ig.hash_str("World", ig.hash_str("Hello", 0)) == 0x53e4db1e)
+
+    let st = ig.style_dark()
+    let c = st["colors"]
+    assert(ig.color_float4_to_u32(c[ig.COL_TEXT]) == 0xffffffff)
+    assert(ig.color_float4_to_u32(c[ig.COL_WINDOW_BG]) == 0xf00f0f0f)
+    assert(ig.color_float4_to_u32(c[11]) == 0xff7a4a29) # TitleBgActive
+    assert(ig.color_float4_to_u32(c[ig.COL_BUTTON]) == 0x66fa9642)
+    assert(ig.color_float4_to_u32(c[ig.COL_BUTTON_HOVERED]) == 0xfffa9642)
+    assert(ig.color_float4_to_u32(c[ig.COL_FRAME_BG]) == 0x8a7a4a29)
+    assert(ig.color_float4_to_u32(c[18]) == 0xfffa9642) # CheckMark
+    assert(ig.color_float4_to_u32(c[40]) == 0xff00b3e6) # PlotHistogram
+
+@test
+fn test_font_atlas_builtin_and_ttf():
+    let a1 = ig.font_atlas_new()
+    let fid1 = ig.add_font_default(a1, 2)
+    ig.build_atlas(a1)
+    assert(fid1 == 0)
+    assert(a1["built"])
+    assert(a1["width"] >= 128)
+    assert(a1["height"] >= 128)
+    assert(len(a1["rgba"]) == a1["width"] * a1["height"] * 4)
+
+    let a2 = ig.font_atlas_new()
+    let ttf = bytes.from_hex(TEST_TTF_HEX)
+    let fid2 = ig.add_font_ttf(a2, ttf, 18.0)
+    ig.build_atlas(a2)
+    assert(fid2 == 0)
+    assert(a2["built"])
+    assert(a2["fonts"][0]["glyphs"].has("65")) # 'A'
+    assert(a2["fonts"][0]["glyphs"]["65"]["w"] > 0.0)
+
+@test
+fn test_interactive_widgets_and_input():
+    let ctx = ig.create_context()
+    ig.set_display_size(ctx, 400, 320)
+
+    # Frame 1: lay out widgets with no click
+    let chk_val = false
+    let sl_val = 0.25
+    let txt_val = "ab"
+    let combo_idx = 0
+    let items = ["One", "Two", "Three"]
+    let clicked = false
+    let tree_open = false
+
+    ig.new_frame(ctx)
+    ig.set_next_window_pos(ctx, 10, 10, ig.COND_ALWAYS)
+    ig.set_next_window_size(ctx, 300, 260, ig.COND_ALWAYS)
+    if ig.begin_window(ctx, "Test", ig.WIN_MENU_BAR):
+        clicked = ig.button(ctx, "Go")
+        let cr = ig.checkbox(ctx, "Opt", chk_val)
+        chk_val = cr["value"]
+        let sr = ig.slider_float(ctx, "Val", sl_val, 0.0, 1.0)
+        sl_val = sr["value"]
+        let tr = ig.input_text(ctx, "Name", txt_val, 16, ig.INPUT_NONE)
+        txt_val = tr["value"]
+        let cmb = ig.combo(ctx, "Pick", combo_idx, items)
+        combo_idx = cmb["index"]
+        if ig.tree_node(ctx, "More"):
+            tree_open = true
+            ig.text(ctx, "Inside")
+            ig.tree_pop(ctx)
+    ig.end_window(ctx)
+    let dd1 = ig.render(ctx)
+    assert(not clicked)
+    assert(not chk_val)
+    assert(not tree_open)
+    assert(dd1["total_vtx"] > 0)
+
+    # Frame 2 & 3: click button "Go" (starts around x=18, y=58)
+    ig.add_mouse_pos(ctx, 28, 66)
+    ig.add_mouse_button(ctx, ig.MOUSE_LEFT, true)
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "Test", ig.WIN_MENU_BAR)
+    clicked = ig.button(ctx, "Go")
+    ig.end_window(ctx)
+    ig.render(ctx)
+    assert(not clicked) # held, not yet released
+
+    ig.add_mouse_button(ctx, ig.MOUSE_LEFT, false)
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "Test", ig.WIN_MENU_BAR)
+    clicked = ig.button(ctx, "Go")
+    ig.end_window(ctx)
+    ig.render(ctx)
+    assert(clicked)
+
+    # Focus & edit InputText (frame 4: press+release over input_text row)
+    let in_y = 140
+    ig.add_mouse_pos(ctx, 60, in_y)
+    ig.add_mouse_button(ctx, ig.MOUSE_LEFT, true)
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "Test", ig.WIN_MENU_BAR)
+    ig.button(ctx, "Go")
+    ig.checkbox(ctx, "Opt", chk_val)
+    ig.slider_float(ctx, "Val", sl_val, 0.0, 1.0)
+    let tr2 = ig.input_text(ctx, "Name", txt_val, 16, ig.INPUT_NONE)
+    ig.end_window(ctx)
+    ig.render(ctx)
+
+    ig.add_mouse_button(ctx, ig.MOUSE_LEFT, false)
+    ig.add_input_text(ctx, "c")
+    ig.add_key_event(ctx, ig.KEY_ENTER, true)
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "Test", ig.WIN_MENU_BAR)
+    ig.button(ctx, "Go")
+    ig.checkbox(ctx, "Opt", chk_val)
+    ig.slider_float(ctx, "Val", sl_val, 0.0, 1.0)
+    let tr3 = ig.input_text(ctx, "Name", txt_val, 16, ig.INPUT_NONE)
+    ig.end_window(ctx)
+    ig.render(ctx)
+    assert(tr3["value"] == "abc")
+    assert(tr3["changed"])
+    assert(tr3["submitted"])
+
+    # Backspace & password mask check
+    ig.add_key_event(ctx, ig.KEY_ENTER, false)
+    ig.add_key_event(ctx, ig.KEY_BACKSPACE, true)
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "Test", ig.WIN_MENU_BAR)
+    ig.button(ctx, "Go")
+    ig.checkbox(ctx, "Opt", chk_val)
+    ig.slider_float(ctx, "Val", sl_val, 0.0, 1.0)
+    let tr4 = ig.input_text(ctx, "Name", tr3["value"], 16, ig.INPUT_PASSWORD)
+    ig.end_window(ctx)
+    ig.render(ctx)
+    assert(tr4["value"] == "ab")
+
+@test
+fn test_scrolling_table_and_renderer():
+    let ctx = ig.create_context()
+    ig.set_display_size(ctx, 240, 160)
+
+    # Empty frame sanity check
+    ig.new_frame(ctx)
+    let dd_empty = ig.render(ctx)
+    assert(dd_empty["valid"])
+    assert(dd_empty["total_vtx"] == 0)
+    assert(dd_empty["total_idx"] == 0)
+
+    # Large scrollable table (60 rows)
+    ig.new_frame(ctx)
+    ig.set_next_window_pos(ctx, 8, 8, ig.COND_ALWAYS)
+    ig.set_next_window_size(ctx, 224, 144, ig.COND_ALWAYS)
+    let scroll_max = 0.0
+    if ig.begin_window(ctx, "ScrollWin", ig.WIN_NONE):
+        if ig.begin_table(ctx, "tbl", 3, ig.TABLE_BORDERS | ig.TABLE_ROW_BG):
+            ig.table_setup_column(ctx, "ID")
+            ig.table_setup_column(ctx, "Name")
+            ig.table_setup_column(ctx, "Val")
+            ig.table_headers_row(ctx)
+            for i in 0..60:
+                ig.table_next_row(ctx)
+                ig.table_next_column(ctx)
+                ig.text(ctx, str(i))
+                ig.table_next_column(ctx)
+                ig.text(ctx, "row")
+                ig.table_next_column(ctx)
+                ig.text(ctx, str(i * 10))
+            ig.end_table(ctx)
+        scroll_max = ig.get_scroll_max_y(ctx)
+    ig.end_window(ctx)
+    let dd = ig.render(ctx)
+    assert(dd["total_vtx"] > 500)
+
+    # Second frame has computed scroll_max_y > 0 and accepts mouse wheel
+    ig.add_mouse_pos(ctx, 100, 80)
+    ig.add_mouse_wheel(ctx, 0.0, -2.0)
+    ig.new_frame(ctx)
+    let sy = 0.0
+    if ig.begin_window(ctx, "ScrollWin", ig.WIN_NONE):
+        scroll_max = ig.get_scroll_max_y(ctx)
+        sy = ig.get_scroll_y(ctx)
+        ig.text(ctx, "scrolled")
+    ig.end_window(ctx)
+    ig.render(ctx)
+    assert(scroll_max > 100.0)
+    assert(sy > 0.0)
+
+    # Render first large frame to framebuffer and check pixels + BMP/PNG headers
+    let clear = ig.col32(18, 22, 28, 255)
+    let fb = ig.framebuffer_new(240, 160, clear)
+    ig.render_draw_data(fb, dd, ctx["atlas"], nil)
+    # Corner outside window stays clear color
+    assert(ig.get_pixel(fb, 0, 0) == clear)
+    # Title bar inside window is non-clear
+    assert(ig.get_pixel(fb, 60, 16) != clear)
+    let bmp = ig.to_bmp(fb)
+    assert(bmp[0] == 66 and bmp[1] == 77) # "BM"
+    assert(len(bmp) == 54 + 240 * 160 * 3)
+    let png = ig.to_png(fb)
+    assert(png[0] == 137 and png[1] == 80 and png[2] == 78 and png[3] == 71)
+    assert(png[12] == 73 and png[13] == 72 and png[14] == 68 and png[15] == 82) # IHDR
+    assert(len(png) > 64)
+
+@test
+fn test_hostile_and_error_inputs():
+    let ctx = ig.create_context()
+
+    # Invalid framebuffer dimensions
+    let bad_fb = false
+    try:
+        ig.framebuffer_new(0, 100, 0)
+    catch e:
+        bad_fb = true
+    assert(bad_fb)
+
+    let huge_fb = false
+    try:
+        ig.framebuffer_new(10000, 100, 0)
+    catch e:
+        huge_fb = true
+    assert(huge_fb)
+
+    # Widget outside begin_window
+    let out_win = false
+    ig.new_frame(ctx)
+    try:
+        ig.text(ctx, "oops")
+    catch e:
+        out_win = true
+    assert(out_win)
+    ig.end_frame(ctx)
+
+    # Mismatched begin_window / end_window
+    let mismatch = false
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "OpenOnly", ig.WIN_NONE)
+    try:
+        ig.end_frame(ctx)
+    catch e:
+        mismatch = true
+    assert(mismatch)
+    ig.end_window(ctx)
+    ig.end_frame(ctx)
+
+    # Invalid table column count
+    let bad_tbl = false
+    ig.new_frame(ctx)
+    ig.begin_window(ctx, "TblErr", ig.WIN_NONE)
+    try:
+        ig.begin_table(ctx, "bad", 0, ig.TABLE_NONE)
+    catch e:
+        bad_tbl = true
+    ig.end_window(ctx)
+    ig.end_frame(ctx)
+    assert(bad_tbl)
+
+    # Invalid TTF font height & corrupt TTF bytes
+    let a = ig.font_atlas_new()
+    let bad_h = false
+    try:
+        ig.add_font_ttf(a, bytes.from_hex(TEST_TTF_HEX), 1000.0)
+    catch e:
+        bad_h = true
+    assert(bad_h)
+
+    let bad_ttf = false
+    try:
+        ig.add_font_ttf(a, [1, 2, 3, 4], 16.0)
+    catch e:
+        bad_ttf = true
+    assert(bad_ttf)

@@ -1,0 +1,10 @@
+import bytes
+import postgres as pg
+
+fn main():
+    let startup = pg.startup_message("postgres", "mydb", nil)
+    let q = pg.query_message("SELECT 1;")
+    let md5_pw = pg.md5_password("postgres", "secret", [0x12, 0x34, 0x56, 0x78])
+    print(f"startup={bytes.to_hex(startup)}")
+    print(f"query={bytes.to_hex(q)}")
+    print(f"md5={md5_pw}")

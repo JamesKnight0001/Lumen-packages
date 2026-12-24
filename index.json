@@ -36,6 +36,141 @@
       "files": ["src/lib.lm"],
       "sha256": "65acffd978e537e3f0c3fa68c16f658c3029fd1dd08d5308dcb45f99f3b93acc",
       "keywords": ["csv", "data", "parser", "table"]
+    },
+    {
+      "name": "yaml",
+      "version": "0.1.0",
+      "description": "Pure Lumen YAML 1.1 parser and emitter ported from PyYAML 6.0.3 (safe_load, safe_load_all, safe_dump, safe_dump_all)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/scalar.lm", "src/flow.lm", "src/parser.lm", "src/emitter.lm"],
+      "sha256": "9f2ff3e426ddda230cf371eb8fef8b24fc621141aedcad6df2fbcbaaa4766b5c",
+      "keywords": ["yaml", "parser", "serializer", "config", "pyyaml"]
+    },
+    {
+      "name": "jinja",
+      "version": "0.1.0",
+      "description": "Pure Lumen template engine ported from Jinja2 3.1.6 (variables, filters, tests, macros, inheritance, autoescape)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/lexer.lm", "src/expr.lm", "src/parser.lm", "src/filters.lm", "src/eval.lm"],
+      "sha256": "00983f9d951378716a50de86c8aa47079d86f701051ece0c9961be8b92d39772",
+      "keywords": ["jinja", "jinja2", "template", "html", "codegen"]
+    },
+    {
+      "name": "markdown",
+      "version": "0.1.0",
+      "description": "Pure Lumen CommonMark parser and HTML renderer ported from cmark 0.31.2",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/util.lm", "src/blocks.lm", "src/inlines.lm", "src/html.lm"],
+      "sha256": "ab5437789783ca7571dbaeb13cb15f8a6c77193e42943276979894d676f1f6d9",
+      "keywords": ["markdown", "commonmark", "cmark", "html", "parser"]
+    },
+    {
+      "name": "msgpack",
+      "version": "0.1.0",
+      "description": "Pure Lumen MessagePack binary serializer and deserializer ported from msgpack-python v1.2.4",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/packer.lm", "src/unpacker.lm"],
+      "sha256": "3101f20a65103df5ddd7422dacffb1b15ab2c0d516f796c12099690edaa9ed3a",
+      "keywords": ["msgpack", "binary", "serialization", "rpc"]
+    },
+    {
+      "name": "linmath",
+      "version": "0.1.0",
+      "description": "Pure Lumen 2D/3D linear algebra library ported from cglm v0.9.7 (vec2/3/4, mat3/4, quaternions, camera, AABB)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/vec.lm", "src/mat.lm", "src/quat.lm"],
+      "sha256": "29321f9b96b4fe4b034e2c12caeb949721adfacb50e54dc9bf1eced7510b4da9",
+      "keywords": ["math", "linalg", "vector", "matrix", "quaternion", "3d", "cglm"]
+    },
+    {
+      "name": "stb_image",
+      "version": "0.1.0",
+      "description": "Pure Lumen image decoder (PNG, BMP, TGA, PNM) ported from nothings/stb stb_image.h v2.34",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/common.lm", "src/png.lm", "src/bmp.lm", "src/tga.lm", "src/pnm.lm"],
+      "sha256": "c8226ba401932c6ebb2609fb0aa6ffcb6828aad300c9e1da309c442c4d4bcdff",
+      "keywords": ["image", "png", "bmp", "tga", "pnm", "decoder", "stb_image"]
+    },
+    {
+      "name": "stb_rect_pack",
+      "version": "0.1.0",
+      "description": "Pure Lumen skyline rectangle packer ported from nothings/stb stb_rect_pack.h v1.02",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm"],
+      "sha256": "655c838a5b2239c354fe79eb73c512d151a1a1df2ff96cfa243829af5401319d",
+      "keywords": ["rect", "pack", "atlas", "skyline", "font", "stb_rect_pack"]
+    },
+    {
+      "name": "stb_truetype",
+      "version": "0.1.0",
+      "description": "Pure Lumen TrueType font parser, outline extractor, and anti-aliased glyph rasterizer ported from stb_truetype.h v1.28",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/tables.lm", "src/glyph.lm", "src/raster.lm"],
+      "sha256": "cf0e35a76c008fa083de3c8e6cb5c55a35af3e86b637e6a0e398389128b69127",
+      "keywords": ["font", "ttf", "truetype", "glyph", "rasterizer", "stb_truetype"]
+    },
+    {
+      "name": "imgui",
+      "version": "0.1.0",
+      "description": "Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b with font atlas, widgets, and software BMP/PNG renderer",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/types.lm", "src/draw.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/render.lm"],
+      "sha256": "d1232c3a4ae9d55c05aa4dc3d4aee0c0f4fa4e5c7739ec570d7cf7964339e488",
+      "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
+    },
+    {
+      "name": "cgltf",
+      "version": "0.1.0",
+      "description": "Pure Lumen glTF 2.0 and GLB binary parser, validator, buffer/accessor reader, and node transform evaluator ported from cgltf v1.15",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/accessor.lm"],
+      "sha256": "9ad01d9af36907128f7a853926cd1a728966197997cca4bbbc0789a7c2c8c014",
+      "keywords": ["gltf", "glb", "3d", "mesh", "parser", "cgltf"]
+    },
+    {
+      "name": "box2d",
+      "version": "0.1.0",
+      "description": "Pure Lumen 2D rigid-body physics engine ported from Box2D Lite (SAT box collisions, sequential impulses, warm starting, friction, revolute joints)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/math2d.lm", "src/collide.lm", "src/world.lm"],
+      "sha256": "6bd6c28c304cbc1fff082f4975694e92d2702eb3e9fe12739b9f070323b3627c",
+      "keywords": ["physics", "2d", "box2d", "rigid-body", "collision", "impulse"]
+    },
+    {
+      "name": "qrcode",
+      "version": "0.1.0",
+      "description": "Pure Lumen QR Code Model 2 generator (versions 1..40, ECC L/M/Q/H, numeric/alphanumeric/byte/ECI, SVG/ASCII) ported from Nayuki QR-Code-generator",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/tables.lm", "src/segment.lm"],
+      "sha256": "18b5f411ef8ada2c3fa3c8aa6787a7c5672a080cb87b6b33f380b85785b77c9e",
+      "keywords": ["qrcode", "qr", "barcode", "encoding", "nayuki"]
+    },
+    {
+      "name": "redis",
+      "version": "0.1.0",
+      "description": "Pure Lumen Redis RESP2/RESP3 protocol encoder/decoder and TCP client ported from redis-py v7.4.1",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/resp.lm", "src/client.lm"],
+      "sha256": "e9e9d16a03b10987b2b4ac12e47447df6a546118705cb9e901adba293a3d6a27",
+      "keywords": ["redis", "resp", "resp2", "resp3", "database", "client", "tcp"]
+    },
+    {
+      "name": "postgres",
+      "version": "0.1.0",
+      "description": "Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from pg8000",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/wire.lm", "src/auth.lm", "src/client.lm"],
+      "sha256": "fd0ceae96d3b5407fe6778049fd0366b205300dcabda8cb99280ba5b923252e6",
+      "keywords": ["postgres", "postgresql", "pgwire", "pg8000", "sql", "database", "client"]
+    },
+    {
+      "name": "tiktoken",
+      "version": "0.1.0",
+      "description": "Pure Lumen BPE tokenizer (byte_pair_merge, .tiktoken rank loader, special tokens, pre-tokenization) ported from openai/tiktoken 0.9.0",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/bpe.lm", "src/pretok.lm"],
+      "sha256": "d41f832a1c3bae0fd06f80135f359a9e16dbc285f39928d01b19ed9cb5757ef5",
+      "keywords": ["tiktoken", "bpe", "tokenizer", "llm", "nlp"]
     }
   ]
 }

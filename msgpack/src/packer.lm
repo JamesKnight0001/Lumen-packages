@@ -1,0 +1,209 @@
+# packer.lm — Pure Lumen MessagePack encoder ported from msgpack-python v1.2.4
+# Upstream commit: a284599c6e2ddb71459f3457a846022d3774ac30 (Apache-2.0).
+
+import bytes
+import bits
+
+const MAX_DEPTH = 128
+
+pub fn make_bin(data: list) -> map:
+    return {"__msgpack_bin__": true, "data": data}
+
+pub fn is_bin(v) -> bool:
+    return type(v) == "map" and v.has("__msgpack_bin__")
+
+pub fn make_ext(code: i64, data: list) -> map:
+    if code < -128 or code > 127:
+        raise f"msgpack: ext type code must be in -128..=127, got {code}"
+    return {"__msgpack_ext__": true, "code": code, "data": data}
+
+pub fn is_ext(v) -> bool:
+    return type(v) == "map" and v.has("__msgpack_ext__")
+
+fn push_u16_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn push_u32_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 24) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn push_u64_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 56) & 255)
+    bytes.buf_push(buf, (v >> 48) & 255)
+    bytes.buf_push(buf, (v >> 40) & 255)
+    bytes.buf_push(buf, (v >> 32) & 255)
+    bytes.buf_push(buf, (v >> 24) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn pack_int(buf, v: i64):
+    if v >= 0:
+        if v <= 127:
+            bytes.buf_push(buf, v)
+        elif v <= 255:
+            bytes.buf_push(buf, 204)
+            bytes.buf_push(buf, v)
+        elif v <= 65535:
+            bytes.buf_push(buf, 205)
+            push_u16_be(buf, v)
+        elif v <= 4294967295:
+            bytes.buf_push(buf, 206)
+            push_u32_be(buf, v)
+        else:
+            bytes.buf_push(buf, 207)
+            push_u64_be(buf, v)
+    else:
+        if v >= -32:
+            bytes.buf_push(buf, v & 255)
+        elif v >= -128:
+            bytes.buf_push(buf, 208)
+            bytes.buf_push(buf, v & 255)
+        elif v >= -32768:
+            bytes.buf_push(buf, 209)
+            push_u16_be(buf, v)
+        elif v >= -2147483648:
+            bytes.buf_push(buf, 210)
+            push_u32_be(buf, v)
+        else:
+            bytes.buf_push(buf, 211)
+            push_u64_be(buf, v)
+
+fn pack_str(buf, s: str):
+    let raw = bytes.from_str(s)
+    let n = len(raw)
+    if n <= 31:
+        bytes.buf_push(buf, 160 + n)
+    elif n <= 255:
+        bytes.buf_push(buf, 217)
+        bytes.buf_push(buf, n)
+    elif n <= 65535:
+        bytes.buf_push(buf, 218)
+        push_u16_be(buf, n)
+    elif n <= 4294967295:
+        bytes.buf_push(buf, 219)
+        push_u32_be(buf, n)
+    else:
+        raise f"msgpack: string too large ({n} bytes)"
+    bytes.buf_push_bytes(buf, raw)
+
+fn pack_bin(buf, raw: list):
+    let n = len(raw)
+    if n <= 255:
+        bytes.buf_push(buf, 196)
+        bytes.buf_push(buf, n)
+    elif n <= 65535:
+        bytes.buf_push(buf, 197)
+        push_u16_be(buf, n)
+    elif n <= 4294967295:
+        bytes.buf_push(buf, 198)
+        push_u32_be(buf, n)
+    else:
+        raise f"msgpack: binary payload too large ({n} bytes)"
+    bytes.buf_push_bytes(buf, raw)
+
+fn pack_ext(buf, code: i64, raw: list):
+    if code < -128 or code > 127:
+        raise f"msgpack: ext type code must be in -128..=127, got {code}"
+    let n = len(raw)
+    let cb = code & 255
+    if n == 1:
+        bytes.buf_push(buf, 212)
+        bytes.buf_push(buf, cb)
+    elif n == 2:
+        bytes.buf_push(buf, 213)
+        bytes.buf_push(buf, cb)
+    elif n == 4:
+        bytes.buf_push(buf, 214)
+        bytes.buf_push(buf, cb)
+    elif n == 8:
+        bytes.buf_push(buf, 215)
+        bytes.buf_push(buf, cb)
+    elif n == 16:
+        bytes.buf_push(buf, 216)
+        bytes.buf_push(buf, cb)
+    elif n <= 255:
+        bytes.buf_push(buf, 199)
+        bytes.buf_push(buf, n)
+        bytes.buf_push(buf, cb)
+    elif n <= 65535:
+        bytes.buf_push(buf, 200)
+        push_u16_be(buf, n)
+        bytes.buf_push(buf, cb)
+    elif n <= 4294967295:
+        bytes.buf_push(buf, 201)
+        push_u32_be(buf, n)
+        bytes.buf_push(buf, cb)
+    else:
+        raise f"msgpack: ext payload too large ({n} bytes)"
+    bytes.buf_push_bytes(buf, raw)
+
+fn pack_value(buf, val, depth: i64):
+    if depth > MAX_DEPTH:
+        raise f"msgpack: maximum packing depth ({MAX_DEPTH}) exceeded"
+    let t = type(val)
+    if t == "nil":
+        bytes.buf_push(buf, 192)
+    elif t == "bool":
+        if val:
+            bytes.buf_push(buf, 195)
+        else:
+            bytes.buf_push(buf, 194)
+    elif t == "i64":
+        pack_int(buf, val)
+    elif t == "f64":
+        bytes.buf_push(buf, 203)
+        push_u64_be(buf, bits.f64_to_u64(val))
+    elif t == "str":
+        pack_str(buf, val)
+    elif t == "list":
+        let n = len(val)
+        if n <= 15:
+            bytes.buf_push(buf, 144 + n)
+        elif n <= 65535:
+            bytes.buf_push(buf, 220)
+            push_u16_be(buf, n)
+        elif n <= 4294967295:
+            bytes.buf_push(buf, 221)
+            push_u32_be(buf, n)
+        else:
+            raise f"msgpack: array too large ({n} items)"
+        for item in val:
+            pack_value(buf, item, depth + 1)
+    elif t == "map":
+        if val.has("__msgpack_bin__"):
+            pack_bin(buf, val["data"])
+            return
+        if val.has("__msgpack_ext__"):
+            pack_ext(buf, val["code"], val["data"])
+            return
+        let n = len(val)
+        if n <= 15:
+            bytes.buf_push(buf, 128 + n)
+        elif n <= 65535:
+            bytes.buf_push(buf, 222)
+            push_u16_be(buf, n)
+        elif n <= 4294967295:
+            bytes.buf_push(buf, 223)
+            push_u32_be(buf, n)
+        else:
+            raise f"msgpack: map too large ({n} entries)"
+        for k in val:
+            pack_value(buf, k, depth + 1)
+            pack_value(buf, val[k], depth + 1)
+    else:
+        raise f"msgpack: cannot pack value of type '{t}'"
+
+pub fn pack_bytes(val) -> list:
+    let buf = bytes.buf_new()
+    try:
+        pack_value(buf, val, 0)
+    catch e:
+        bytes.buf_free(buf)
+        raise e
+    let out = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return out

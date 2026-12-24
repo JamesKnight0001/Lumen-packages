@@ -1,0 +1,22 @@
+[package]
+name = "imgui"
+version = "0.1.0"
+description = "Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b with font atlas (stb_rect_pack + stb_truetype), widgets, and software BMP/PNG renderer"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
+files = [
+    "src/lib.lm",
+    "src/types.lm",
+    "src/draw.lm",
+    "src/font.lm",
+    "src/context.lm",
+    "src/windows.lm",
+    "src/widgets.lm",
+    "src/render.lm",
+]
+
+[dependencies]
+stb_rect_pack = { path = "../stb_rect_pack" }
+stb_truetype = { path = "../stb_truetype" }

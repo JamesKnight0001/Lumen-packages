@@ -1,0 +1,11 @@
+[package]
+name = "msgpack"
+version = "0.1.0"
+description = "Pure Lumen MessagePack binary serializer and deserializer ported from msgpack-python v1.2.4"
+license = "Apache-2.0"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["msgpack", "binary", "serialization", "rpc"]
+files = ["src/lib.lm", "src/packer.lm", "src/unpacker.lm"]
+
+[dependencies]

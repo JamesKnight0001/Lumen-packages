@@ -1,0 +1,110 @@
+import bytes
+import redis
+
+@test
+fn test_upstream_wire_encoding():
+    # Exact hex vectors from redis/redis-py v7.4.1 (f93955c152f29aaef2a83563dac431dd6633b61d)
+    assert(bytes.to_hex(redis.pack_command(["SET", "greeting", "hello world", "EX", 60])) == "2a350d0a24330d0a5345540d0a24380d0a6772656574696e670d0a2431310d0a68656c6c6f20776f726c640d0a24320d0a45580d0a24320d0a36300d0a")
+    assert(bytes.to_hex(redis.pack_command(["HSET", "user:1", "name", "Ada", "score", 42])) == "2a360d0a24340d0a485345540d0a24360d0a757365723a310d0a24340d0a6e616d650d0a24330d0a4164610d0a24350d0a73636f72650d0a24320d0a34320d0a")
+    assert(bytes.to_hex(redis.pack_command(["MGET", "a", "b", "c"])) == "2a340d0a24340d0a4d4745540d0a24310d0a610d0a24310d0a620d0a24310d0a630d0a")
+    assert(bytes.to_hex(redis.pack_command(["PING"])) == "2a310d0a24340d0a50494e470d0a")
+
+@test
+fn test_resp2_and_resp3_decoding():
+    assert(redis.parse_response(bytes.from_str("+PONG\r\n"))["value"] == "PONG")
+    assert(redis.parse_response(bytes.from_str(":-42\r\n"))["value"] == -42)
+    assert(redis.parse_response(bytes.from_str("$5\r\nhello\r\n"))["value"] == "hello")
+    assert(redis.parse_response(bytes.from_str("$-1\r\n"))["value"] == nil)
+    assert(redis.parse_response(bytes.from_str("*-1\r\n"))["value"] == nil)
+    assert(redis.parse_response(bytes.from_str("_\r\n"))["value"] == nil)
+    assert(redis.parse_response(bytes.from_str("#t\r\n"))["value"] == true)
+    assert(redis.parse_response(bytes.from_str("#f\r\n"))["value"] == false)
+    assert(redis.parse_response(bytes.from_str(",3.25\r\n"))["value"] == 3.25)
+    assert(redis.parse_response(bytes.from_str("(999999999999999999999\r\n"))["value"] == "999999999999999999999")
+    assert(redis.parse_response(bytes.from_str("=9\r\ntxt:hello\r\n"))["value"] == "hello")
+
+    let err = redis.parse_response(bytes.from_str("-ERR bad cmd\r\n"))
+    assert(err["is_error"] and err["value"]["error"] == "ERR bad cmd")
+
+    let arr = redis.parse_response(bytes.from_str("*3\r\n$3\r\nfoo\r\n:7\r\n$-1\r\n"))["value"]
+    assert(len(arr) == 3 and arr[0] == "foo" and arr[1] == 7 and arr[2] == nil)
+
+    let mp = redis.parse_response(bytes.from_str("%2\r\n$1\r\na\r\n:1\r\n$1\r\nb\r\n#t\r\n"))["value"]
+    assert(mp["a"] == 1 and mp["b"] == true)
+
+@test
+fn test_mock_client_and_pipeline():
+    let calls = []
+    fn fake_server(payload: list) -> list:
+        let reqs = redis.parse_all(payload)
+        calls.push(len(reqs))
+        let out = ""
+        for r in reqs:
+            let cmd = r["value"][0]
+            if cmd == "PING":
+                out = out + "+PONG\r\n"
+            elif cmd == "SET":
+                out = out + "+OK\r\n"
+            elif cmd == "GET":
+                out = out + "$5\r\nworld\r\n"
+            elif cmd == "HGETALL":
+                out = out + "*4\r\n$4\r\nname\r\n$3\r\nAda\r\n$4\r\nrole\r\n$3\r\ndev\r\n"
+            elif cmd == "ERRTEST":
+                out = out + "-ERR boom\r\n"
+            else:
+                out = out + ":1\r\n"
+        return bytes.from_str(out)
+
+    let c = redis.connect_mock(fake_server)
+    assert(redis.ping(c) == "PONG")
+    assert(redis.set_ex(c, "hello", "world", 30) == "OK")
+    assert(redis.get(c, "hello") == "world")
+    let h = redis.hgetall(c, "user:1")
+    assert(h["name"] == "Ada" and h["role"] == "dev")
+    let pipe = redis.pipeline(c, [["PING"], ["INCR", "n"], ["GET", "hello"]])
+    assert(len(pipe) == 3 and pipe[0] == "PONG" and pipe[1] == 1 and pipe[2] == "world")
+
+    let got_err = false
+    try:
+        redis.execute_command(c, ["ERRTEST"])
+    catch e:
+        got_err = true
+    assert(got_err)
+    redis.close(c)
+
+@test
+fn test_large_and_hostile_inputs():
+    # 500-element array round-trip
+    let s = "*500\r\n"
+    for i in 0..500:
+        s = s + ":" + str(i) + "\r\n"
+    let big = redis.parse_response(bytes.from_str(s))["value"]
+    assert(len(big) == 500 and big[0] == 0 and big[499] == 499)
+
+    let bad_empty = false
+    try:
+        redis.parse_response([])
+    catch e:
+        bad_empty = true
+    assert(bad_empty)
+
+    let bad_trunc = false
+    try:
+        redis.parse_response(bytes.from_str("$10\r\nabc\r\n"))
+    catch e:
+        bad_trunc = true
+    assert(bad_trunc)
+
+    let bad_prefix = false
+    try:
+        redis.parse_response(bytes.from_str("?wat\r\n"))
+    catch e:
+        bad_prefix = true
+    assert(bad_prefix)
+
+    let bad_port = false
+    try:
+        redis.connect("127.0.0.1", 0)
+    catch e:
+        bad_port = true
+    assert(bad_port)

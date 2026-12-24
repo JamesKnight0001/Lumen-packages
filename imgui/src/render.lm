@@ -1,0 +1,323 @@
+import bytes
+import compress
+import crypto
+import .types
+
+const MAX_FB_DIM = 4096
+
+pub fn framebuffer_new(width: i64, height: i64, clear_col: i64) -> map:
+    if width <= 0 or height <= 0 or width > MAX_FB_DIM or height > MAX_FB_DIM:
+        raise "imgui: invalid framebuffer dimensions"
+    let r = clear_col & 255
+    let g = (clear_col >> 8) & 255
+    let b = (clear_col >> 16) & 255
+    let a = (clear_col >> 24) & 255
+    let pixels = []
+    let n = width * height
+    for _ in 0..n:
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    return {"width": width, "height": height, "pixels": pixels}
+
+pub fn framebuffer_clear(fb: map, col: i64):
+    let r = col & 255
+    let g = (col >> 8) & 255
+    let b = (col >> 16) & 255
+    let a = (col >> 24) & 255
+    let px = fb["pixels"]
+    let n = fb["width"] * fb["height"]
+    for i in 0..n:
+        let off = i * 4
+        px[off] = r
+        px[off + 1] = g
+        px[off + 2] = b
+        px[off + 3] = a
+
+fn blend_pixel(px: list, off: i64, sr, sg, sb, sa):
+    if sa <= 0.0:
+        return
+    if sa >= 254.5:
+        px[off] = types.clamp_i(int(sr + 0.5), 0, 255)
+        px[off + 1] = types.clamp_i(int(sg + 0.5), 0, 255)
+        px[off + 2] = types.clamp_i(int(sb + 0.5), 0, 255)
+        px[off + 3] = 255
+        return
+    let a = sa / 255.0
+    let inv = 1.0 - a
+    px[off] = types.clamp_i(int(sr * a + float(px[off]) * inv + 0.5), 0, 255)
+    px[off + 1] = types.clamp_i(int(sg * a + float(px[off + 1]) * inv + 0.5), 0, 255)
+    px[off + 2] = types.clamp_i(int(sb * a + float(px[off + 2]) * inv + 0.5), 0, 255)
+    let da = float(px[off + 3]) / 255.0
+    let out_a = a + da * inv
+    px[off + 3] = types.clamp_i(int(out_a * 255.0 + 0.5), 0, 255)
+
+fn edge(ax, ay, bx, by, px, py) -> f64:
+    return (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+
+fn raster_tri(fb: map, atlas: map, clip: map, v0: list, v1: list, v2: list, tex_override):
+    let w = fb["width"]
+    let h = fb["height"]
+    let px = fb["pixels"]
+
+    let x0 = v0[0]
+    let y0 = v0[1]
+    let u0 = v0[2]
+    let vt0 = v0[3]
+    let c0 = v0[4]
+
+    let x1 = v1[0]
+    let y1 = v1[1]
+    let u1 = v1[2]
+    let vt1 = v1[3]
+    let c1 = v1[4]
+
+    let x2 = v2[0]
+    let y2 = v2[1]
+    let u2 = v2[2]
+    let vt2 = v2[3]
+    let c2 = v2[4]
+
+    let area = edge(x0, y0, x1, y1, x2, y2)
+    if area > -0.0001 and area < 0.0001:
+        return
+    let flip = false
+    if area < 0.0:
+        area = -area
+        flip = true
+    let inv_area = 1.0 / area
+
+    let min_x = types.min_f(x0, types.min_f(x1, x2))
+    let max_x = types.max_f(x0, types.max_f(x1, x2))
+    let min_y = types.min_f(y0, types.min_f(y1, y2))
+    let max_y = types.max_f(y0, types.max_f(y1, y2))
+
+    if min_x < clip["x0"]:
+        min_x = clip["x0"]
+    if min_y < clip["y0"]:
+        min_y = clip["y0"]
+    if max_x > clip["x1"]:
+        max_x = clip["x1"]
+    if max_y > clip["y1"]:
+        max_y = clip["y1"]
+
+    let ix0 = types.clamp_i(int(min_x), 0, w)
+    let iy0 = types.clamp_i(int(min_y), 0, h)
+    let ix1 = types.clamp_i(int(max_x + 0.9999), 0, w)
+    let iy1 = types.clamp_i(int(max_y + 0.9999), 0, h)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return
+
+    let tw = atlas["width"]
+    let th = atlas["height"]
+    let tpx = atlas["rgba"]
+    if tex_override != nil:
+        tw = tex_override["width"]
+        th = tex_override["height"]
+        tpx = tex_override["rgba"]
+
+    let r0 = float(c0 & 255)
+    let g0 = float((c0 >> 8) & 255)
+    let b0 = float((c0 >> 16) & 255)
+    let a0 = float((c0 >> 24) & 255)
+    let r1 = float(c1 & 255)
+    let g1 = float((c1 >> 8) & 255)
+    let b1 = float((c1 >> 16) & 255)
+    let a1 = float((c1 >> 24) & 255)
+    let r2 = float(c2 & 255)
+    let g2 = float((c2 >> 8) & 255)
+    let b2 = float((c2 >> 16) & 255)
+    let a2 = float((c2 >> 24) & 255)
+
+    # Fast path for solid flat-color rectangles/shapes using white pixel UV
+    let flat_white = (tex_override == nil) and (c0 == c1 and c1 == c2) and (u0 == u1 and u1 == u2 and vt0 == vt1 and vt1 == vt2)
+    let wu = atlas["white_u"]
+    let wv = atlas["white_v"]
+    let is_solid = flat_white and (u0 - wu > -0.001 and u0 - wu < 0.001) and (vt0 - wv > -0.001 and vt0 - wv < 0.001)
+
+    for py in iy0..iy1:
+        let sy = float(py) + 0.5
+        for pxx in ix0..ix1:
+            let sx = float(pxx) + 0.5
+            let w0 = edge(x1, y1, x2, y2, sx, sy)
+            let w1 = edge(x2, y2, x0, y0, sx, sy)
+            let w2 = edge(x0, y0, x1, y1, sx, sy)
+            if flip:
+                w0 = -w0
+                w1 = -w1
+                w2 = -w2
+            if w0 >= -0.0001 and w1 >= -0.0001 and w2 >= -0.0001:
+                let off = (py * w + pxx) * 4
+                if is_solid:
+                    blend_pixel(px, off, r0, g0, b0, a0)
+                else:
+                    let b_0 = w0 * inv_area
+                    let b_1 = w1 * inv_area
+                    let b_2 = w2 * inv_area
+                    let sr = r0 * b_0 + r1 * b_1 + r2 * b_2
+                    let sg = g0 * b_0 + g1 * b_1 + g2 * b_2
+                    let sb = b0 * b_0 + b1 * b_1 + b2 * b_2
+                    let sa = a0 * b_0 + a1 * b_1 + a2 * b_2
+                    let u = u0 * b_0 + u1 * b_1 + u2 * b_2
+                    let v = vt0 * b_0 + vt1 * b_1 + vt2 * b_2
+                    let tx = types.clamp_i(int(u * float(tw)), 0, tw - 1)
+                    let ty = types.clamp_i(int(v * float(th)), 0, th - 1)
+                    let toff = (ty * tw + tx) * 4
+                    sr = sr * (float(tpx[toff]) / 255.0)
+                    sg = sg * (float(tpx[toff + 1]) / 255.0)
+                    sb = sb * (float(tpx[toff + 2]) / 255.0)
+                    sa = sa * (float(tpx[toff + 3]) / 255.0)
+                    blend_pixel(px, off, sr, sg, sb, sa)
+
+pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures):
+    if not draw_data["valid"]:
+        return
+    for dl in draw_data["cmd_lists"]:
+        let vtx = dl["vtx"]
+        let idx = dl["idx"]
+        for cmd in dl["cmds"]:
+            let tex_id = cmd["tex_id"]
+            let tex_ov = nil
+            if tex_id != 0 and textures != nil:
+                let tk = str(tex_id)
+                if textures.has(tk):
+                    tex_ov = textures[tk]
+            let clip = cmd["clip_rect"]
+            let start = cmd["idx_offset"]
+            let count = cmd["elem_count"]
+            let i = 0
+            while i + 2 < count:
+                let a = idx[start + i]
+                let b = idx[start + i + 1]
+                let c = idx[start + i + 2]
+                raster_tri(fb, atlas, clip, vtx[a], vtx[b], vtx[c], tex_ov)
+                i = i + 3
+
+fn push_u32_le(buf, v: i64):
+    bytes.buf_push(buf, v & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 24) & 255)
+
+fn push_u16_le(buf, v: i64):
+    bytes.buf_push(buf, v & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+
+fn push_u32_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 24) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+pub fn to_bmp(fb: map) -> list:
+    let w = fb["width"]
+    let h = fb["height"]
+    let px = fb["pixels"]
+    let row_stride = ((w * 3 + 3) / 4) * 4
+    let img_size = row_stride * h
+    let file_size = 54 + img_size
+    let buf = bytes.buf_new()
+    # BMP header (14 bytes)
+    bytes.buf_push(buf, 66) # 'B'
+    bytes.buf_push(buf, 77) # 'M'
+    push_u32_le(buf, file_size)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 54)
+    # DIB BITMAPINFOHEADER (40 bytes)
+    push_u32_le(buf, 40)
+    push_u32_le(buf, w)
+    push_u32_le(buf, h)
+    push_u16_le(buf, 1)
+    push_u16_le(buf, 24)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, img_size)
+    push_u32_le(buf, 2835)
+    push_u32_le(buf, 2835)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 0)
+    # Bottom-up BGR rows
+    let pad = row_stride - w * 3
+    let y = h - 1
+    while y >= 0:
+        let row_off = y * w * 4
+        for x in 0..w:
+            let off = row_off + x * 4
+            bytes.buf_push(buf, px[off + 2]) # B
+            bytes.buf_push(buf, px[off + 1]) # G
+            bytes.buf_push(buf, px[off])     # R
+        for _ in 0..pad:
+            bytes.buf_push(buf, 0)
+        y = y - 1
+    let out = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return out
+
+fn png_chunk(out_buf, tag: str, data: list):
+    let n = len(data)
+    push_u32_be(out_buf, n)
+    let crc_buf = bytes.buf_new()
+    let tb = bytes.from_str(tag)
+    for i in 0..4:
+        bytes.buf_push(out_buf, tb[i])
+        bytes.buf_push(crc_buf, tb[i])
+    for i in 0..n:
+        bytes.buf_push(out_buf, data[i])
+        bytes.buf_push(crc_buf, data[i])
+    let crc_data = bytes.buf_to_bytes(crc_buf)
+    bytes.buf_free(crc_buf)
+    let crc = crypto.crc32(crc_data) & 0xFFFFFFFF
+    push_u32_be(out_buf, crc)
+
+pub fn to_png(fb: map) -> list:
+    let w = fb["width"]
+    let h = fb["height"]
+    let px = fb["pixels"]
+    # Build raw filtered scanlines (filter 0 = None, RGBA)
+    let raw_buf = bytes.buf_new()
+    for y in 0..h:
+        bytes.buf_push(raw_buf, 0)
+        let row_off = y * w * 4
+        for i in 0..(w * 4):
+            bytes.buf_push(raw_buf, px[row_off + i])
+    let raw = bytes.buf_to_bytes(raw_buf)
+    bytes.buf_free(raw_buf)
+    let zdata = compress.zlib_compress(raw)
+
+    let ihdr_buf = bytes.buf_new()
+    push_u32_be(ihdr_buf, w)
+    push_u32_be(ihdr_buf, h)
+    bytes.buf_push(ihdr_buf, 8) # bit depth
+    bytes.buf_push(ihdr_buf, 6) # RGBA
+    bytes.buf_push(ihdr_buf, 0) # compression
+    bytes.buf_push(ihdr_buf, 0) # filter
+    bytes.buf_push(ihdr_buf, 0) # interlace
+    let ihdr = bytes.buf_to_bytes(ihdr_buf)
+    bytes.buf_free(ihdr_buf)
+
+    let out = bytes.buf_new()
+    let sig = [137, 80, 78, 71, 13, 10, 26, 10]
+    for i in 0..8:
+        bytes.buf_push(out, sig[i])
+    png_chunk(out, "IHDR", ihdr)
+    png_chunk(out, "IDAT", zdata)
+    png_chunk(out, "IEND", [])
+    let res = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return res
+
+pub fn framebuffer_fnv1a(fb: map) -> i64:
+    let px = fb["pixels"]
+    let h = 2166136261
+    for i in 0..len(px):
+        h = ((h ^ px[i]) * 16777619) & 0xFFFFFFFF
+    return h
+
+pub fn get_pixel(fb: map, x: i64, y: i64) -> i64:
+    let w = fb["width"]
+    let h = fb["height"]
+    if x < 0 or y < 0 or x >= w or y >= h:
+        return 0
+    let off = (y * w + x) * 4
+    let px = fb["pixels"]
+    return types.col32(px[off], px[off + 1], px[off + 2], px[off + 3])

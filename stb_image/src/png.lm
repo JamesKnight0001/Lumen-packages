@@ -1,0 +1,231 @@
+# png.lm — Pure Lumen PNG decoder (color types 0, 2, 3+tRNS, 4, 6; bit depths 1, 2, 4, 8)
+# Ported from nothings/stb stb_image.h v2.34 (commit 21866938dc8288aec83f31bb02e655a0d3847cd7).
+
+import compress
+import crypto
+import bytes
+import .common
+
+pub fn is_png(data: list) -> bool:
+    if len(data) < 8:
+        return false
+    return data[0] == 137 and data[1] == 80 and data[2] == 78 and data[3] == 71 and data[4] == 13 and data[5] == 10 and data[6] == 26 and data[7] == 10
+
+fn chunk_tag(data: list, off: i64) -> str:
+    return chr(data[off] & 255) + chr(data[off + 1] & 255) + chr(data[off + 2] & 255) + chr(data[off + 3] & 255)
+
+fn color_channels(color_type: i64) -> i64:
+    if color_type == 0:
+        return 1
+    if color_type == 2:
+        return 3
+    if color_type == 3:
+        return 1
+    if color_type == 4:
+        return 2
+    if color_type == 6:
+        return 4
+    raise f"stb_image: png unsupported color type {color_type}"
+
+fn paeth(a: i64, b: i64, c: i64) -> i64:
+    let p = a + b - c
+    let pa = abs(p - a)
+    let pb = abs(p - b)
+    let pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+fn parse_chunks(data: list) -> map:
+    if not is_png(data):
+        raise "stb_image: not a valid PNG signature"
+    let n = len(data)
+    let pos = 8
+    let ihdr = nil
+    let plte = []
+    let trns = []
+    let idat_buf = bytes.buf_new()
+    let saw_iend = false
+
+    while pos + 12 <= n:
+        let length = common.read_u32_be(data, pos)
+        if length < 0 or pos + 12 + length > n:
+            bytes.buf_free(idat_buf)
+            raise "stb_image: png truncated chunk"
+        let tag = chunk_tag(data, pos + 4)
+        let body_start = pos + 8
+        let body_end = body_start + length
+        let crc_stored = common.read_u32_be(data, body_end)
+        let crc_calc = crypto.crc32(data[(pos + 4):body_end]) & 4294967295
+        if crc_stored != crc_calc:
+            bytes.buf_free(idat_buf)
+            raise f"stb_image: png CRC mismatch in chunk '{tag}'"
+
+        if tag == "IHDR":
+            if ihdr != nil or length != 13:
+                bytes.buf_free(idat_buf)
+                raise "stb_image: png invalid IHDR chunk"
+            let w = common.read_u32_be(data, body_start)
+            let h = common.read_u32_be(data, body_start + 4)
+            let depth = data[body_start + 8] & 255
+            let ctype = data[body_start + 9] & 255
+            let comp = data[body_start + 10] & 255
+            let filt = data[body_start + 11] & 255
+            let interlace = data[body_start + 12] & 255
+            common.check_dims(w, h, "png")
+            if comp != 0 or filt != 0:
+                bytes.buf_free(idat_buf)
+                raise "stb_image: png unsupported compression or filter method"
+            ihdr = {
+                "width": w,
+                "height": h,
+                "depth": depth,
+                "ctype": ctype,
+                "interlace": interlace,
+            }
+        elif tag == "PLTE":
+            plte = data[body_start:body_end]
+        elif tag == "tRNS":
+            trns = data[body_start:body_end]
+        elif tag == "IDAT":
+            bytes.buf_push_bytes(idat_buf, data[body_start:body_end])
+        elif tag == "IEND":
+            saw_iend = true
+            break
+        pos = body_end + 4
+
+    let idat = bytes.buf_to_bytes(idat_buf)
+    bytes.buf_free(idat_buf)
+    if ihdr == nil:
+        raise "stb_image: png missing IHDR chunk"
+    if not saw_iend:
+        raise "stb_image: png missing IEND chunk"
+    return {"ihdr": ihdr, "plte": plte, "trns": trns, "idat": idat}
+
+pub fn png_info(data: list) -> map:
+    if not is_png(data):
+        raise "stb_image: not a valid PNG signature"
+    common.ensure_len(data, 33, "png")
+    let w = common.read_u32_be(data, 16)
+    let h = common.read_u32_be(data, 20)
+    let ctype = data[25] & 255
+    common.check_dims(w, h, "png")
+    let ch = color_channels(ctype)
+    if ctype == 3:
+        ch = 3
+    return {"width": w, "height": h, "channels": ch}
+
+fn unfilter_scanlines(raw: list, h: i64, stride: i64, bpp: i64) -> list:
+    let expected = h * (stride + 1)
+    if len(raw) < expected:
+        raise f"stb_image: png decompressed data too short ({len(raw)} < {expected})"
+    let out = []
+    let prev = []
+    for x in 0..stride:
+        prev.push(0)
+    let rpos = 0
+    for y in 0..h:
+        let ftype = raw[rpos] & 255
+        rpos += 1
+        let cur = []
+        for x in 0..stride:
+            let v = raw[rpos + x] & 255
+            let a = 0
+            if x >= bpp:
+                a = cur[x - bpp]
+            let b = prev[x]
+            let c = 0
+            if x >= bpp:
+                c = prev[x - bpp]
+            let recon = v
+            if ftype == 0:
+                recon = v
+            elif ftype == 1:
+                recon = (v + a) & 255
+            elif ftype == 2:
+                recon = (v + b) & 255
+            elif ftype == 3:
+                recon = (v + ((a + b) >> 1)) & 255
+            elif ftype == 4:
+                recon = (v + paeth(a, b, c)) & 255
+            else:
+                raise f"stb_image: png invalid filter byte {ftype} at row {y}"
+            cur.push(recon)
+            out.push(recon)
+        prev = cur
+        rpos += stride
+    return out
+
+fn unpack_sub_byte(scan: list, w: i64, h: i64, depth: i64, stride: i64) -> list:
+    let out = []
+    let per_byte = 8 / depth
+    let mask = (1 << depth) - 1
+    let scale = 255 / mask
+    for y in 0..h:
+        let row_off = y * stride
+        for x in 0..w:
+            let b_idx = x / per_byte
+            let shift = (per_byte - 1 - (x % per_byte)) * depth
+            let sample = (scan[row_off + b_idx] >> shift) & mask
+            out.push(sample * scale)
+    return out
+
+pub fn decode_png(data: list) -> map:
+    let parsed = parse_chunks(data)
+    let ihdr = parsed["ihdr"]
+    let w = ihdr["width"]
+    let h = ihdr["height"]
+    let depth = ihdr["depth"]
+    let ctype = ihdr["ctype"]
+    if ihdr["interlace"] != 0:
+        raise "stb_image: interlaced (Adam7) PNG is not supported"
+    if depth != 1 and depth != 2 and depth != 4 and depth != 8:
+        raise f"stb_image: png unsupported bit depth {depth}"
+    if (ctype == 2 or ctype == 4 or ctype == 6) and depth != 8:
+        raise f"stb_image: png color type {ctype} requires 8-bit depth, got {depth}"
+
+    let ch = color_channels(ctype)
+    let bits_per_pixel = ch * depth
+    let stride = (w * bits_per_pixel + 7) / 8
+    let bpp = (bits_per_pixel + 7) / 8
+    let raw = compress.zlib_decompress(parsed["idat"])
+    let scan = unfilter_scanlines(raw, h, stride, bpp)
+
+    if ctype == 3:
+        let plte = parsed["plte"]
+        if len(plte) == 0 or len(plte) % 3 != 0:
+            raise "stb_image: png indexed image missing valid PLTE chunk"
+        let trns = parsed["trns"]
+        let out_c = 3
+        if len(trns) > 0:
+            out_c = 4
+        let n_entries = len(plte) / 3
+        let out = []
+        let per_byte = 8 / depth
+        let mask = (1 << depth) - 1
+        for y in 0..h:
+            let row_off = y * stride
+            for x in 0..w:
+                let idx = scan[row_off + x]
+                if depth < 8:
+                    let b_idx = x / per_byte
+                    let shift = (per_byte - 1 - (x % per_byte)) * depth
+                    idx = (scan[row_off + b_idx] >> shift) & mask
+                if idx >= n_entries:
+                    raise f"stb_image: png palette index {idx} out of bounds"
+                out.push(plte[idx * 3] & 255)
+                out.push(plte[idx * 3 + 1] & 255)
+                out.push(plte[idx * 3 + 2] & 255)
+                if out_c == 4:
+                    let a = 255
+                    if idx < len(trns):
+                        a = trns[idx] & 255
+                    out.push(a)
+        return common.make_image(w, h, out_c, out)
+
+    if ctype == 0 and depth < 8:
+        return common.make_image(w, h, 1, unpack_sub_byte(scan, w, h, depth, stride))
+
+    return common.make_image(w, h, ch, scan)

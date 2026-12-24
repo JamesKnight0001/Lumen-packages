@@ -1,0 +1,11 @@
+[package]
+name = "stb_image"
+version = "0.1.0"
+description = "Pure Lumen image decoder (PNG, BMP, TGA, PNM) ported from nothings/stb stb_image.h v2.34"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["image", "png", "bmp", "tga", "pnm", "decoder", "stb_image"]
+files = ["src/lib.lm", "src/common.lm", "src/png.lm", "src/bmp.lm", "src/tga.lm", "src/pnm.lm"]
+
+[dependencies]

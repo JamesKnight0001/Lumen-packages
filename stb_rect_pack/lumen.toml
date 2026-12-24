@@ -1,0 +1,11 @@
+[package]
+name = "stb_rect_pack"
+version = "0.1.0"
+description = "Pure Lumen skyline rectangle packer ported from nothings/stb stb_rect_pack.h v1.02"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["rect", "pack", "atlas", "skyline", "font", "stb_rect_pack"]
+files = ["src/lib.lm"]
+
+[dependencies]

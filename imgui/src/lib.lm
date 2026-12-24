@@ -1,0 +1,348 @@
+# Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b.
+# Split into:
+#   a) types, draw lists, font atlas (stb_rect_pack + stb_truetype), context/input/layout
+#   b) windows, scrolling, menus, popups, and widgets (text, button, checkbox, slider, input_text, combo, tree, table)
+#   c) software triangle rasterizer with BMP and PNG output
+
+import .types
+import .draw
+import .font
+import .context
+import .windows
+import .widgets
+import .render
+
+# Style & color constants
+pub const COL_TEXT = types.COL_TEXT
+pub const COL_TEXT_DISABLED = types.COL_TEXT_DISABLED
+pub const COL_WINDOW_BG = types.COL_WINDOW_BG
+pub const COL_BUTTON = types.COL_BUTTON
+pub const COL_BUTTON_HOVERED = types.COL_BUTTON_HOVERED
+pub const COL_BUTTON_ACTIVE = types.COL_BUTTON_ACTIVE
+pub const COL_FRAME_BG = types.COL_FRAME_BG
+pub const COL_HEADER = types.COL_HEADER
+
+pub const WIN_NONE = types.WIN_NONE
+pub const WIN_NO_TITLE_BAR = types.WIN_NO_TITLE_BAR
+pub const WIN_NO_RESIZE = types.WIN_NO_RESIZE
+pub const WIN_NO_MOVE = types.WIN_NO_MOVE
+pub const WIN_NO_SCROLLBAR = types.WIN_NO_SCROLLBAR
+pub const WIN_NO_COLLAPSE = types.WIN_NO_COLLAPSE
+pub const WIN_AUTO_RESIZE = types.WIN_AUTO_RESIZE
+pub const WIN_NO_BACKGROUND = types.WIN_NO_BACKGROUND
+pub const WIN_MENU_BAR = types.WIN_MENU_BAR
+
+pub const COND_ALWAYS = types.COND_ALWAYS
+pub const COND_ONCE = types.COND_ONCE
+pub const COND_FIRST_USE_EVER = types.COND_FIRST_USE_EVER
+
+pub const TREE_NONE = types.TREE_NONE
+pub const TREE_DEFAULT_OPEN = types.TREE_DEFAULT_OPEN
+pub const TREE_FRAMED = types.TREE_FRAMED
+pub const TREE_LEAF = types.TREE_LEAF
+
+pub const TABLE_NONE = types.TABLE_NONE
+pub const TABLE_ROW_BG = types.TABLE_ROW_BG
+pub const TABLE_BORDERS = types.TABLE_BORDERS
+pub const TABLE_BORDERS_H = types.TABLE_BORDERS_H
+pub const TABLE_BORDERS_V = types.TABLE_BORDERS_V
+
+pub const KEY_LEFT_ARROW = types.KEY_LEFT_ARROW
+pub const KEY_RIGHT_ARROW = types.KEY_RIGHT_ARROW
+pub const KEY_HOME = types.KEY_HOME
+pub const KEY_END = types.KEY_END
+pub const KEY_DELETE = types.KEY_DELETE
+pub const KEY_BACKSPACE = types.KEY_BACKSPACE
+pub const KEY_ENTER = types.KEY_ENTER
+pub const KEY_ESCAPE = types.KEY_ESCAPE
+
+pub const MOUSE_LEFT = types.MOUSE_LEFT
+pub const MOUSE_RIGHT = types.MOUSE_RIGHT
+pub const MOUSE_MIDDLE = types.MOUSE_MIDDLE
+
+pub const INPUT_NONE = types.INPUT_NONE
+pub const INPUT_READ_ONLY = types.INPUT_READ_ONLY
+pub const INPUT_PASSWORD = types.INPUT_PASSWORD
+
+# Helpers & styles
+pub fn vec2(x, y) -> map:
+    return types.vec2(x, y)
+
+pub fn vec4(x, y, z, w) -> map:
+    return types.vec4(x, y, z, w)
+
+pub fn col32(r: i64, g: i64, b: i64, a: i64) -> i64:
+    return types.col32(r, g, b, a)
+
+pub fn color_float4_to_u32(c: map) -> i64:
+    return types.color_float4_to_u32(c)
+
+pub fn hash_str(s: str, seed: i64) -> i64:
+    return types.hash_str(s, seed)
+
+pub fn style_dark() -> map:
+    return types.style_dark()
+
+pub fn style_light() -> map:
+    return types.style_light()
+
+# Font atlas
+pub fn font_atlas_new() -> map:
+    return font.font_atlas_new()
+
+pub fn add_font_default(atlas: map, pixel_scale: i64) -> i64:
+    return font.add_font_default(atlas, pixel_scale)
+
+pub fn add_font_ttf(atlas: map, ttf_bytes: list, pixel_height) -> i64:
+    return font.add_font_ttf(atlas, ttf_bytes, pixel_height)
+
+pub fn build_atlas(atlas: map) -> map:
+    return font.build_atlas(atlas)
+
+# Context & IO
+pub fn create_context() -> map:
+    return context.create_context()
+
+pub fn set_display_size(ctx: map, w, h):
+    context.set_display_size(ctx, w, h)
+
+pub fn set_style(ctx: map, style: map):
+    context.set_style(ctx, style)
+
+pub fn set_font_atlas(ctx: map, atlas: map):
+    context.set_font_atlas(ctx, atlas)
+
+pub fn set_font(ctx: map, font_id: i64):
+    context.set_font(ctx, font_id)
+
+pub fn add_mouse_pos(ctx: map, x, y):
+    context.add_mouse_pos(ctx, x, y)
+
+pub fn add_mouse_button(ctx: map, btn: i64, down: bool):
+    context.add_mouse_button(ctx, btn, down)
+
+pub fn add_mouse_wheel(ctx: map, wx, wy):
+    context.add_mouse_wheel(ctx, wx, wy)
+
+pub fn add_key_event(ctx: map, key: i64, down: bool):
+    context.add_key_event(ctx, key, down)
+
+pub fn add_input_char(ctx: map, cp: i64):
+    context.add_input_char(ctx, cp)
+
+pub fn add_input_text(ctx: map, text: str):
+    context.add_input_text(ctx, text)
+
+pub fn new_frame(ctx: map):
+    context.new_frame(ctx)
+
+pub fn end_frame(ctx: map):
+    context.end_frame(ctx)
+
+pub fn render(ctx: map) -> map:
+    return context.render(ctx)
+
+# Layout & IDs
+pub fn same_line(ctx: map):
+    context.same_line(ctx, 0.0, -1.0)
+
+pub fn spacing(ctx: map):
+    context.spacing(ctx)
+
+pub fn new_line(ctx: map):
+    context.new_line(ctx)
+
+pub fn dummy(ctx: map, w, h):
+    context.dummy(ctx, w, h)
+
+pub fn indent(ctx: map):
+    context.indent(ctx, 0.0)
+
+pub fn unindent(ctx: map):
+    context.unindent(ctx, 0.0)
+
+pub fn separator(ctx: map):
+    context.separator(ctx)
+
+pub fn push_id(ctx: map, s: str):
+    context.push_id(ctx, s)
+
+pub fn pop_id(ctx: map):
+    context.pop_id(ctx)
+
+pub fn push_style_color(ctx: map, col_idx: i64, col_vec4: map):
+    context.push_style_color(ctx, col_idx, col_vec4)
+
+pub fn pop_style_color(ctx: map, count: i64):
+    context.pop_style_color(ctx, count)
+
+pub fn push_item_width(ctx: map, w):
+    context.push_item_width(ctx, w)
+
+pub fn pop_item_width(ctx: map):
+    context.pop_item_width(ctx)
+
+pub fn is_item_hovered(ctx: map) -> bool:
+    return context.is_item_hovered(ctx)
+
+pub fn is_item_active(ctx: map) -> bool:
+    return context.is_item_active(ctx)
+
+# Windows, menus, popups, scrolling
+pub fn set_next_window_pos(ctx: map, x, y, cond: i64):
+    windows.set_next_window_pos(ctx, x, y, cond)
+
+pub fn set_next_window_size(ctx: map, w, h, cond: i64):
+    windows.set_next_window_size(ctx, w, h, cond)
+
+pub fn begin_window(ctx: map, name: str, flags: i64) -> bool:
+    return windows.begin_window(ctx, name, flags)
+
+pub fn end_window(ctx: map):
+    windows.end_window(ctx)
+
+pub fn begin_child(ctx: map, str_id: str, w, h, border: bool, flags: i64) -> bool:
+    return windows.begin_child(ctx, str_id, w, h, border, flags)
+
+pub fn end_child(ctx: map):
+    windows.end_child(ctx)
+
+pub fn set_scroll_y(ctx: map, scroll_y):
+    windows.set_scroll_y(ctx, scroll_y)
+
+pub fn get_scroll_y(ctx: map) -> f64:
+    return windows.get_scroll_y(ctx)
+
+pub fn get_scroll_max_y(ctx: map) -> f64:
+    return windows.get_scroll_max_y(ctx)
+
+pub fn begin_menu_bar(ctx: map) -> bool:
+    return windows.begin_menu_bar(ctx)
+
+pub fn end_menu_bar(ctx: map):
+    windows.end_menu_bar(ctx)
+
+pub fn begin_menu(ctx: map, label: str) -> bool:
+    return windows.begin_menu(ctx, label)
+
+pub fn end_menu(ctx: map):
+    windows.end_menu(ctx)
+
+pub fn menu_item(ctx: map, label: str, shortcut: str, selected: bool) -> bool:
+    return windows.menu_item(ctx, label, shortcut, selected)
+
+pub fn open_popup(ctx: map, str_id: str):
+    windows.open_popup(ctx, str_id)
+
+pub fn begin_popup(ctx: map, str_id: str) -> bool:
+    return windows.begin_popup(ctx, str_id)
+
+pub fn end_popup(ctx: map):
+    windows.end_popup(ctx)
+
+# Widgets
+pub fn text(ctx: map, label: str):
+    widgets.text(ctx, label)
+
+pub fn text_colored(ctx: map, col_vec4: map, label: str):
+    widgets.text_colored(ctx, col_vec4, label)
+
+pub fn text_disabled(ctx: map, label: str):
+    widgets.text_disabled(ctx, label)
+
+pub fn bullet_text(ctx: map, label: str):
+    widgets.bullet_text(ctx, label)
+
+pub fn button(ctx: map, label: str) -> bool:
+    return widgets.button(ctx, label)
+
+pub fn button_ex(ctx: map, label: str, w, h) -> bool:
+    return widgets.button_ex(ctx, label, w, h)
+
+pub fn small_button(ctx: map, label: str) -> bool:
+    return widgets.small_button(ctx, label)
+
+pub fn invisible_button(ctx: map, str_id: str, w, h) -> bool:
+    return widgets.invisible_button(ctx, str_id, w, h)
+
+pub fn checkbox(ctx: map, label: str, value: bool) -> map:
+    return widgets.checkbox(ctx, label, value)
+
+pub fn radio_button(ctx: map, label: str, active: bool) -> bool:
+    return widgets.radio_button(ctx, label, active)
+
+pub fn selectable(ctx: map, label: str, selected: bool) -> bool:
+    return widgets.selectable(ctx, label, selected)
+
+pub fn slider_float(ctx: map, label: str, value, v_min, v_max) -> map:
+    return widgets.slider_float(ctx, label, value, v_min, v_max)
+
+pub fn slider_int(ctx: map, label: str, value: i64, v_min: i64, v_max: i64) -> map:
+    return widgets.slider_int(ctx, label, value, v_min, v_max)
+
+pub fn progress_bar(ctx: map, fraction, overlay: str):
+    widgets.progress_bar(ctx, fraction, overlay)
+
+pub fn input_text(ctx: map, label: str, value: str, max_len: i64, flags: i64) -> map:
+    return widgets.input_text(ctx, label, value, max_len, flags)
+
+pub fn begin_combo(ctx: map, label: str, preview: str) -> bool:
+    return widgets.begin_combo(ctx, label, preview)
+
+pub fn end_combo(ctx: map):
+    widgets.end_combo(ctx)
+
+pub fn combo(ctx: map, label: str, current_idx: i64, items: list) -> map:
+    return widgets.combo(ctx, label, current_idx, items)
+
+pub fn tree_node(ctx: map, label: str) -> bool:
+    return widgets.tree_node(ctx, label)
+
+pub fn tree_node_ex(ctx: map, label: str, flags: i64) -> bool:
+    return widgets.tree_node_ex(ctx, label, flags)
+
+pub fn tree_pop(ctx: map):
+    widgets.tree_pop(ctx)
+
+pub fn collapsing_header(ctx: map, label: str) -> bool:
+    return widgets.collapsing_header(ctx, label)
+
+pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool:
+    return widgets.begin_table(ctx, str_id, column_count, flags)
+
+pub fn table_setup_column(ctx: map, label: str):
+    widgets.table_setup_column(ctx, label)
+
+pub fn table_headers_row(ctx: map):
+    widgets.table_headers_row(ctx)
+
+pub fn table_next_row(ctx: map):
+    widgets.table_next_row(ctx)
+
+pub fn table_next_column(ctx: map) -> bool:
+    return widgets.table_next_column(ctx)
+
+pub fn table_set_column_index(ctx: map, col_idx: i64) -> bool:
+    return widgets.table_set_column_index(ctx, col_idx)
+
+pub fn end_table(ctx: map):
+    widgets.end_table(ctx)
+
+# Software renderer
+pub fn framebuffer_new(w: i64, h: i64, clear_col: i64) -> map:
+    return render.framebuffer_new(w, h, clear_col)
+
+pub fn render_draw_data(fb: map, draw_data: map, atlas: map, textures):
+    render.render_draw_data(fb, draw_data, atlas, textures)
+
+pub fn to_bmp(fb: map) -> list:
+    return render.to_bmp(fb)
+
+pub fn to_png(fb: map) -> list:
+    return render.to_png(fb)
+
+pub fn framebuffer_fnv1a(fb: map) -> i64:
+    return render.framebuffer_fnv1a(fb)
+
+pub fn get_pixel(fb: map, x: i64, y: i64) -> i64:
+    return render.get_pixel(fb, x, y)

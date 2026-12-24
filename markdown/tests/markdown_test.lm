@@ -1,0 +1,88 @@
+import markdown
+import bytes
+
+fn check_eq(label: str, got: str, exp: str):
+    if got != exp:
+        raise f"markdown mismatch [{label}]:\n  got: {got}\n  exp: {exp}"
+
+# Expected HTML outputs below were generated directly by compiled cmark 0.31.2
+# (commit eec0eeba6d31189fd828314576494566d539b1e3) using original test inputs.
+
+@test
+fn test_empty_and_headings_and_hr():
+    check_eq("empty", markdown.to_html(""), "")
+    check_eq("ws_only", markdown.to_html("   \n\n  "), "")
+    check_eq("atx", markdown.to_html("# H1\n\n## H2 ##\n\n###### H6\n"), "<h1>H1</h1>\n<h2>H2</h2>\n<h6>H6</h6>\n")
+    check_eq("setext", markdown.to_html("Title\n=====\n\nSub\n---\n"), "<h1>Title</h1>\n<h2>Sub</h2>\n")
+    check_eq("hr", markdown.to_html("***\n\n---\n\n___\n"), "<hr />\n<hr />\n<hr />\n")
+
+@test
+fn test_code_and_quotes():
+    check_eq("fenced", markdown.to_html("```python\nprint(1)\n```\n"), "<pre><code class=\"language-python\">print(1)\n</code></pre>\n")
+    check_eq("indented", markdown.to_html("    a < b\n    c & d\n"), "<pre><code>a &lt; b\nc &amp; d\n</code></pre>\n")
+    check_eq("quote", markdown.to_html("> outer\n>\n> > inner\n"), "<blockquote>\n<p>outer</p>\n<blockquote>\n<p>inner</p>\n</blockquote>\n</blockquote>\n")
+
+@test
+fn test_lists():
+    check_eq("ul_tight", markdown.to_html("- a\n- b\n- c\n"), "<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n</ul>\n")
+    check_eq("ul_loose", markdown.to_html("- a\n\n- b\n"), "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n")
+    check_eq("ol_start", markdown.to_html("3. three\n4. four\n"), "<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n")
+    check_eq("nested_list", markdown.to_html("- one\n  - two\n- three\n"), "<ul>\n<li>one\n<ul>\n<li>two</li>\n</ul>\n</li>\n<li>three</li>\n</ul>\n")
+
+@test
+fn test_inlines_links_and_entities():
+    check_eq("emph_strong", markdown.to_html("*em* **strong** ***both*** _u_ foo_bar_baz\n"), "<p><em>em</em> <strong>strong</strong> <em><strong>both</strong></em> <em>u</em> foo_bar_baz</p>\n")
+    check_eq("code_span", markdown.to_html("`a` `` `b` `` `` foo ``\n"), "<p><code>a</code> <code>`b`</code> <code>foo</code></p>\n")
+    check_eq("link_inline_bad", markdown.to_html("[hi](https://example.com/a b \"t\")\n"), "<p>[hi](https://example.com/a b &quot;t&quot;)</p>\n")
+    check_eq("link_inline_sp", markdown.to_html("[hi](<https://example.com/a b> \"t\")\n"), "<p><a href=\"https://example.com/a%20b\" title=\"t\">hi</a></p>\n")
+    check_eq("link_ref", markdown.to_html("[go][r]\n\n[r]: https://example.org \"Ref\"\n"), "<p><a href=\"https://example.org\" title=\"Ref\">go</a></p>\n")
+    check_eq("image", markdown.to_html("![alt *text*](img.png \"pic\")\n"), "<p><img src=\"img.png\" alt=\"alt text\" title=\"pic\" /></p>\n")
+    check_eq("autolink", markdown.to_html("<https://example.com> and <a@b.com>\n"), "<p><a href=\"https://example.com\">https://example.com</a> and <a href=\"mailto:a@b.com\">a@b.com</a></p>\n")
+    check_eq("escapes", markdown.to_html("\\*not em\\* \\# hash\n"), "<p>*not em* # hash</p>\n")
+    check_eq("breaks", markdown.to_html("a  \nb\nc\\\nd\ne\nf\n"), "<p>a<br />\nb\nc<br />\nd\ne\nf</p>\n")
+    check_eq("entities", markdown.to_html("&amp; &copy; &#65; &#x1F600;\n"), "<p>&amp; © A 😀</p>\n")
+
+@test
+fn test_safety_and_normalization():
+    check_eq("safe_html", markdown.to_html("<script>alert(1)</script>\n\ninline <b>hi</b>\n"), "<!-- raw HTML omitted -->\n<p>inline <!-- raw HTML omitted -->hi<!-- raw HTML omitted --></p>\n")
+    check_eq("unsafe_html", markdown.to_html_unsafe("<script>alert(1)</script>\n\ninline <b>hi</b>\n"), "<script>alert(1)</script>\n<p>inline <b>hi</b></p>\n")
+    check_eq("safe_js_url", markdown.to_html("[x](javascript:alert(1))\n"), "<p><a href=\"\">x</a></p>\n")
+    check_eq("crlf", markdown.to_html("# One\r\n\r\nTwo\r\n"), "<h1>One</h1>\n<p>Two</p>\n")
+    let buf = bytes.buf_new()
+    bytes.buf_push(buf, 239)
+    bytes.buf_push(buf, 191)
+    bytes.buf_push(buf, 189)
+    let fffd = bytes.to_str(bytes.buf_to_bytes(buf))
+    bytes.buf_free(buf)
+    check_eq("nul", markdown.to_html("a" + chr(0) + "b\n"), "<p>a" + fffd + "b</p>\n")
+
+@test
+fn test_large_document():
+    let parts = []
+    for i in 0..500:
+        parts.push(f"## Section {i}\n\nParagraph with *emph* and **strong** item {i}.\n\n- a\n- b\n")
+    let doc = "\n".join(parts)
+    let html = markdown.to_html(doc)
+    assert(html.starts_with("<h2>Section 0</h2>\n"))
+    assert(html.contains("<h2>Section 499</h2>\n"))
+    assert(html.contains("<li>b</li>\n"))
+
+@test
+fn test_hostile_and_pathological():
+    let failed = false
+    try:
+        markdown.to_html("> ".repeat(100) + "deep")
+    catch e:
+        failed = true
+    assert(failed)
+
+    let r0 = markdown.to_html("*".repeat(2000))
+    assert(r0 == "<hr />\n")
+    let r1 = markdown.to_html("x " + "*".repeat(2000))
+    assert(len(r1) >= 2000)
+    let r2 = markdown.to_html("[".repeat(2000))
+    assert(len(r2) >= 2000)
+    let r3 = markdown.to_html("x " + "`".repeat(2000))
+    assert(len(r3) >= 2000)
+    let r4 = markdown.to_html("`".repeat(2000))
+    assert(r4 == "<pre><code></code></pre>\n")

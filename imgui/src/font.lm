@@ -1,0 +1,385 @@
+import bytes
+import stb_rect_pack as rp
+import stb_truetype as tt
+import .draw
+
+# Built-in crisp 5x7 ASCII bitmap font (codes 32..126), each glyph = 7 rows of 5-bit masks
+fn builtin_font_table() -> list:
+    return [
+    [0,0,0,0,0,0,0],
+    [4,4,4,4,4,0,4],
+    [10,10,10,0,0,0,0],
+    [10,10,31,10,31,10,10],
+    [4,15,20,14,5,30,4],
+    [24,25,2,4,8,19,3],
+    [12,18,20,8,21,18,13],
+    [4,4,8,0,0,0,0],
+    [2,4,8,8,8,4,2],
+    [8,4,2,2,2,4,8],
+    [0,4,21,14,21,4,0],
+    [0,4,4,31,4,4,0],
+    [0,0,0,0,12,4,8],
+    [0,0,0,31,0,0,0],
+    [0,0,0,0,0,12,12],
+    [0,1,2,4,8,16,0],
+    [14,17,19,21,25,17,14],
+    [4,12,4,4,4,4,14],
+    [14,17,1,2,4,8,31],
+    [31,2,4,2,1,17,14],
+    [2,6,10,18,31,2,2],
+    [31,16,30,1,1,17,14],
+    [6,8,16,30,17,17,14],
+    [31,1,2,4,8,8,8],
+    [14,17,17,14,17,17,14],
+    [14,17,17,15,1,2,12],
+    [0,12,12,0,12,12,0],
+    [0,12,12,0,12,4,8],
+    [2,4,8,16,8,4,2],
+    [0,0,31,0,31,0,0],
+    [8,4,2,1,2,4,8],
+    [14,17,1,2,4,0,4],
+    [14,17,1,13,21,21,14],
+    [14,17,17,31,17,17,17],
+    [30,17,17,30,17,17,30],
+    [14,17,16,16,16,17,14],
+    [28,18,17,17,17,18,28],
+    [31,16,16,30,16,16,31],
+    [31,16,16,30,16,16,16],
+    [14,17,16,23,17,17,15],
+    [17,17,17,31,17,17,17],
+    [14,4,4,4,4,4,14],
+    [7,2,2,2,2,18,12],
+    [17,18,20,24,20,18,17],
+    [16,16,16,16,16,16,31],
+    [17,27,21,21,17,17,17],
+    [17,17,25,21,19,17,17],
+    [14,17,17,17,17,17,14],
+    [30,17,17,30,16,16,16],
+    [14,17,17,17,21,18,13],
+    [30,17,17,30,20,18,17],
+    [15,16,16,14,1,1,30],
+    [31,4,4,4,4,4,4],
+    [17,17,17,17,17,17,14],
+    [17,17,17,17,17,10,4],
+    [17,17,17,21,21,21,10],
+    [17,17,10,4,10,17,17],
+    [17,17,10,4,4,4,4],
+    [31,1,2,4,8,16,31],
+    [14,8,8,8,8,8,14],
+    [0,16,8,4,2,1,0],
+    [14,2,2,2,2,2,14],
+    [4,10,17,0,0,0,0],
+    [0,0,0,0,0,0,31],
+    [8,4,2,0,0,0,0],
+    [0,0,14,1,15,17,15],
+    [16,16,22,25,17,17,30],
+    [0,0,14,16,16,17,14],
+    [1,1,13,19,17,17,15],
+    [0,0,14,17,31,16,14],
+    [6,9,8,28,8,8,8],
+    [0,15,17,17,15,1,14],
+    [16,16,22,25,17,17,17],
+    [4,0,12,4,4,4,14],
+    [2,0,6,2,2,18,12],
+    [16,16,18,20,24,20,18],
+    [12,4,4,4,4,4,14],
+    [0,0,26,21,21,17,17],
+    [0,0,22,25,17,17,17],
+    [0,0,14,17,17,17,14],
+    [0,0,30,17,30,16,16],
+    [0,0,13,19,15,1,1],
+    [0,0,22,25,16,16,16],
+    [0,0,15,16,14,1,30],
+    [8,8,28,8,8,9,6],
+    [0,0,17,17,17,19,13],
+    [0,0,17,17,17,10,4],
+    [0,0,17,17,21,21,10],
+    [0,0,17,10,4,10,17],
+    [0,0,17,17,15,1,14],
+    [0,0,31,2,4,8,31],
+    [2,4,4,8,4,4,2],
+    [4,4,4,4,4,4,4],
+    [8,4,4,2,4,4,8],
+    [0,0,8,21,2,0,0],
+]
+
+fn builtin_rows(table: list, cp: i64) -> list:
+    if cp >= 32 and cp <= 126:
+        return table[cp - 32]
+    return [31,17,21,21,21,17,31]
+
+pub fn font_atlas_new() -> map:
+    return {
+        "width": 0,
+        "height": 0,
+        "alpha": [],
+        "rgba": [],
+        "white_u": 0.0,
+        "white_v": 0.0,
+        "built": false,
+        "fonts": [],
+        "sources": [],
+    }
+
+pub fn add_font_default(atlas: map, pixel_scale: i64) -> i64:
+    let sc = pixel_scale
+    if sc < 1:
+        sc = 1
+    if sc > 4:
+        sc = 4
+    let id = len(atlas["sources"])
+    atlas["sources"].push({"kind": "builtin", "scale": sc})
+    atlas["built"] = false
+    return id
+
+pub fn add_font_ttf(atlas: map, ttf_bytes: list, pixel_height) -> i64:
+    let ph = float(pixel_height)
+    if ph < 4.0 or ph > 256.0:
+        raise "imgui: font pixel_height must be in 4..256"
+    let font = tt.init_font(ttf_bytes)
+    let id = len(atlas["sources"])
+    atlas["sources"].push({"kind": "ttf", "font": font, "pixel_height": ph})
+    atlas["built"] = false
+    return id
+
+pub fn build_atlas(atlas: map) -> map:
+    if len(atlas["sources"]) == 0:
+        add_font_default(atlas, 2)
+
+    # Collect glyph bitmaps across all registered font sources
+    let glyphs_raw = []
+    let rects = []
+    let fonts_meta = []
+
+    # Reserve white pixel block at index 0 (4x4 white)
+    rects.push(rp.rect(0, 5, 5))
+
+    let next_rid = 1
+    let btable = builtin_font_table()
+    for fi in 0..len(atlas["sources"]):
+        let src = atlas["sources"][fi]
+        let meta = {"font_size": 14.0, "ascent": 14.0, "descent": 0.0, "glyphs": {}, "fallback": nil}
+        if src["kind"] == "builtin":
+            let sc = src["scale"]
+            meta["font_size"] = float(8 * sc)
+            meta["ascent"] = float(7 * sc)
+            meta["descent"] = float(1 * sc)
+            for cp in 32..127:
+                let rows = builtin_rows(btable, cp)
+                let gw = 5 * sc
+                let gh = 7 * sc
+                let pix = []
+                for y in 0..7:
+                    let mask = rows[y]
+                    for sy in 0..sc:
+                        for x in 0..5:
+                            let on = ((mask >> (4 - x)) & 1) != 0
+                            let v = 0
+                            if on:
+                                v = 255
+                            for sx in 0..sc:
+                                pix.push(v)
+                let rid = next_rid
+                next_rid = next_rid + 1
+                rects.push(rp.rect(rid, gw + 1, gh + 1))
+                glyphs_raw.push({
+                    "rid": rid,
+                    "fi": fi,
+                    "cp": cp,
+                    "w": gw,
+                    "h": gh,
+                    "xoff": 0.0,
+                    "yoff": 0.0,
+                    "advance": float(6 * sc),
+                    "pixels": pix,
+                })
+        else:
+            let font = src["font"]
+            let ph = src["pixel_height"]
+            let scale = tt.scale_for_pixel_height(font, ph)
+            let vm = tt.get_font_vmetrics(font)
+            let ascent = float(vm["ascent"]) * scale
+            let descent = float(vm["descent"]) * scale
+            meta["font_size"] = ph
+            meta["ascent"] = ascent
+            meta["descent"] = -descent
+            for cp in 32..127:
+                let gi = tt.find_glyph_index(font, cp)
+                let hm = tt.get_glyph_hmetrics(font, gi)
+                let adv = float(hm["advance_width"]) * scale
+                let bmp = tt.get_glyph_bitmap(font, scale, scale, gi)
+                let gw = bmp["width"]
+                let gh = bmp["height"]
+                let rid = next_rid
+                next_rid = next_rid + 1
+                if gw > 0 and gh > 0:
+                    rects.push(rp.rect(rid, gw + 1, gh + 1))
+                glyphs_raw.push({
+                    "rid": rid,
+                    "fi": fi,
+                    "cp": cp,
+                    "w": gw,
+                    "h": gh,
+                    "xoff": float(bmp["xoff"]),
+                    "yoff": ascent + float(bmp["yoff"]),
+                    "advance": adv,
+                    "pixels": bmp["pixels"],
+                })
+        fonts_meta.push(meta)
+
+    # Pack with stb_rect_pack, growing atlas power-of-two up to 2048x2048
+    let aw = 128
+    let ah = 128
+    let packed = nil
+    let ok = false
+    while aw <= 2048 and ah <= 2048:
+        let ctx = rp.init_target(aw, ah, rp.HEURISTIC_BL)
+        if rp.pack_rects(ctx, rects):
+            packed = rects
+            ok = true
+            break
+        if aw <= ah:
+            aw = aw * 2
+        else:
+            ah = ah * 2
+    if not ok:
+        raise "imgui: font atlas overflow (>2048x2048)"
+
+    let pos_by_id = {}
+    for pr in packed:
+        pos_by_id[str(pr["id"])] = pr
+
+    let alpha = []
+    for _ in 0..(aw * ah):
+        alpha.push(0)
+
+    # Write solid white 4x4 block
+    let wp = pos_by_id["0"]
+    for dy in 0..4:
+        for dx in 0..4:
+            alpha[(wp["y"] + dy) * aw + (wp["x"] + dx)] = 255
+    let white_u = (float(wp["x"]) + 2.0) / float(aw)
+    let white_v = (float(wp["y"]) + 2.0) / float(ah)
+
+    let inv_w = 1.0 / float(aw)
+    let inv_h = 1.0 / float(ah)
+    for g in glyphs_raw:
+        let fi = g["fi"]
+        let cp = g["cp"]
+        let gw = g["w"]
+        let gh = g["h"]
+        let key = str(cp)
+        let entry = {
+            "w": float(gw),
+            "h": float(gh),
+            "xoff": g["xoff"],
+            "yoff": g["yoff"],
+            "advance": g["advance"],
+            "u0": white_u,
+            "v0": white_v,
+            "u1": white_u,
+            "v1": white_v,
+        }
+        if gw > 0 and gh > 0:
+            let pr = pos_by_id[str(g["rid"])]
+            let px = pr["x"]
+            let py = pr["y"]
+            let gp = g["pixels"]
+            for y in 0..gh:
+                let dst_row = (py + y) * aw + px
+                let src_row = y * gw
+                for x in 0..gw:
+                    alpha[dst_row + x] = gp[src_row + x]
+            entry["u0"] = float(px) * inv_w
+            entry["v0"] = float(py) * inv_h
+            entry["u1"] = float(px + gw) * inv_w
+            entry["v1"] = float(py + gh) * inv_h
+        fonts_meta[fi]["glyphs"][key] = entry
+        if cp == 63:
+            fonts_meta[fi]["fallback"] = entry
+
+    let rgba = []
+    for i in 0..(aw * ah):
+        let a = alpha[i]
+        rgba.push(255)
+        rgba.push(255)
+        rgba.push(255)
+        rgba.push(a)
+
+    atlas["width"] = aw
+    atlas["height"] = ah
+    atlas["alpha"] = alpha
+    atlas["rgba"] = rgba
+    atlas["white_u"] = white_u
+    atlas["white_v"] = white_v
+    atlas["fonts"] = fonts_meta
+    atlas["built"] = true
+    return atlas
+
+pub fn get_font(atlas: map, font_id: i64) -> map:
+    if not atlas["built"]:
+        build_atlas(atlas)
+    let fonts = atlas["fonts"]
+    if font_id >= 0 and font_id < len(fonts):
+        return fonts[font_id]
+    return fonts[0]
+
+fn glyph_for(font: map, cp: i64) -> map:
+    let key = str(cp)
+    let glyphs = font["glyphs"]
+    if glyphs.has(key):
+        return glyphs[key]
+    if font["fallback"] != nil:
+        return font["fallback"]
+    return glyphs["32"]
+
+pub fn atlas_calc_text_size(atlas: map, font_id: i64, text: str) -> map:
+    let font = get_font(atlas, font_id)
+    let line_h = font["font_size"]
+    let bs = bytes.from_str(text)
+    let x = 0.0
+    let max_x = 0.0
+    let lines = 1
+    for i in 0..len(bs):
+        let b = bs[i]
+        if b == 10:
+            if x > max_x:
+                max_x = x
+            x = 0.0
+            lines = lines + 1
+        elif b == 13:
+            continue
+        else:
+            let g = glyph_for(font, b)
+            x = x + g["advance"]
+    if x > max_x:
+        max_x = x
+    return {"x": max_x, "y": line_h * float(lines)}
+
+pub fn render_text(dl: map, atlas: map, font_id: i64, x, y, col: i64, text: str):
+    if ((col >> 24) & 255) == 0:
+        return
+    if len(text) == 0:
+        return
+    let font = get_font(atlas, font_id)
+    let line_h = font["font_size"]
+    let bs = bytes.from_str(text)
+    let cx = float(x)
+    let start_x = cx
+    let cy = float(y)
+    draw.push_texture_id(dl, 0)
+    for i in 0..len(bs):
+        let b = bs[i]
+        if b == 10:
+            cx = start_x
+            cy = cy + line_h
+            continue
+        if b == 13:
+            continue
+        let g = glyph_for(font, b)
+        if g["w"] > 0.0 and g["h"] > 0.0:
+            let gx0 = cx + g["xoff"]
+            let gy0 = cy + g["yoff"]
+            draw.add_quad_uv(dl, gx0, gy0, gx0 + g["w"], gy0 + g["h"], g["u0"], g["v0"], g["u1"], g["v1"], col)
+        cx = cx + g["advance"]
+    draw.pop_texture_id(dl)

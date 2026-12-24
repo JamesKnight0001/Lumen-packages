@@ -1,0 +1,39 @@
+# lib.lm — Public API for the Lumen msgpack package
+# Ported from msgpack-python v1.2.4 (commit a284599c6e2ddb71459f3457a846022d3774ac30, Apache-2.0).
+
+import bytes
+import .packer
+import .unpacker
+
+pub fn packb(val) -> list:
+    return packer.pack_bytes(val)
+
+pub fn pack(val) -> list:
+    return packer.pack_bytes(val)
+
+pub fn unpackb(data: list):
+    return unpacker.unpack_bytes(data)
+
+pub fn unpack(data: list):
+    return unpacker.unpack_bytes(data)
+
+pub fn unpack_all(data: list) -> list:
+    return unpacker.unpack_all_bytes(data)
+
+pub fn pack_hex(val) -> str:
+    return bytes.to_hex(packer.pack_bytes(val))
+
+pub fn unpack_hex(hex: str):
+    return unpacker.unpack_bytes(bytes.from_hex(hex))
+
+pub fn bin(data: list) -> map:
+    return packer.make_bin(data)
+
+pub fn is_bin(v) -> bool:
+    return packer.is_bin(v)
+
+pub fn ext(code: i64, data: list) -> map:
+    return packer.make_ext(code, data)
+
+pub fn is_ext(v) -> bool:
+    return packer.is_ext(v)

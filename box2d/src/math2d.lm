@@ -1,0 +1,111 @@
+import math
+
+pub fn vec2(x, y) -> map:
+    return {"x": float(x), "y": float(y)}
+
+pub fn is_finite_f(x) -> bool:
+    let fx = float(x)
+    # NaN fails self-equality; huge values beyond 1e30 rejected as Inf/overflow
+    return (fx == fx) and fx > -1.0e30 and fx < 1.0e30
+
+pub fn abs_f(x) -> f64:
+    let fx = float(x)
+    if fx < 0.0:
+        return -fx
+    return fx
+
+pub fn min_f(a, b) -> f64:
+    let fa = float(a)
+    let fb = float(b)
+    if fa < fb:
+        return fa
+    return fb
+
+pub fn max_f(a, b) -> f64:
+    let fa = float(a)
+    let fb = float(b)
+    if fa > fb:
+        return fa
+    return fb
+
+pub fn clamp_f(a, lo, hi) -> f64:
+    return max_f(lo, min_f(a, hi))
+
+pub fn sign_f(x) -> f64:
+    if float(x) < 0.0:
+        return -1.0
+    return 1.0
+
+pub fn v_add(a: map, b: map) -> map:
+    return {"x": a["x"] + b["x"], "y": a["y"] + b["y"]}
+
+pub fn v_sub(a: map, b: map) -> map:
+    return {"x": a["x"] - b["x"], "y": a["y"] - b["y"]}
+
+pub fn v_neg(a: map) -> map:
+    return {"x": -a["x"], "y": -a["y"]}
+
+pub fn v_scale(a: map, s) -> map:
+    let fs = float(s)
+    return {"x": a["x"] * fs, "y": a["y"] * fs}
+
+pub fn v_abs(a: map) -> map:
+    return {"x": abs_f(a["x"]), "y": abs_f(a["y"])}
+
+pub fn v_dot(a: map, b: map) -> f64:
+    return a["x"] * b["x"] + a["y"] * b["y"]
+
+pub fn v_cross(a: map, b: map) -> f64:
+    return a["x"] * b["y"] - a["y"] * b["x"]
+
+pub fn v_cross_vs(a: map, s) -> map:
+    let fs = float(s)
+    return {"x": fs * a["y"], "y": -fs * a["x"]}
+
+pub fn v_cross_sv(s, a: map) -> map:
+    let fs = float(s)
+    return {"x": -fs * a["y"], "y": fs * a["x"]}
+
+pub fn mat2(c1x, c1y, c2x, c2y) -> map:
+    return {"c1": vec2(c1x, c1y), "c2": vec2(c2x, c2y)}
+
+pub fn mat2_rot(angle) -> map:
+    let c = math.cos(float(angle))
+    let s = math.sin(float(angle))
+    return mat2(c, s, -s, c)
+
+pub fn mat2_transpose(m: map) -> map:
+    return mat2(m["c1"]["x"], m["c2"]["x"], m["c1"]["y"], m["c2"]["y"])
+
+pub fn mat2_abs(m: map) -> map:
+    return mat2(abs_f(m["c1"]["x"]), abs_f(m["c1"]["y"]), abs_f(m["c2"]["x"]), abs_f(m["c2"]["y"]))
+
+pub fn mat2_mul_vec(m: map, v: map) -> map:
+    return {
+        "x": m["c1"]["x"] * v["x"] + m["c2"]["x"] * v["y"],
+        "y": m["c1"]["y"] * v["x"] + m["c2"]["y"] * v["y"],
+    }
+
+pub fn mat2_mul(a: map, b: map) -> map:
+    let c1 = mat2_mul_vec(a, b["c1"])
+    let c2 = mat2_mul_vec(a, b["c2"])
+    return {"c1": c1, "c2": c2}
+
+pub fn mat2_add(a: map, b: map) -> map:
+    return mat2(
+        a["c1"]["x"] + b["c1"]["x"],
+        a["c1"]["y"] + b["c1"]["y"],
+        a["c2"]["x"] + b["c2"]["x"],
+        a["c2"]["y"] + b["c2"]["y"],
+    )
+
+pub fn mat2_invert(m: map) -> map:
+    let a = m["c1"]["x"]
+    let b = m["c2"]["x"]
+    let c = m["c1"]["y"]
+    let d = m["c2"]["y"]
+    let det = a * d - b * c
+    if abs_f(det) < 1.0e-12:
+        return mat2(0.0, 0.0, 0.0, 0.0)
+    let inv = 1.0 / det
+    return mat2(inv * d, -inv * c, -inv * b, inv * a)

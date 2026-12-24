@@ -1,0 +1,11 @@
+[package]
+name = "cgltf"
+version = "0.1.0"
+description = "Pure Lumen glTF 2.0 and GLB binary parser, validator, buffer/accessor reader, and node transform evaluator ported from cgltf v1.15"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["gltf", "glb", "3d", "mesh", "parser", "cgltf"]
+files = ["src/lib.lm", "src/accessor.lm"]
+
+[dependencies]

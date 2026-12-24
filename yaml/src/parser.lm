@@ -1,0 +1,556 @@
+# parser.lm — Pure Lumen YAML 1.1 block parser (safe_load / safe_load_all)
+# Behavior matched to PyYAML 6.0.3 (tag 6.0.3, commit 49790e73684bebad1df05ef8d828fa12f685bffb).
+
+import .scalar
+import .flow
+
+fn normalize_newlines(text: str) -> str:
+    if not text.contains("\r"):
+        return text
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+fn is_blank_or_comment(line: str) -> bool:
+    let n = len(line)
+    let i = 0
+    while i < n and flow.is_ws(line[i]):
+        i += 1
+    if i >= n:
+        return true
+    return line[i] == "#"
+
+fn count_indent(line: str, line_no: i64) -> i64:
+    let n = len(line)
+    let i = 0
+    while i < n:
+        let ch = line[i]
+        if ch == " ":
+            i += 1
+        elif ch == "\t":
+            raise f"yaml: tabs are not allowed in indentation at line {line_no}"
+        else:
+            break
+    return i
+
+fn count_leading_spaces(line: str) -> i64:
+    let n = len(line)
+    let i = 0
+    while i < n and line[i] == " ":
+        i += 1
+    return i
+
+fn skip_ws(s: str, pos: i64) -> i64:
+    let n = len(s)
+    let p = pos
+    while p < n and flow.is_ws(s[p]):
+        p += 1
+    return p
+
+fn parse_props(s: str, line_no: i64) -> map:
+    let anchor = ""
+    let tag = ""
+    let p = skip_ws(s, 0)
+    let n = len(s)
+    while p < n:
+        if s[p] == "&" and anchor == "":
+            let start = p + 1
+            let e = start
+            while e < n and flow.is_name_char(s[e]):
+                e += 1
+            if e == start:
+                raise f"yaml: empty anchor name at line {line_no}"
+            anchor = s[start:e]
+            p = skip_ws(s, e)
+        elif s[p] == "!" and tag == "":
+            let start = p
+            let e = p + 1
+            if e < n and s[e] == "<":
+                e += 1
+                while e < n and s[e] != ">":
+                    e += 1
+                if e >= n:
+                    raise f"yaml: unclosed verbatim tag at line {line_no}"
+                e += 1
+            else:
+                while e < n and not flow.is_ws(s[e]) and s[e] != "," and s[e] != "]" and s[e] != "}":
+                    e += 1
+            tag = s[start:e]
+            p = skip_ws(s, e)
+        else:
+            break
+    return {"anchor": anchor, "tag": tag, "rest": s[p:n]}
+
+fn parse_block_scalar(header: str, parent_indent: i64, st: map, line_no: i64) -> str:
+    let style = header[0]
+    let chomp = "clip"
+    let explicit_indent = 0
+    let p = 1
+    let hn = len(header)
+    while p < hn:
+        let ch = header[p]
+        if ch == "-":
+            if chomp != "clip":
+                raise f"yaml: duplicate chomping indicator at line {line_no}"
+            chomp = "strip"
+            p += 1
+        elif ch == "+":
+            if chomp != "clip":
+                raise f"yaml: duplicate chomping indicator at line {line_no}"
+            chomp = "keep"
+            p += 1
+        elif ord(ch) >= 49 and ord(ch) <= 57:
+            if explicit_indent != 0:
+                raise f"yaml: duplicate indentation indicator at line {line_no}"
+            explicit_indent = ord(ch) - 48
+            p += 1
+        elif ch == " " or ch == "\t":
+            let rest = header[p:hn].lstrip()
+            if rest == "" or rest.starts_with("#"):
+                break
+            raise f"yaml: invalid block scalar header '{header}' at line {line_no}"
+        else:
+            raise f"yaml: invalid block scalar header '{header}' at line {line_no}"
+
+    let lines = st["lines"]
+    let nlines = len(lines)
+    let raw_lines = []
+    let content_indent = -1
+    if explicit_indent > 0:
+        content_indent = parent_indent + explicit_indent
+
+    while st["idx"] < nlines:
+        let line = lines[st["idx"]]
+        if flow.is_marker_line(line):
+            break
+        let sp = count_leading_spaces(line)
+        if sp == len(line):
+            raw_lines.push("")
+            st["idx"] = st["idx"] + 1
+        elif content_indent < 0:
+            if sp <= parent_indent:
+                break
+            content_indent = sp
+            raw_lines.push(line[content_indent:len(line)])
+            st["idx"] = st["idx"] + 1
+        else:
+            if sp < content_indent:
+                break
+            raw_lines.push(line[content_indent:len(line)])
+            st["idx"] = st["idx"] + 1
+
+    let end_idx = len(raw_lines)
+    while end_idx > 0 and raw_lines[end_idx - 1] == "":
+        end_idx -= 1
+    let trailing_count = len(raw_lines) - end_idx
+
+    if end_idx == 0:
+        if chomp == "keep":
+            return "\n".repeat(trailing_count)
+        return ""
+
+    let out = ""
+    if style == "|":
+        out = "\n".join(raw_lines[0:end_idx])
+    else:
+        let i = 0
+        let prev_more = false
+        let prev_empty = false
+        while i < end_idx:
+            let cur = raw_lines[i]
+            let is_empty = cur == ""
+            let is_more = (not is_empty) and (cur[0] == " " or cur[0] == "\t")
+            if i == 0:
+                out = cur
+            elif is_empty:
+                out = out + "\n"
+            elif prev_empty:
+                if prev_more or is_more:
+                    out = out + "\n" + cur
+                else:
+                    out = out + cur
+            elif prev_more or is_more:
+                out = out + "\n" + cur
+            else:
+                out = out + " " + cur
+            if not is_empty:
+                prev_more = is_more
+            prev_empty = is_empty
+            i += 1
+
+    if chomp == "strip":
+        return out
+    if chomp == "keep":
+        return out + "\n".repeat(trailing_count + 1)
+    return out + "\n"
+
+fn find_mapping_colon(s: str) -> i64:
+    let n = len(s)
+    let i = 0
+    let in_sq = false
+    let in_dq = false
+    let flw = 0
+    while i < n:
+        let ch = s[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and s[i + 1] == "'":
+                    i += 2
+                else:
+                    in_sq = false
+                    i += 1
+            else:
+                i += 1
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+            elif ch == "\"":
+                in_dq = false
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == "'":
+                in_sq = true
+                i += 1
+            elif ch == "\"":
+                in_dq = true
+                i += 1
+            elif ch == "[" or ch == "{":
+                flw += 1
+                i += 1
+            elif ch == "]" or ch == "}":
+                if flw > 0:
+                    flw -= 1
+                i += 1
+            elif ch == "#" and (i == 0 or flow.is_ws(s[i - 1])):
+                return -1
+            elif ch == ":" and flw == 0:
+                if i + 1 >= n or flow.is_ws(s[i + 1]):
+                    return i
+                i += 1
+            else:
+                i += 1
+    return -1
+
+fn is_seq_entry(trimmed: str) -> bool:
+    if trimmed == "-":
+        return true
+    return trimmed.starts_with("- ") or trimmed.starts_with("-\t")
+
+fn is_block_scalar_header(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    return s[0] == "|" or s[0] == ">"
+
+fn skip_blank_lines(st: map):
+    let lines = st["lines"]
+    let nlines = len(lines)
+    while st["idx"] < nlines:
+        if is_blank_or_comment(lines[st["idx"]]):
+            st["idx"] = st["idx"] + 1
+        else:
+            break
+
+fn parse_inline_key(raw_key: str, line_no: i64):
+    let k = raw_key.trim()
+    if len(k) == 0:
+        raise f"yaml: empty mapping key at line {line_no}"
+    if k[0] == "'":
+        let fc = {"s": k, "pos": 0, "len": len(k)}
+        let res = flow.parse_single_quoted_fc(fc)
+        if fc["pos"] < fc["len"]:
+            raise f"yaml: invalid single-quoted key at line {line_no}"
+        return {"key": res, "is_merge": false}
+    if k[0] == "\"":
+        let fc = {"s": k, "pos": 0, "len": len(k)}
+        let res = flow.parse_double_quoted_fc(fc)
+        if fc["pos"] < fc["len"]:
+            raise f"yaml: invalid double-quoted key at line {line_no}"
+        return {"key": res, "is_merge": false}
+    if k[0] == "!" or k[0] == "&":
+        let props = parse_props(k, line_no)
+        let inner = props["rest"].trim()
+        let v = scalar.resolve_plain(inner)
+        if props["tag"] != "":
+            v = scalar.apply_tag(props["tag"], inner, inner, true)
+        return {"key": v, "is_merge": false}
+    let res = scalar.resolve_plain(k)
+    return {"key": res, "is_merge": k == "<<"}
+
+fn parse_inline_value(rest: str, parent_indent: i64, st: map, depth: i64, line_no: i64, allow_block_child: bool):
+    flow.check_depth(depth)
+    let props = parse_props(rest, line_no)
+    let body = props["rest"]
+    let trimmed = flow.strip_comment(body).trim()
+
+    if trimmed == "":
+        if allow_block_child:
+            skip_blank_lines(st)
+            let lines = st["lines"]
+            if st["idx"] < len(lines):
+                let nxt = lines[st["idx"]]
+                if not flow.is_marker_line(nxt):
+                    let nxt_indent = count_indent(nxt, st["idx"] + 1)
+                    let nxt_trim = flow.strip_comment(nxt[nxt_indent:len(nxt)]).trim()
+                    if nxt_indent > parent_indent:
+                        let child = parse_block_node(nxt_indent, st, depth + 1)
+                        return flow.finalize_value(child, "", false, props, st, depth)
+                    elif nxt_indent == parent_indent and is_seq_entry(nxt_trim):
+                        let child = parse_block_seq(nxt_indent, st, depth + 1)
+                        return flow.finalize_value(child, "", false, props, st, depth)
+        flow.bump_node(st)
+        return flow.finalize_value(nil, "", true, props, st, depth)
+
+    if is_block_scalar_header(trimmed):
+        let text = parse_block_scalar(trimmed, parent_indent, st, line_no)
+        flow.bump_node(st)
+        return flow.finalize_value(text, text, true, props, st, depth)
+
+    if trimmed[0] == "[" or trimmed[0] == "{":
+        let flow_text = flow.gather_flow_text(st, body.lstrip())
+        let val = flow.parse_flow_from_text(flow_text, st, depth + 1)
+        return flow.finalize_value(val, "", false, props, st, depth)
+
+    if trimmed[0] == "'" or trimmed[0] == "\"":
+        let txt = flow.parse_quoted_block(st, body.lstrip(), trimmed[0], line_no)
+        flow.bump_node(st)
+        return flow.finalize_value(txt, txt, true, props, st, depth)
+
+    if trimmed[0] == "*":
+        let name = trimmed[1:len(trimmed)]
+        let e = 0
+        while e < len(name) and flow.is_name_char(name[e]):
+            e += 1
+        let alias_name = name[0:e]
+        let tail = name[e:len(name)].trim()
+        if alias_name == "" or tail != "":
+            raise f"yaml: invalid alias '{trimmed}' at line {line_no}"
+        if not st["anchors"].has(alias_name):
+            raise f"yaml: undefined or cyclic alias '{alias_name}' at line {line_no}"
+        let res = flow.clone_and_count(st["anchors"][alias_name], st, depth + 1)
+        return flow.finalize_value(res, "", false, props, st, depth)
+
+    let acc = trimmed
+    let lines = st["lines"]
+    let empty_count = 0
+    while st["idx"] < len(lines):
+        let nxt = lines[st["idx"]]
+        if flow.is_marker_line(nxt):
+            break
+        if is_blank_or_comment(nxt):
+            if nxt.trim() == "":
+                empty_count += 1
+                st["idx"] = st["idx"] + 1
+            else:
+                break
+        else:
+            let nxt_indent = count_indent(nxt, st["idx"] + 1)
+            if nxt_indent <= parent_indent:
+                break
+            let nxt_text = flow.strip_comment(nxt[nxt_indent:len(nxt)]).trim()
+            if find_mapping_colon(nxt_text) >= 0 or is_seq_entry(nxt_text):
+                break
+            if empty_count > 0:
+                acc = acc + "\n".repeat(empty_count) + nxt_text
+                empty_count = 0
+            else:
+                acc = acc + " " + nxt_text
+            st["idx"] = st["idx"] + 1
+
+    flow.bump_node(st)
+    if props["tag"] != "":
+        return flow.finalize_value(acc, acc, true, props, st, depth)
+    let val = scalar.resolve_plain(acc)
+    return flow.finalize_value(val, acc, true, props, st, depth)
+
+fn parse_block_seq(seq_indent: i64, st: map, depth: i64) -> list:
+    flow.check_depth(depth)
+    flow.bump_node(st)
+    let out = []
+    let lines = st["lines"]
+    let nlines = len(lines)
+    while true:
+        skip_blank_lines(st)
+        if st["idx"] >= nlines:
+            return out
+        let line = lines[st["idx"]]
+        if flow.is_marker_line(line):
+            return out
+        let ind = count_indent(line, st["idx"] + 1)
+        if ind < seq_indent:
+            return out
+        if ind > seq_indent:
+            raise f"yaml: unexpected indentation at line {st['idx'] + 1}"
+        let content = line[ind:len(line)]
+        if not is_seq_entry(content):
+            return out
+        let line_no = st["idx"] + 1
+        st["idx"] = st["idx"] + 1
+        let after_dash = ""
+        if len(content) > 1:
+            after_dash = content[1:len(content)]
+        let dash_sp = 0
+        while dash_sp < len(after_dash) and after_dash[dash_sp] == " ":
+            dash_sp += 1
+        if dash_sp < len(after_dash) and after_dash[dash_sp] == "\t":
+            raise f"yaml: tabs are not allowed in indentation at line {line_no}"
+        let item_col = seq_indent + 1 + dash_sp
+        let item_rest = after_dash[dash_sp:len(after_dash)]
+        let item_trimmed = flow.strip_comment(item_rest).trim()
+
+        if is_seq_entry(item_trimmed):
+            let saved_idx = st["idx"] - 1
+            let synthetic = " ".repeat(item_col) + item_rest
+            let old_line = lines[saved_idx]
+            lines[saved_idx] = synthetic
+            st["idx"] = saved_idx
+            let nested = parse_block_seq(item_col, st, depth + 1)
+            lines[saved_idx] = old_line
+            out.push(nested)
+        elif find_mapping_colon(item_rest) >= 0 and not item_trimmed.starts_with("{") and not item_trimmed.starts_with("[") and not item_trimmed.starts_with("'") and not item_trimmed.starts_with("\""):
+            let saved_idx = st["idx"] - 1
+            let synthetic = " ".repeat(item_col) + item_rest
+            let old_line = lines[saved_idx]
+            lines[saved_idx] = synthetic
+            st["idx"] = saved_idx
+            let nested = parse_block_map(item_col, st, depth + 1)
+            lines[saved_idx] = old_line
+            out.push(nested)
+        else:
+            out.push(parse_inline_value(item_rest, seq_indent, st, depth + 1, line_no, true))
+
+fn parse_block_map(map_indent: i64, st: map, depth: i64) -> map:
+    flow.check_depth(depth)
+    flow.bump_node(st)
+    let out = {}
+    let merges = []
+    let lines = st["lines"]
+    let nlines = len(lines)
+    while true:
+        skip_blank_lines(st)
+        if st["idx"] >= nlines:
+            break
+        let line = lines[st["idx"]]
+        if flow.is_marker_line(line):
+            break
+        let ind = count_indent(line, st["idx"] + 1)
+        if ind < map_indent:
+            break
+        if ind > map_indent:
+            raise f"yaml: unexpected indentation at line {st['idx'] + 1}"
+        let content = line[ind:len(line)]
+        let colon = find_mapping_colon(content)
+        if colon < 0:
+            raise f"yaml: expected mapping key ':' at line {st['idx'] + 1}"
+        let line_no = st["idx"] + 1
+        st["idx"] = st["idx"] + 1
+        let key_info = parse_inline_key(content[0:colon], line_no)
+        let val_rest = content[(colon + 1):len(content)]
+        let val = parse_inline_value(val_rest, map_indent, st, depth + 1, line_no, true)
+        if key_info["is_merge"]:
+            merges.push(val)
+        else:
+            out[key_info["key"]] = val
+    for mv in merges:
+        flow.apply_merge_into(out, mv)
+    return out
+
+fn parse_block_node(node_indent: i64, st: map, depth: i64):
+    flow.check_depth(depth)
+    let line = st["lines"][st["idx"]]
+    let line_no = st["idx"] + 1
+    let content = line[node_indent:len(line)]
+    let trimmed = flow.strip_comment(content).trim()
+    if is_seq_entry(trimmed):
+        return parse_block_seq(node_indent, st, depth)
+    if find_mapping_colon(content) >= 0:
+        return parse_block_map(node_indent, st, depth)
+    st["idx"] = st["idx"] + 1
+    return parse_inline_value(content, node_indent, st, depth, line_no, false)
+
+fn parse_directives(st: map):
+    let lines = st["lines"]
+    let nlines = len(lines)
+    while st["idx"] < nlines:
+        skip_blank_lines(st)
+        if st["idx"] >= nlines:
+            return
+        let line = lines[st["idx"]]
+        if line.starts_with("%"):
+            if line.starts_with("%YAML "):
+                let ver = flow.strip_comment(line[6:len(line)]).trim()
+                if ver != "1.1" and ver != "1.2":
+                    raise f"yaml: unsupported %YAML version '{ver}' at line {st['idx'] + 1}"
+                st["idx"] = st["idx"] + 1
+            else:
+                raise f"yaml: unsupported directive '{line.trim()}' at line {st['idx'] + 1}"
+        else:
+            return
+
+pub fn parse_stream(text: str) -> list:
+    if type(text) != "str":
+        raise f"yaml: expected a string, got {type(text)}"
+    let norm = normalize_newlines(text)
+    if norm.ends_with("\n"):
+        norm = norm[0:(len(norm) - 1)]
+    let lines = norm.split("\n")
+    let st = {"lines": lines, "idx": 0, "anchors": {}, "nodes": 0}
+    let docs = []
+    let nlines = len(lines)
+
+    while true:
+        parse_directives(st)
+        skip_blank_lines(st)
+        if st["idx"] >= nlines:
+            break
+        st["anchors"] = {}
+        let line = lines[st["idx"]]
+        if flow.is_doc_end(line):
+            st["idx"] = st["idx"] + 1
+            continue
+        let has_start = false
+        if flow.is_doc_start(line):
+            has_start = true
+            let line_no = st["idx"] + 1
+            let inline_after_start = line[3:len(line)]
+            st["idx"] = st["idx"] + 1
+            if flow.strip_comment(inline_after_start).trim() != "":
+                docs.push(parse_inline_value(inline_after_start, -1, st, 0, line_no, false))
+                skip_blank_lines(st)
+                if st["idx"] < nlines and flow.is_doc_end(lines[st["idx"]]):
+                    st["idx"] = st["idx"] + 1
+                elif st["idx"] < nlines and not flow.is_doc_start(lines[st["idx"]]) and not lines[st["idx"]].starts_with("%"):
+                    raise f"yaml: expected document end or '---' at line {st['idx'] + 1}"
+                continue
+        skip_blank_lines(st)
+        if st["idx"] >= nlines:
+            if has_start:
+                docs.push(nil)
+            break
+        let next_line = lines[st["idx"]]
+        if flow.is_doc_end(next_line):
+            if has_start:
+                docs.push(nil)
+            st["idx"] = st["idx"] + 1
+            continue
+        if flow.is_doc_start(next_line):
+            if has_start:
+                docs.push(nil)
+            continue
+        let ind = count_indent(next_line, st["idx"] + 1)
+        docs.push(parse_block_node(ind, st, 0))
+        skip_blank_lines(st)
+        if st["idx"] < nlines:
+            let after = lines[st["idx"]]
+            if flow.is_doc_end(after):
+                st["idx"] = st["idx"] + 1
+            elif not flow.is_doc_start(after) and not after.starts_with("%"):
+                raise f"yaml: unexpected content at line {st['idx'] + 1}"
+    return docs
+
+pub fn parse_single(text: str):
+    let docs = parse_stream(text)
+    if len(docs) == 0:
+        return nil
+    if len(docs) > 1:
+        raise "yaml: expected a single document in the stream, but found multiple documents"
+    return docs[0]

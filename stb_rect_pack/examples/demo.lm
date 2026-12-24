@@ -1,0 +1,16 @@
+import stb_rect_pack as rp
+
+fn main():
+    let ctx = rp.init_target(64, 64, rp.HEURISTIC_BL)
+    let rects = [
+        rp.rect(0, 12, 18),
+        rp.rect(1, 20, 10),
+        rp.rect(2, 15, 15),
+        rp.rect(3, 30, 8),
+        rp.rect(4, 10, 24),
+        rp.rect(5, 16, 16),
+    ]
+    let ok = rp.pack_rects(ctx, rects)
+    print("all_packed:", ok, "valid:", rp.verify_packing(64, 64, rects))
+    for r in rects:
+        print(f"id={r['id']} pos=({r['x']},{r['y']}) size={r['w']}x{r['h']} packed={r['was_packed']}")

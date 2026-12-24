@@ -1,0 +1,600 @@
+import bytes
+import .types
+import .draw
+import .font
+import .context
+import .windows
+
+pub fn text_colored(ctx: map, col_vec4: map, label: str):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let ts = context.calc_text_size(ctx, label)
+    let col = types.color_float4_to_u32(col_vec4)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], col, label)
+    context.item_size(ctx, ts["x"], ts["y"])
+
+pub fn text(ctx: map, label: str):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let ts = context.calc_text_size(ctx, label)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], context.get_color_u32(ctx, types.COL_TEXT), label)
+    context.item_size(ctx, ts["x"], ts["y"])
+
+pub fn text_disabled(ctx: map, label: str):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let ts = context.calc_text_size(ctx, label)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], context.get_color_u32(ctx, types.COL_TEXT_DISABLED), label)
+    context.item_size(ctx, ts["x"], ts["y"])
+
+pub fn bullet_text(ctx: map, label: str):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fh = context.get_font_size(ctx)
+    let r = types.max_f(2.0, fh * 0.16)
+    draw.add_circle_filled(dl, win["cursor_x"] + r + 2.0, win["cursor_y"] + fh * 0.5, r, context.get_color_u32(ctx, types.COL_TEXT), 10)
+    let off = r * 2.0 + 8.0
+    let ts = context.calc_text_size(ctx, label)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], win["cursor_x"] + off, win["cursor_y"], context.get_color_u32(ctx, types.COL_TEXT), label)
+    context.item_size(ctx, off + ts["x"], types.max_f(fh, ts["y"]))
+
+pub fn button_ex(ctx: map, label: str, w, h) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fp = ctx["style"]["frame_padding"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let bw = float(w)
+    let bh = float(h)
+    if bw <= 0.0:
+        bw = ts["x"] + fp["x"] * 2.0
+    if bh <= 0.0:
+        bh = ts["y"] + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + bw, y0 + bh)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let col = context.get_color_u32(ctx, types.COL_BUTTON)
+    if res["held"]:
+        col = context.get_color_u32(ctx, types.COL_BUTTON_ACTIVE)
+    elif res["hovered"]:
+        col = context.get_color_u32(ctx, types.COL_BUTTON_HOVERED)
+    draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], col)
+    if ctx["style"]["frame_border_size"] > 0.0:
+        draw.add_rect(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_BORDER), ctx["style"]["frame_border_size"])
+    let tx = x0 + (bw - ts["x"]) * 0.5
+    let ty = y0 + (bh - ts["y"]) * 0.5
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], tx, ty, context.get_color_u32(ctx, types.COL_TEXT), disp)
+    context.item_size(ctx, bw, bh)
+    return res["pressed"]
+
+pub fn button(ctx: map, label: str) -> bool:
+    return button_ex(ctx, label, 0.0, 0.0)
+
+pub fn small_button(ctx: map, label: str) -> bool:
+    let fp = ctx["style"]["frame_padding"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    return button_ex(ctx, label, ts["x"] + fp["x"] * 2.0, ts["y"])
+
+pub fn invisible_button(ctx: map, str_id: str, w, h) -> bool:
+    let win = context.current_window(ctx)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + float(w), y0 + float(h))
+    let id = context.get_id_str(ctx, str_id)
+    let res = context.button_behavior(ctx, bb, id)
+    context.item_size(ctx, w, h)
+    return res["pressed"]
+
+pub fn checkbox(ctx: map, label: str, value: bool) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let sq = fh + fp["y"] * 2.0
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let total_w = sq
+    if len(disp) > 0:
+        total_w = sq + style["item_inner_spacing"]["x"] + ts["x"]
+    let bb = types.rect(x0, y0, x0 + total_w, y0 + sq)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let val = value
+    let changed = false
+    if res["pressed"]:
+        val = not val
+        changed = true
+    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    if res["held"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_ACTIVE)
+    elif res["hovered"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
+    draw.add_rect_filled(dl, x0, y0, x0 + sq, y0 + sq, fcol)
+    if val:
+        let pad = types.max_f(2.0, sq * 0.2)
+        let cm = context.get_color_u32(ctx, types.COL_CHECK_MARK)
+        draw.add_line(dl, x0 + pad, y0 + sq * 0.55, x0 + sq * 0.42, y0 + sq - pad, cm, 2.0)
+        draw.add_line(dl, x0 + sq * 0.42, y0 + sq - pad, x0 + sq - pad, y0 + pad, cm, 2.0)
+    if len(disp) > 0:
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + sq + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+    context.item_size(ctx, total_w, sq)
+    return {"value": val, "changed": changed}
+
+pub fn radio_button(ctx: map, label: str, active: bool) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let sq = fh + fp["y"] * 2.0
+    let r = sq * 0.5
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let total_w = sq + style["item_inner_spacing"]["x"] + ts["x"]
+    let bb = types.rect(x0, y0, x0 + total_w, y0 + sq)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    if res["hovered"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
+    draw.add_circle_filled(dl, x0 + r, y0 + r, r - 1.0, fcol, 16)
+    if active:
+        draw.add_circle_filled(dl, x0 + r, y0 + r, r * 0.48, context.get_color_u32(ctx, types.COL_CHECK_MARK), 12)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + sq + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+    context.item_size(ctx, total_w, sq)
+    return res["pressed"]
+
+pub fn selectable(ctx: map, label: str, selected: bool) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let w = context.get_content_region_avail(ctx)["x"]
+    let h = ts["y"] + ctx["style"]["frame_padding"]["y"]
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    if res["held"]:
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_HEADER_ACTIVE))
+    elif res["hovered"]:
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_HEADER_HOVERED))
+    elif selected:
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], context.get_color_u32(ctx, types.COL_HEADER))
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + 2.0, y0 + 1.0, context.get_color_u32(ctx, types.COL_TEXT), disp)
+    context.item_size(ctx, w, h)
+    return res["pressed"]
+
+pub fn slider_float(ctx: map, label: str, value, v_min, v_max) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let w = context.calc_item_width(ctx)
+    let h = fh + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let lo = float(v_min)
+    let hi = float(v_max)
+    let val = types.clamp_f(value, lo, hi)
+    let changed = false
+    let grab_w = types.max_f(style["grab_min_size"], 12.0)
+    let usable = types.max_f(1.0, w - grab_w - 4.0)
+    if res["held"] and hi > lo:
+        let frac = types.clamp_f((ctx["mouse_pos"]["x"] - x0 - 2.0 - grab_w * 0.5) / usable, 0.0, 1.0)
+        let nv = lo + frac * (hi - lo)
+        if nv != val:
+            val = nv
+            changed = true
+    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    if res["held"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_ACTIVE)
+    elif res["hovered"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
+    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, fcol)
+    let norm = 0.0
+    if hi > lo:
+        norm = types.clamp_f((val - lo) / (hi - lo), 0.0, 1.0)
+    let gx = x0 + 2.0 + norm * usable
+    let gcol = context.get_color_u32(ctx, types.COL_SLIDER_GRAB)
+    if res["held"]:
+        gcol = context.get_color_u32(ctx, types.COL_SLIDER_GRAB_ACTIVE)
+    draw.add_rect_filled(dl, gx, y0 + 2.0, gx + grab_w, y0 + h - 2.0, gcol)
+    let vtxt = types.format_float(val, 2)
+    let vs = context.calc_text_size(ctx, vtxt)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (w - vs["x"]) * 0.5, y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), vtxt)
+    let disp = types.find_rendered_text_end(label)
+    let total_w = w
+    if len(disp) > 0:
+        let ls = context.calc_text_size(ctx, disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + w + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+        total_w = w + style["item_inner_spacing"]["x"] + ls["x"]
+    context.item_size(ctx, total_w, h)
+    return {"value": val, "changed": changed}
+
+pub fn slider_int(ctx: map, label: str, value: i64, v_min: i64, v_max: i64) -> map:
+    let res = slider_float(ctx, label, float(value), float(v_min), float(v_max))
+    let nv = int(res["value"] + 0.5)
+    if res["value"] < 0.0:
+        nv = int(res["value"] - 0.5)
+    return {"value": types.clamp_i(nv, v_min, v_max), "changed": nv != value}
+
+pub fn progress_bar(ctx: map, fraction, overlay: str):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fp = ctx["style"]["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let w = context.calc_item_width(ctx)
+    let h = fh + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let frac = types.clamp_f(fraction, 0.0, 1.0)
+    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, context.get_color_u32(ctx, types.COL_FRAME_BG))
+    if frac > 0.0:
+        draw.add_rect_filled(dl, x0, y0, x0 + w * frac, y0 + h, context.get_color_u32(ctx, types.COL_PLOT_HISTOGRAM))
+    let txt = overlay
+    if len(txt) == 0:
+        txt = str(int(frac * 100.0 + 0.5)) + "%"
+    let ts = context.calc_text_size(ctx, txt)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (w - ts["x"]) * 0.5, y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), txt)
+    context.item_size(ctx, w, h)
+
+pub fn input_text(ctx: map, label: str, value: str, max_len: i64, flags: i64) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let w = context.calc_item_width(ctx)
+    let h = fh + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let id = context.get_id_str(ctx, label)
+    let skey = "input_" + str(id)
+    if not ctx["widget_state"].has(skey):
+        ctx["widget_state"][skey] = {"cursor": len(value), "focused": false}
+    let st = ctx["widget_state"][skey]
+    let mp = ctx["mouse_pos"]
+    let hovered = types.rect_contains(types.rect_clip(bb, win["clip_rect"]), mp["x"], mp["y"])
+    if ctx["mouse_clicked"][0]:
+        if hovered:
+            st["focused"] = true
+            st["cursor"] = len(value)
+        else:
+            st["focused"] = false
+
+    let bs = bytes.from_str(value)
+    let cur = types.clamp_i(st["cursor"], 0, len(bs))
+    let changed = false
+    let submitted = false
+    let read_only = (flags & types.INPUT_READ_ONLY) != 0
+
+    if st["focused"] and not read_only:
+        if context.is_key_pressed(ctx, types.KEY_LEFT_ARROW):
+            cur = types.clamp_i(cur - 1, 0, len(bs))
+        if context.is_key_pressed(ctx, types.KEY_RIGHT_ARROW):
+            cur = types.clamp_i(cur + 1, 0, len(bs))
+        if context.is_key_pressed(ctx, types.KEY_HOME):
+            cur = 0
+        if context.is_key_pressed(ctx, types.KEY_END):
+            cur = len(bs)
+        if context.is_key_pressed(ctx, types.KEY_BACKSPACE) and cur > 0:
+            let nb = []
+            for i in 0..len(bs):
+                if i != cur - 1:
+                    nb.push(bs[i])
+            bs = nb
+            cur = cur - 1
+            changed = true
+        if context.is_key_pressed(ctx, types.KEY_DELETE) and cur < len(bs):
+            let nb = []
+            for i in 0..len(bs):
+                if i != cur:
+                    nb.push(bs[i])
+            bs = nb
+            changed = true
+        for cp in ctx["input_chars"]:
+            if len(bs) < max_len:
+                let nb = []
+                for i in 0..cur:
+                    nb.push(bs[i])
+                nb.push(cp)
+                for i in cur..len(bs):
+                    nb.push(bs[i])
+                bs = nb
+                cur = cur + 1
+                changed = true
+        if context.is_key_pressed(ctx, types.KEY_ENTER):
+            submitted = true
+
+    st["cursor"] = cur
+    let buf = bytes.buf_new()
+    for i in 0..len(bs):
+        bytes.buf_push(buf, bs[i])
+    let out_val = bytes.to_str(bytes.buf_to_bytes(buf))
+    bytes.buf_free(buf)
+
+    let disp_val = out_val
+    if (flags & types.INPUT_PASSWORD) != 0:
+        let pw = ""
+        for _ in 0..len(bs):
+            pw = pw + "*"
+        disp_val = pw
+
+    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    if st["focused"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_ACTIVE)
+    elif hovered:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
+    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, fcol)
+    draw.push_clip_rect(dl, types.rect(x0 + 2.0, y0, x0 + w - 2.0, y0 + h), true)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp_val)
+    if st["focused"]:
+        let prefix = disp_val[0:cur]
+        let ps = context.calc_text_size(ctx, prefix)
+        let cx_pos = x0 + fp["x"] + ps["x"]
+        draw.add_line(dl, cx_pos, y0 + 2.0, cx_pos, y0 + h - 2.0, context.get_color_u32(ctx, types.COL_INPUT_TEXT_CURSOR), 1.0)
+    draw.pop_clip_rect(dl)
+
+    let disp = types.find_rendered_text_end(label)
+    let total_w = w
+    if len(disp) > 0:
+        let ls = context.calc_text_size(ctx, disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + w + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+        total_w = w + style["item_inner_spacing"]["x"] + ls["x"]
+    context.item_size(ctx, total_w, h)
+    return {"value": out_val, "changed": changed, "submitted": submitted}
+
+pub fn begin_combo(ctx: map, label: str, preview_value: str) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let w = context.calc_item_width(ctx)
+    let h = fh + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let pkey = "combo_" + str(id)
+    if res["pressed"]:
+        if windows.is_popup_open(ctx, pkey):
+            windows.close_current_popup(ctx)
+        else:
+            windows.open_popup(ctx, pkey)
+    let fcol = context.get_color_u32(ctx, types.COL_FRAME_BG)
+    if res["hovered"]:
+        fcol = context.get_color_u32(ctx, types.COL_FRAME_BG_HOVERED)
+    draw.add_rect_filled(dl, x0, y0, x0 + w, y0 + h, fcol)
+    let arrow_w = h
+    draw.add_rect_filled(dl, x0 + w - arrow_w, y0, x0 + w, y0 + h, context.get_color_u32(ctx, types.COL_BUTTON))
+    let ax = x0 + w - arrow_w * 0.5
+    let ay = y0 + h * 0.5
+    draw.add_triangle_filled(dl, ax - 4.0, ay - 2.0, ax + 4.0, ay - 2.0, ax, ay + 3.0, context.get_color_u32(ctx, types.COL_TEXT))
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), preview_value)
+    let disp = types.find_rendered_text_end(label)
+    let total_w = w
+    if len(disp) > 0:
+        let ls = context.calc_text_size(ctx, disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + w + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, types.COL_TEXT), disp)
+        total_w = w + style["item_inner_spacing"]["x"] + ls["x"]
+    context.item_size(ctx, total_w, h)
+    if not windows.is_popup_open(ctx, pkey):
+        return false
+    windows.set_next_window_pos(ctx, x0, y0 + h, types.COND_ALWAYS)
+    windows.set_next_window_size(ctx, w, 24.0, types.COND_ALWAYS)
+    return windows.begin_popup(ctx, pkey)
+
+pub fn end_combo(ctx: map):
+    windows.end_popup(ctx)
+
+pub fn combo(ctx: map, label: str, current_idx: i64, items: list) -> map:
+    let preview = ""
+    if current_idx >= 0 and current_idx < len(items):
+        preview = items[current_idx]
+    let idx = current_idx
+    let changed = false
+    if begin_combo(ctx, label, preview):
+        for i in 0..len(items):
+            let sel = (i == idx)
+            if selectable(ctx, items[i], sel):
+                if i != idx:
+                    idx = i
+                    changed = true
+                windows.close_current_popup(ctx)
+        end_combo(ctx)
+    return {"index": idx, "changed": changed}
+
+pub fn tree_node_ex(ctx: map, label: str, flags: i64) -> bool:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fp = ctx["style"]["frame_padding"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let id = context.get_id_str(ctx, label)
+    let skey = "tree_" + str(id)
+    if not ctx["widget_state"].has(skey):
+        ctx["widget_state"][skey] = {"open": (flags & types.TREE_DEFAULT_OPEN) != 0}
+    let st = ctx["widget_state"][skey]
+    let w = context.get_content_region_avail(ctx)["x"]
+    let h = ts["y"] + fp["y"]
+    if (flags & types.TREE_FRAMED) != 0:
+        h = ts["y"] + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let res = context.button_behavior(ctx, bb, id)
+    if res["pressed"] and (flags & types.TREE_LEAF) == 0:
+        st["open"] = not st["open"]
+    if (flags & types.TREE_FRAMED) != 0 or res["hovered"] or (flags & types.TREE_SELECTED) != 0:
+        let col = context.get_color_u32(ctx, types.COL_HEADER)
+        if res["hovered"]:
+            col = context.get_color_u32(ctx, types.COL_HEADER_HOVERED)
+        draw.add_rect_filled(dl, bb["x0"], bb["y0"], bb["x1"], bb["y1"], col)
+    let text_x = x0 + 16.0
+    if (flags & types.TREE_LEAF) == 0:
+        let ax = x0 + 7.0
+        let ay = y0 + h * 0.5
+        let tc = context.get_color_u32(ctx, types.COL_TEXT)
+        if st["open"]:
+            draw.add_triangle_filled(dl, ax - 4.0, ay - 2.0, ax + 4.0, ay - 2.0, ax, ay + 4.0, tc)
+        else:
+            draw.add_triangle_filled(dl, ax - 2.0, ay - 4.0, ax - 2.0, ay + 4.0, ax + 4.0, ay, tc)
+    let ty = y0 + (h - ts["y"]) * 0.5
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], text_x, ty, context.get_color_u32(ctx, types.COL_TEXT), disp)
+    context.item_size(ctx, w, h)
+    if st["open"]:
+        context.push_id_int(ctx, id)
+        context.indent(ctx, 0.0)
+        return true
+    return false
+
+pub fn tree_node(ctx: map, label: str) -> bool:
+    return tree_node_ex(ctx, label, types.TREE_NONE)
+
+pub fn tree_pop(ctx: map):
+    context.unindent(ctx, 0.0)
+    context.pop_id(ctx)
+
+pub fn collapsing_header(ctx: map, label: str) -> bool:
+    return tree_node_ex(ctx, label, types.TREE_FRAMED)
+
+pub fn begin_table(ctx: map, str_id: str, column_count: i64, flags: i64) -> bool:
+    if column_count <= 0 or column_count > 64:
+        raise "imgui: table column_count must be in 1..64"
+    let win = context.current_window(ctx)
+    let avail = context.get_content_region_avail(ctx)
+    let cw = avail["x"] / float(column_count)
+    let cols = []
+    for i in 0..column_count:
+        cols.push({"label": "", "x": win["cursor_x"] + cw * float(i), "w": cw})
+    let tb = {
+        "id": context.get_id_str(ctx, str_id),
+        "flags": flags,
+        "col_count": column_count,
+        "cols": cols,
+        "setup_idx": 0,
+        "cur_col": -1,
+        "row_idx": -1,
+        "x0": win["cursor_x"],
+        "y0": win["cursor_y"],
+        "row_y": win["cursor_y"],
+        "row_h": 0.0,
+        "total_w": avail["x"],
+    }
+    win["tables"].push(tb)
+    return true
+
+pub fn table_setup_column(ctx: map, label: str):
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return
+    let tb = ts[len(ts) - 1]
+    if tb["setup_idx"] < tb["col_count"]:
+        tb["cols"][tb["setup_idx"]]["label"] = label
+        tb["setup_idx"] = tb["setup_idx"] + 1
+
+fn finish_table_row(ctx: map, win: map, tb: map):
+    if tb["row_idx"] < 0:
+        return
+    let fh = context.get_font_size(ctx) + ctx["style"]["cell_padding"]["y"] * 2.0
+    let rh = types.max_f(tb["row_h"], fh)
+    let ny = tb["row_y"] + rh
+    if (tb["flags"] & types.TABLE_BORDERS_INNER_H) != 0:
+        draw.add_line(win["draw_list"], tb["x0"], ny, tb["x0"] + tb["total_w"], ny, context.get_color_u32(ctx, types.COL_TABLE_BORDER_LIGHT), 1.0)
+    tb["row_y"] = ny
+    tb["row_h"] = 0.0
+    win["cursor_x"] = tb["x0"]
+    win["cursor_y"] = ny
+
+pub fn table_next_row(ctx: map):
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return
+    let tb = ts[len(ts) - 1]
+    finish_table_row(ctx, win, tb)
+    tb["row_idx"] = tb["row_idx"] + 1
+    tb["cur_col"] = -1
+    let fh = context.get_font_size(ctx) + ctx["style"]["cell_padding"]["y"] * 2.0
+    if (tb["flags"] & types.TABLE_ROW_BG) != 0 and (tb["row_idx"] % 2) == 1:
+        draw.add_rect_filled(win["draw_list"], tb["x0"], tb["row_y"], tb["x0"] + tb["total_w"], tb["row_y"] + fh, context.get_color_u32(ctx, types.COL_TABLE_ROW_BG_ALT))
+
+pub fn table_set_column_index(ctx: map, col_idx: i64) -> bool:
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return false
+    let tb = ts[len(ts) - 1]
+    if col_idx < 0 or col_idx >= tb["col_count"]:
+        return false
+    let used_h = win["cursor_y"] - tb["row_y"]
+    if used_h > tb["row_h"]:
+        tb["row_h"] = used_h
+    tb["cur_col"] = col_idx
+    let cp = ctx["style"]["cell_padding"]
+    let col = tb["cols"][col_idx]
+    win["cursor_x"] = col["x"] + cp["x"]
+    win["cursor_y"] = tb["row_y"] + cp["y"]
+    return true
+
+pub fn table_next_column(ctx: map) -> bool:
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return false
+    let tb = ts[len(ts) - 1]
+    return table_set_column_index(ctx, tb["cur_col"] + 1)
+
+pub fn table_headers_row(ctx: map):
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return
+    let tb = ts[len(ts) - 1]
+    let fh = context.get_font_size(ctx) + ctx["style"]["cell_padding"]["y"] * 2.0
+    draw.add_rect_filled(win["draw_list"], tb["x0"], tb["row_y"], tb["x0"] + tb["total_w"], tb["row_y"] + fh, context.get_color_u32(ctx, types.COL_TABLE_HEADER_BG))
+    tb["row_idx"] = 0
+    for i in 0..tb["col_count"]:
+        table_set_column_index(ctx, i)
+        font.render_text(win["draw_list"], ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"], context.get_color_u32(ctx, types.COL_TEXT), tb["cols"][i]["label"])
+    tb["row_h"] = fh
+    finish_table_row(ctx, win, tb)
+    tb["row_idx"] = -1
+
+pub fn end_table(ctx: map):
+    let win = context.current_window(ctx)
+    let ts = win["tables"]
+    if len(ts) == 0:
+        return
+    let tb = ts.pop()
+    finish_table_row(ctx, win, tb)
+    let y1 = tb["row_y"]
+    if (tb["flags"] & types.TABLE_BORDERS_OUTER_H) != 0 or (tb["flags"] & types.TABLE_BORDERS_OUTER_V) != 0:
+        draw.add_rect(win["draw_list"], tb["x0"], tb["y0"], tb["x0"] + tb["total_w"], y1, context.get_color_u32(ctx, types.COL_TABLE_BORDER_STRONG), 1.0)
+    if (tb["flags"] & types.TABLE_BORDERS_INNER_V) != 0:
+        for i in 1..tb["col_count"]:
+            let vx = tb["cols"][i]["x"]
+            draw.add_line(win["draw_list"], vx, tb["y0"], vx, y1, context.get_color_u32(ctx, types.COL_TABLE_BORDER_LIGHT), 1.0)
+    win["cursor_x"] = tb["x0"]
+    win["cursor_y"] = y1 + ctx["style"]["item_spacing"]["y"]
+    let max_y = win["cursor_y"] - win["content_origin_y"] + win["scroll_y"]
+    if max_y > win["content_max_y"]:
+        win["content_max_y"] = max_y

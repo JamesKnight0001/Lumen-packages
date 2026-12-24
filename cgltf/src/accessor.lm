@@ -1,0 +1,287 @@
+import bits
+
+pub const COMP_R_8 = 5120
+pub const COMP_R_8U = 5121
+pub const COMP_R_16 = 5122
+pub const COMP_R_16U = 5123
+pub const COMP_R_32U = 5125
+pub const COMP_R_32F = 5126
+
+pub fn num_components(type_name: str) -> i64:
+    if type_name == "SCALAR":
+        return 1
+    if type_name == "VEC2":
+        return 2
+    if type_name == "VEC3":
+        return 3
+    if type_name == "VEC4":
+        return 4
+    if type_name == "MAT2":
+        return 4
+    if type_name == "MAT3":
+        return 9
+    if type_name == "MAT4":
+        return 16
+    return 0
+
+pub fn component_size(comp_type: i64) -> i64:
+    if comp_type == COMP_R_8 or comp_type == COMP_R_8U:
+        return 1
+    if comp_type == COMP_R_16 or comp_type == COMP_R_16U:
+        return 2
+    if comp_type == COMP_R_32U or comp_type == COMP_R_32F:
+        return 4
+    return 0
+
+pub fn calc_size(type_name: str, comp_type: i64) -> i64:
+    let csz = component_size(comp_type)
+    if type_name == "MAT2" and csz == 1:
+        return 8
+    if type_name == "MAT3" and csz == 1:
+        return 12
+    if type_name == "MAT3" and csz == 2:
+        return 24
+    return csz * num_components(type_name)
+
+fn read_u16_le(buf: list, off: i64) -> i64:
+    return buf[off] | (buf[off + 1] << 8)
+
+fn read_i16_le(buf: list, off: i64) -> i64:
+    let v = read_u16_le(buf, off)
+    if v >= 32768:
+        return v - 65536
+    return v
+
+fn read_i8(buf: list, off: i64) -> i64:
+    let v = buf[off]
+    if v >= 128:
+        return v - 256
+    return v
+
+fn read_u32_le(buf: list, off: i64) -> i64:
+    return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) & 0xFFFFFFFF
+
+fn read_f32_le(buf: list, off: i64) -> f64:
+    return bits.u32_to_f32(read_u32_le(buf, off))
+
+fn read_elem_float(buf: list, off: i64, comp_type: i64, normalized: bool) -> f64:
+    if comp_type == COMP_R_32F:
+        return read_f32_le(buf, off)
+    if comp_type == COMP_R_8:
+        let v = read_i8(buf, off)
+        if normalized:
+            let f = float(v) / 127.0
+            if f < -1.0:
+                return -1.0
+            return f
+        return float(v)
+    if comp_type == COMP_R_8U:
+        let v = buf[off]
+        if normalized:
+            return float(v) / 255.0
+        return float(v)
+    if comp_type == COMP_R_16:
+        let v = read_i16_le(buf, off)
+        if normalized:
+            let f = float(v) / 32767.0
+            if f < -1.0:
+                return -1.0
+            return f
+        return float(v)
+    if comp_type == COMP_R_16U:
+        let v = read_u16_le(buf, off)
+        if normalized:
+            return float(v) / 65535.0
+        return float(v)
+    if comp_type == COMP_R_32U:
+        let v = read_u32_le(buf, off)
+        if normalized:
+            return float(v) / 4294967295.0
+        return float(v)
+    raise "cgltf: unsupported componentType " + str(comp_type)
+
+fn read_elem_uint(buf: list, off: i64, comp_type: i64) -> i64:
+    if comp_type == COMP_R_8U:
+        return buf[off]
+    if comp_type == COMP_R_16U:
+        return read_u16_le(buf, off)
+    if comp_type == COMP_R_32U:
+        return read_u32_le(buf, off)
+    if comp_type == COMP_R_8:
+        let v = read_i8(buf, off)
+        if v < 0:
+            return 0
+        return v
+    if comp_type == COMP_R_16:
+        let v = read_i16_le(buf, off)
+        if v < 0:
+            return 0
+        return v
+    raise "cgltf: non-integer componentType " + str(comp_type)
+
+fn get_map_int(m: map, key: str, def_val: i64) -> i64:
+    if m.has(key):
+        return int(m[key])
+    return def_val
+
+fn get_map_bool(m: map, key: str, def_val: bool) -> bool:
+    if m.has(key):
+        return m[key]
+    return def_val
+
+fn resolve_view_slice(data: map, bv_idx: i64) -> map:
+    let bvs = data["buffer_views"]
+    if bv_idx < 0 or bv_idx >= len(bvs):
+        raise "cgltf: bufferView index out of range"
+    let bv = bvs[bv_idx]
+    let buf_idx = get_map_int(bv, "buffer", -1)
+    let bufs = data["buffer_data"]
+    if buf_idx < 0 or buf_idx >= len(bufs):
+        raise "cgltf: buffer index out of range"
+    let raw = bufs[buf_idx]
+    if raw == nil:
+        raise "cgltf: buffer data not loaded"
+    let bv_off = get_map_int(bv, "byteOffset", 0)
+    let bv_len = get_map_int(bv, "byteLength", 0)
+    let stride = get_map_int(bv, "byteStride", 0)
+    if bv_off < 0 or bv_len < 0 or bv_off + bv_len > len(raw):
+        raise "cgltf: bufferView out of bounds"
+    return {"bytes": raw, "offset": bv_off, "length": bv_len, "stride": stride}
+
+fn find_sparse_override(data: map, sparse: map, target_idx: i64) -> map?:
+    let count = get_map_int(sparse, "count", 0)
+    if count <= 0:
+        return nil
+    let indices_obj = sparse["indices"]
+    let values_obj = sparse["values"]
+    let iv = resolve_view_slice(data, get_map_int(indices_obj, "bufferView", -1))
+    let vv = resolve_view_slice(data, get_map_int(values_obj, "bufferView", -1))
+    let idx_comp = get_map_int(indices_obj, "componentType", 0)
+    let idx_csz = component_size(idx_comp)
+    let idx_base = iv["offset"] + get_map_int(indices_obj, "byteOffset", 0)
+    for i in 0..count:
+        let off = idx_base + i * idx_csz
+        if off + idx_csz > iv["offset"] + iv["length"]:
+            raise "cgltf: sparse indices out of bounds"
+        if read_elem_uint(iv["bytes"], off, idx_comp) == target_idx:
+            return {"bytes": vv["bytes"], "offset": vv["offset"] + get_map_int(values_obj, "byteOffset", 0), "end": vv["offset"] + vv["length"], "slot": i}
+    return nil
+
+pub fn read_float(data: map, accessor_idx: i64, index: i64) -> list:
+    let accs = data["accessors"]
+    if accessor_idx < 0 or accessor_idx >= len(accs):
+        raise "cgltf: accessor index out of range"
+    let acc = accs[accessor_idx]
+    let count = get_map_int(acc, "count", 0)
+    if index < 0 or index >= count:
+        raise "cgltf: accessor element index out of range"
+    let type_name = acc["type"]
+    let comp_type = get_map_int(acc, "componentType", 0)
+    let ncomp = num_components(type_name)
+    let csz = component_size(comp_type)
+    if ncomp == 0 or csz == 0:
+        raise "cgltf: invalid accessor type or componentType"
+    let normalized = get_map_bool(acc, "normalized", false)
+
+    # Check sparse override first
+    if acc.has("sparse"):
+        let sp = find_sparse_override(data, acc["sparse"], index)
+        if sp != nil:
+            let elem_bytes = ncomp * csz
+            let base = sp["offset"] + sp["slot"] * elem_bytes
+            if base + elem_bytes > sp["end"]:
+                raise "cgltf: sparse values out of bounds"
+            let out = []
+            for k in 0..ncomp:
+                out.push(read_elem_float(sp["bytes"], base + k * csz, comp_type, normalized))
+            return out
+
+    if not acc.has("bufferView"):
+        let zeros = []
+        for _ in 0..ncomp:
+            zeros.push(0.0)
+        return zeros
+
+    let sl = resolve_view_slice(data, get_map_int(acc, "bufferView", -1))
+    let acc_off = get_map_int(acc, "byteOffset", 0)
+    let stride = sl["stride"]
+    if stride == 0:
+        stride = calc_size(type_name, comp_type)
+    let base = sl["offset"] + acc_off + index * stride
+    let limit = sl["offset"] + sl["length"]
+    let out = []
+    # Respect glTF matrix column padding when csz < 4
+    if type_name == "MAT2" and csz == 1:
+        for c in 0..2:
+            for r in 0..2:
+                let p = base + c * 4 + r
+                if p + 1 > limit:
+                    raise "cgltf: accessor read out of bounds"
+                out.push(read_elem_float(sl["bytes"], p, comp_type, normalized))
+        return out
+    for k in 0..ncomp:
+        let p = base + k * csz
+        if p + csz > limit:
+            raise "cgltf: accessor read out of bounds"
+        out.push(read_elem_float(sl["bytes"], p, comp_type, normalized))
+    return out
+
+pub fn read_uint(data: map, accessor_idx: i64, index: i64) -> list:
+    let accs = data["accessors"]
+    if accessor_idx < 0 or accessor_idx >= len(accs):
+        raise "cgltf: accessor index out of range"
+    let acc = accs[accessor_idx]
+    let count = get_map_int(acc, "count", 0)
+    if index < 0 or index >= count:
+        raise "cgltf: accessor element index out of range"
+    let type_name = acc["type"]
+    let comp_type = get_map_int(acc, "componentType", 0)
+    let ncomp = num_components(type_name)
+    let csz = component_size(comp_type)
+    if ncomp == 0 or csz == 0:
+        raise "cgltf: invalid accessor type or componentType"
+    if not acc.has("bufferView"):
+        let zeros = []
+        for _ in 0..ncomp:
+            zeros.push(0)
+        return zeros
+    let sl = resolve_view_slice(data, get_map_int(acc, "bufferView", -1))
+    let acc_off = get_map_int(acc, "byteOffset", 0)
+    let stride = sl["stride"]
+    if stride == 0:
+        stride = calc_size(type_name, comp_type)
+    let base = sl["offset"] + acc_off + index * stride
+    let limit = sl["offset"] + sl["length"]
+    let out = []
+    for k in 0..ncomp:
+        let p = base + k * csz
+        if p + csz > limit:
+            raise "cgltf: accessor read out of bounds"
+        out.push(read_elem_uint(sl["bytes"], p, comp_type))
+    return out
+
+pub fn read_index(data: map, accessor_idx: i64, index: i64) -> i64:
+    let vals = read_uint(data, accessor_idx, index)
+    return vals[0]
+
+pub fn unpack_floats(data: map, accessor_idx: i64) -> list:
+    let accs = data["accessors"]
+    if accessor_idx < 0 or accessor_idx >= len(accs):
+        raise "cgltf: accessor index out of range"
+    let count = get_map_int(accs[accessor_idx], "count", 0)
+    let out = []
+    for i in 0..count:
+        let elem = read_float(data, accessor_idx, i)
+        for v in elem:
+            out.push(v)
+    return out
+
+pub fn unpack_indices(data: map, accessor_idx: i64) -> list:
+    let accs = data["accessors"]
+    if accessor_idx < 0 or accessor_idx >= len(accs):
+        raise "cgltf: accessor index out of range"
+    let count = get_map_int(accs[accessor_idx], "count", 0)
+    let out = []
+    for i in 0..count:
+        out.push(read_index(data, accessor_idx, i))
+    return out

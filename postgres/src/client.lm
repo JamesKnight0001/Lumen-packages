@@ -1,0 +1,123 @@
+import bytes
+import net
+import .wire
+import .auth
+
+const DEFAULT_TIMEOUT_MS = 5000
+const RECV_CHUNK = 65536
+
+pub fn connect(host: str, port: i64, user: str, password: str, database: str, timeout_ms: i64 = DEFAULT_TIMEOUT_MS) -> map:
+    if len(host) == 0:
+        raise "postgres: host must not be empty"
+    if port < 1 or port > 65535:
+        raise "postgres: port must be in 1..65535"
+    let sock = net.connect(host, port)
+    if sock < 0:
+        raise "postgres: failed to connect to " + host + ":" + str(port)
+    if timeout_ms > 0:
+        net.set_timeout(sock, timeout_ms)
+    let conn = {
+        "sock": sock,
+        "mock": nil,
+        "user": user,
+        "password": password,
+        "database": database,
+        "params": {},
+        "closed": false,
+    }
+    let startup = wire.startup_message(user, database, nil)
+    let reply = exchange(conn, startup)
+    finish_startup(conn, reply)
+    return conn
+
+pub fn connect_mock(user: str, password: str, database: str, responder) -> map:
+    let conn = {
+        "sock": -1,
+        "mock": responder,
+        "user": user,
+        "password": password,
+        "database": database,
+        "params": {},
+        "closed": false,
+    }
+    let startup = wire.startup_message(user, database, nil)
+    let reply = exchange(conn, startup)
+    finish_startup(conn, reply)
+    return conn
+
+fn exchange(conn: map, payload: list) -> list:
+    if conn["closed"]:
+        raise "postgres: connection is closed"
+    let mock = conn["mock"]
+    if mock != nil:
+        return mock(payload)
+    let sock = conn["sock"]
+    let sent = net.send(sock, bytes.to_str(payload))
+    if sent < 0:
+        raise "postgres: send failed"
+    let chunk = net.recv(sock, RECV_CHUNK)
+    if chunk == nil:
+        raise "postgres: recv failed or timed out"
+    return bytes.from_str(chunk)
+
+fn finish_startup(conn: map, first_reply: list):
+    let msgs = wire.parse_all_messages(first_reply)
+    for m in msgs:
+        let kind = m["type"]
+        if kind == "ErrorResponse":
+            let f = m["fields"]
+            let msg = "authentication error"
+            if f.has("M"):
+                msg = f["M"]
+            raise "postgres: " + msg
+        elif kind == "ParameterStatus":
+            conn["params"][m["name"]] = m["value"]
+        elif kind == "Authentication":
+            let code = m["code"]
+            if code == 3: # CleartextPassword
+                let pw_reply = exchange(conn, wire.password_message(conn["password"]))
+                finish_startup(conn, pw_reply)
+                return
+            elif code == 5: # MD5Password
+                let hash_pw = auth.md5_password(conn["user"], conn["password"], m["salt"])
+                let pw_reply = exchange(conn, wire.password_message(hash_pw))
+                finish_startup(conn, pw_reply)
+                return
+
+pub fn query(conn: map, sql: str) -> map:
+    let raw = exchange(conn, wire.query_message(sql))
+    let msgs = wire.parse_all_messages(raw)
+    let columns = []
+    let rows = []
+    let command_tag = ""
+    for m in msgs:
+        let kind = m["type"]
+        if kind == "ErrorResponse":
+            let f = m["fields"]
+            let msg = "query error"
+            if f.has("M"):
+                msg = f["M"]
+            raise "postgres: " + msg
+        elif kind == "RowDescription":
+            columns = m["columns"]
+        elif kind == "DataRow":
+            let raw_vals = m["values"]
+            let row = []
+            for i in 0..len(raw_vals):
+                if i < len(columns):
+                    row.push(wire.decode_value(columns[i]["type_oid"], raw_vals[i]))
+                else:
+                    row.push(raw_vals[i])
+            rows.push(row)
+        elif kind == "CommandComplete":
+            command_tag = m["tag"]
+    return {"columns": columns, "rows": rows, "tag": command_tag}
+
+pub fn close(conn: map):
+    if conn["closed"]:
+        return
+    if conn["sock"] >= 0:
+        net.send(conn["sock"], bytes.to_str(wire.terminate_message()))
+        net.close(conn["sock"])
+        conn["sock"] = -1
+    conn["closed"] = true
