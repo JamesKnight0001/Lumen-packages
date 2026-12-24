@@ -25,6 +25,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `box2d` | `0.1.0` | Pure Lumen 2D rigid-body physics engine ported from Box2D Lite | `lumen add box2d` |
 | `qrcode` | `0.1.0` | Pure Lumen QR Code Model 2 generator (versions 1..40, L/M/Q/H) ported from Nayuki | `lumen add qrcode` |
 | `redis` | `0.1.0` | Pure Lumen Redis RESP2/RESP3 protocol and TCP client ported from `redis-py` v7.4.1 | `lumen add redis` |
+| `postgres` | `0.1.0` | Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from `pg8000` | `lumen add postgres` |
 
 ## Search & Install
 

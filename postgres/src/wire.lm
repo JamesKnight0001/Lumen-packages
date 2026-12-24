@@ -1,0 +1,364 @@
+import bytes
+
+const MAX_MSG_LEN = 67108864
+const MAX_FIELDS = 16384
+
+pub const PROTOCOL_V3 = 196608 # (3 << 16) | 0
+
+# Common PostgreSQL OIDs
+pub const OID_BOOL = 16
+pub const OID_BYTEA = 17
+pub const OID_INT8 = 20
+pub const OID_INT2 = 21
+pub const OID_INT4 = 23
+pub const OID_TEXT = 25
+pub const OID_FLOAT4 = 700
+pub const OID_FLOAT8 = 701
+pub const OID_VARCHAR = 1043
+
+fn push_u32_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 24) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn push_u16_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn push_cstr(buf, s: str):
+    let bs = bytes.from_str(s)
+    for i in 0..len(bs):
+        bytes.buf_push(buf, bs[i])
+    bytes.buf_push(buf, 0)
+
+fn push_str(buf, s: str):
+    let bs = bytes.from_str(s)
+    for i in 0..len(bs):
+        bytes.buf_push(buf, bs[i])
+
+fn read_u32_be(data: list, off: i64) -> i64:
+    return ((data[off] << 24) | (data[off + 1] << 16) | (data[off + 2] << 8) | data[off + 3]) & 0xFFFFFFFF
+
+fn read_i32_be(data: list, off: i64) -> i64:
+    let v = read_u32_be(data, off)
+    if v >= 2147483648:
+        return v - 4294967296
+    return v
+
+fn read_u16_be(data: list, off: i64) -> i64:
+    return (data[off] << 8) | data[off + 1]
+
+fn read_i16_be(data: list, off: i64) -> i64:
+    let v = read_u16_be(data, off)
+    if v >= 32768:
+        return v - 65536
+    return v
+
+fn read_cstr(data: list, pos: i64, limit: i64) -> map:
+    let p = pos
+    while p < limit and data[p] != 0:
+        p = p + 1
+    if p >= limit:
+        raise "postgres: unterminated C string in wire frame"
+    let buf = bytes.buf_new()
+    for i in pos..p:
+        bytes.buf_push(buf, data[i])
+    let s = bytes.to_str(bytes.buf_to_bytes(buf))
+    bytes.buf_free(buf)
+    return {"text": s, "next": p + 1}
+
+fn slice_bytes(data: list, start: i64, end_pos: i64) -> list:
+    if end_pos < start or end_pos > len(data):
+        raise "postgres: byte slice out of bounds"
+    let buf = bytes.buf_new()
+    for i in start..end_pos:
+        bytes.buf_push(buf, data[i])
+    let out = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return out
+
+fn framed_msg(tag: i64, body: list) -> list:
+    let buf = bytes.buf_new()
+    bytes.buf_push(buf, tag)
+    push_u32_be(buf, 4 + len(body))
+    for i in 0..len(body):
+        bytes.buf_push(buf, body[i])
+    let out = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return out
+
+pub fn startup_message(user: str, database: str, extra: map?) -> list:
+    let body = bytes.buf_new()
+    push_u32_be(body, PROTOCOL_V3)
+    push_cstr(body, "user")
+    push_cstr(body, user)
+    if len(database) > 0:
+        push_cstr(body, "database")
+        push_cstr(body, database)
+    if extra != nil:
+        for k in extra.keys():
+            push_cstr(body, str(k))
+            push_cstr(body, str(extra[k]))
+    bytes.buf_push(body, 0)
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+
+    let out = bytes.buf_new()
+    push_u32_be(out, 4 + len(b))
+    for i in 0..len(b):
+        bytes.buf_push(out, b[i])
+    let res = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return res
+
+pub fn password_message(password: str) -> list:
+    let body = bytes.buf_new()
+    push_cstr(body, password)
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(112, b) # 'p'
+
+pub fn sasl_initial_response(mechanism: str, client_first: str) -> list:
+    let body = bytes.buf_new()
+    push_cstr(body, mechanism)
+    let cb = bytes.from_str(client_first)
+    push_u32_be(body, len(cb))
+    for i in 0..len(cb):
+        bytes.buf_push(body, cb[i])
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(112, b) # 'p'
+
+pub fn sasl_response(client_final: str) -> list:
+    let body = bytes.buf_new()
+    push_str(body, client_final)
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(112, b) # 'p'
+
+pub fn query_message(sql: str) -> list:
+    let body = bytes.buf_new()
+    push_cstr(body, sql)
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(81, b) # 'Q'
+
+pub fn parse_message(stmt_name: str, sql: str, param_oids: list) -> list:
+    let body = bytes.buf_new()
+    push_cstr(body, stmt_name)
+    push_cstr(body, sql)
+    push_u16_be(body, len(param_oids))
+    for oid in param_oids:
+        push_u32_be(body, int(oid))
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(80, b) # 'P'
+
+pub fn bind_message(portal: str, stmt_name: str, params: list) -> list:
+    let body = bytes.buf_new()
+    push_cstr(body, portal)
+    push_cstr(body, stmt_name)
+    push_u16_be(body, 0) # all params text format
+    push_u16_be(body, len(params))
+    for p in params:
+        if p == nil:
+            push_u32_be(body, 0xFFFFFFFF)
+        else:
+            let pb = bytes.from_str(str(p))
+            push_u32_be(body, len(pb))
+            for i in 0..len(pb):
+                bytes.buf_push(body, pb[i])
+    push_u16_be(body, 0) # all results text format
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(66, b) # 'B'
+
+pub fn describe_message(kind: str, name: str) -> list:
+    let body = bytes.buf_new()
+    let kb = bytes.from_str(kind)
+    bytes.buf_push(body, kb[0]) # 'S' or 'P'
+    push_cstr(body, name)
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(68, b) # 'D'
+
+pub fn execute_message(portal: str, max_rows: i64) -> list:
+    let body = bytes.buf_new()
+    push_cstr(body, portal)
+    push_u32_be(body, max_rows)
+    let b = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    return framed_msg(69, b) # 'E'
+
+pub fn sync_message() -> list:
+    return framed_msg(83, []) # 'S'
+
+pub fn terminate_message() -> list:
+    return framed_msg(88, []) # 'X'
+
+fn parse_notice_fields(data: list, start: i64, limit: i64) -> map:
+    let fields = {}
+    let p = start
+    while p < limit:
+        let code = data[p]
+        p = p + 1
+        if code == 0:
+            break
+        let r = read_cstr(data, p, limit)
+        let k = bytes.to_str([code])
+        fields[k] = r["text"]
+        p = r["next"]
+    return fields
+
+pub fn decode_value(oid: i64, raw_text):
+    if raw_text == nil:
+        return nil
+    if oid == OID_BOOL:
+        return raw_text == "t" or raw_text == "true"
+    if oid == OID_INT2 or oid == OID_INT4 or oid == OID_INT8:
+        return int(raw_text)
+    if oid == OID_FLOAT4 or oid == OID_FLOAT8:
+        return float(raw_text)
+    if oid == OID_BYTEA and raw_text.starts_with("\\x"):
+        return bytes.from_hex(raw_text[2:len(raw_text)])
+    return raw_text
+
+pub fn parse_message_at(data: list, pos: i64) -> map:
+    let n = len(data)
+    if pos + 5 > n:
+        raise "postgres: truncated message header"
+    let tag = data[pos]
+    let mlen = read_u32_be(data, pos + 1)
+    if mlen < 4 or mlen > MAX_MSG_LEN:
+        raise "postgres: invalid message length " + str(mlen)
+    let end_pos = pos + 1 + mlen
+    if end_pos > n:
+        raise "postgres: truncated message body"
+    let p = pos + 5
+
+    # 'R' Authentication
+    if tag == 82:
+        if p + 4 > end_pos:
+            raise "postgres: truncated Auth message"
+        let code = read_u32_be(data, p)
+        p = p + 4
+        let msg = {"type": "Authentication", "code": code, "next": end_pos}
+        if code == 5: # MD5
+            if p + 4 > end_pos:
+                raise "postgres: truncated MD5 salt"
+            msg["salt"] = slice_bytes(data, p, p + 4)
+        elif code == 10: # SASL
+            let mechs = []
+            while p < end_pos and data[p] != 0:
+                let r = read_cstr(data, p, end_pos)
+                mechs.push(r["text"])
+                p = r["next"]
+            msg["mechanisms"] = mechs
+        elif code == 11 or code == 12:
+            msg["data"] = bytes.to_str(slice_bytes(data, p, end_pos))
+        return msg
+
+    # 'S' ParameterStatus
+    if tag == 83:
+        let k = read_cstr(data, p, end_pos)
+        let v = read_cstr(data, k["next"], end_pos)
+        return {"type": "ParameterStatus", "name": k["text"], "value": v["text"], "next": end_pos}
+
+    # 'K' BackendKeyData
+    if tag == 75:
+        if p + 8 > end_pos:
+            raise "postgres: truncated BackendKeyData"
+        return {"type": "BackendKeyData", "pid": read_i32_be(data, p), "secret": read_i32_be(data, p + 4), "next": end_pos}
+
+    # 'Z' ReadyForQuery
+    if tag == 90:
+        if p + 1 > end_pos:
+            raise "postgres: truncated ReadyForQuery"
+        return {"type": "ReadyForQuery", "status": bytes.to_str([data[p]]), "next": end_pos}
+
+    # 'T' RowDescription
+    if tag == 84:
+        if p + 2 > end_pos:
+            raise "postgres: truncated RowDescription"
+        let ncols = read_u16_be(data, p)
+        if ncols > MAX_FIELDS:
+            raise "postgres: too many columns"
+        p = p + 2
+        let cols = []
+        for _ in 0..ncols:
+            let nm = read_cstr(data, p, end_pos)
+            p = nm["next"]
+            if p + 18 > end_pos:
+                raise "postgres: truncated column descriptor"
+            let col = {
+                "name": nm["text"],
+                "table_oid": read_u32_be(data, p),
+                "col_num": read_i16_be(data, p + 4),
+                "type_oid": read_u32_be(data, p + 6),
+                "type_size": read_i16_be(data, p + 10),
+                "type_mod": read_i32_be(data, p + 12),
+                "format": read_i16_be(data, p + 16),
+            }
+            p = p + 18
+            cols.push(col)
+        return {"type": "RowDescription", "columns": cols, "next": end_pos}
+
+    # 'D' DataRow
+    if tag == 68:
+        if p + 2 > end_pos:
+            raise "postgres: truncated DataRow"
+        let ncols = read_u16_be(data, p)
+        if ncols > MAX_FIELDS:
+            raise "postgres: too many fields"
+        p = p + 2
+        let vals = []
+        for _ in 0..ncols:
+            if p + 4 > end_pos:
+                raise "postgres: truncated field length"
+            let flen = read_i32_be(data, p)
+            p = p + 4
+            if flen == -1:
+                vals.push(nil)
+            elif flen < 0 or p + flen > end_pos:
+                raise "postgres: invalid field length " + str(flen)
+            else:
+                let s = bytes.to_str(slice_bytes(data, p, p + flen))
+                vals.push(s)
+                p = p + flen
+        return {"type": "DataRow", "values": vals, "next": end_pos}
+
+    # 'C' CommandComplete
+    if tag == 67:
+        let r = read_cstr(data, p, end_pos)
+        return {"type": "CommandComplete", "tag": r["text"], "next": end_pos}
+
+    # 'E' ErrorResponse / 'N' NoticeResponse
+    if tag == 69 or tag == 78:
+        let kind = "ErrorResponse"
+        if tag == 78:
+            kind = "NoticeResponse"
+        let fields = parse_notice_fields(data, p, end_pos)
+        return {"type": kind, "fields": fields, "next": end_pos}
+
+    # '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse
+    if tag == 49:
+        return {"type": "ParseComplete", "next": end_pos}
+    if tag == 50:
+        return {"type": "BindComplete", "next": end_pos}
+    if tag == 110:
+        return {"type": "NoData", "next": end_pos}
+    if tag == 73:
+        return {"type": "EmptyQueryResponse", "next": end_pos}
+
+    raise "postgres: unknown backend message tag " + str(tag)
+
+pub fn parse_all_messages(data: list) -> list:
+    let out = []
+    let pos = 0
+    let n = len(data)
+    while pos < n:
+        let m = parse_message_at(data, pos)
+        out.push(m)
+        pos = m["next"]
+    return out

@@ -1,0 +1,160 @@
+import bytes
+import postgres as pg
+
+fn push_u32_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 24) & 255)
+    bytes.buf_push(buf, (v >> 16) & 255)
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn push_u16_be(buf, v: i64):
+    bytes.buf_push(buf, (v >> 8) & 255)
+    bytes.buf_push(buf, v & 255)
+
+fn make_datarow(cols: list) -> list:
+    let body = bytes.buf_new()
+    push_u16_be(body, len(cols))
+    for c in cols:
+        if c == nil:
+            push_u32_be(body, 0xFFFFFFFF)
+        else:
+            let cb = bytes.from_str(c)
+            push_u32_be(body, len(cb))
+            for b in cb:
+                bytes.buf_push(body, b)
+    let bb = bytes.buf_to_bytes(body)
+    bytes.buf_free(body)
+    let out = bytes.buf_new()
+    bytes.buf_push(out, 68) # 'D'
+    push_u32_be(out, 4 + len(bb))
+    for b in bb:
+        bytes.buf_push(out, b)
+    let res = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return res
+
+@test
+fn test_wire_packets_and_auth_vectors():
+    # Exact ground truth from Python pg8000 / PostgreSQL v3.0 & RFC 7677
+    assert(bytes.to_hex(pg.startup_message("postgres", "mydb", nil)) == "00000025000300007573657200706f737467726573006461746162617365006d7964620000")
+    assert(bytes.to_hex(pg.query_message("SELECT 1;")) == "510000000e53454c45435420313b00")
+    assert(pg.md5_password("postgres", "secret", [0x12, 0x34, 0x56, 0x78]) == "md521561af64619ca746c2a6c4d6cbedb30")
+
+    let scram = pg.scram_client_final(
+        "pencil",
+        "n=user,r=fyko+d2lbbFgONRv9qkxdawL",
+        "r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,s=QSXCR+Q6sek8bf92,i=4096",
+    )
+    assert(scram["proof"] == "qQRLRHGPDGjB+7iVAE7NNi5xEoHKHuLCHPNQ8BTmvds=")
+
+@test
+fn test_mock_session_and_type_decoding():
+    let step = {"n": 0}
+    fn fake_pg(payload: list) -> list:
+        let s = step["n"]
+        step["n"] = s + 1
+        if s == 0:
+            # AuthenticationOk + ParameterStatus + ReadyForQuery
+            return bytes.from_hex("52000000080000000053000000187365727665725f76657273696f6e0031362e32005a0000000549")
+        # RowDescription(id:int4, name:text) + DataRow(42, "Ada") + CommandComplete("SELECT 1") + ReadyForQuery
+        let rd = bytes.buf_new()
+        bytes.buf_push(rd, 84) # 'T'
+        let rdb = bytes.buf_new()
+        push_u16_be(rdb, 2)
+        for b in bytes.from_str("id"):
+            bytes.buf_push(rdb, b)
+        bytes.buf_push(rdb, 0)
+        push_u32_be(rdb, 0)
+        push_u16_be(rdb, 1)
+        push_u32_be(rdb, pg.OID_INT4)
+        push_u16_be(rdb, 4)
+        push_u32_be(rdb, 0xFFFFFFFF)
+        push_u16_be(rdb, 0)
+        for b in bytes.from_str("name"):
+            bytes.buf_push(rdb, b)
+        bytes.buf_push(rdb, 0)
+        push_u32_be(rdb, 0)
+        push_u16_be(rdb, 2)
+        push_u32_be(rdb, pg.OID_TEXT)
+        push_u16_be(rdb, 0xFFFF)
+        push_u32_be(rdb, 0xFFFFFFFF)
+        push_u16_be(rdb, 0)
+        let rdb_b = bytes.buf_to_bytes(rdb)
+        bytes.buf_free(rdb)
+        push_u32_be(rd, 4 + len(rdb_b))
+        for b in rdb_b:
+            bytes.buf_push(rd, b)
+        for b in make_datarow(["42", "Ada"]):
+            bytes.buf_push(rd, b)
+        # CommandComplete "SELECT 1\0"
+        let cc = bytes.from_str("SELECT 1")
+        bytes.buf_push(rd, 67)
+        push_u32_be(rd, 4 + len(cc) + 1)
+        for b in cc:
+            bytes.buf_push(rd, b)
+        bytes.buf_push(rd, 0)
+        # ReadyForQuery 'I'
+        for b in bytes.from_hex("5a0000000549"):
+            bytes.buf_push(rd, b)
+        let out = bytes.buf_to_bytes(rd)
+        bytes.buf_free(rd)
+        return out
+
+    let conn = pg.connect_mock("postgres", "secret", "mydb", fake_pg)
+    assert(conn["params"]["server_version"] == "16.2")
+    let res = pg.query(conn, "SELECT id, name FROM users;")
+    assert(res["tag"] == "SELECT 1")
+    assert(len(res["rows"]) == 1)
+    assert(res["rows"][0][0] == 42)
+    assert(res["rows"][0][1] == "Ada")
+    assert(pg.decode_value(pg.OID_BOOL, "t") == true)
+    assert(pg.decode_value(pg.OID_FLOAT8, "3.5") == 3.5)
+    assert(pg.decode_value(pg.OID_TEXT, nil) == nil)
+    pg.close(conn)
+
+@test
+fn test_large_rows_and_hostile_inputs():
+    let buf = bytes.buf_new()
+    for i in 0..200:
+        for b in make_datarow([str(i), "u" + str(i), nil]):
+            bytes.buf_push(buf, b)
+    let raw = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    let msgs = pg.parse_all_messages(raw)
+    assert(len(msgs) == 200)
+    assert(msgs[0]["values"][0] == "0" and msgs[199]["values"][1] == "u199" and msgs[199]["values"][2] == nil)
+
+    let bad_hdr = false
+    try:
+        pg.parse_message_at([68, 0], 0)
+    catch e:
+        bad_hdr = true
+    assert(bad_hdr)
+
+    let bad_len = false
+    try:
+        pg.parse_message_at([68, 0, 0, 0, 2], 0)
+    catch e:
+        bad_len = true
+    assert(bad_len)
+
+    let bad_tag = false
+    try:
+        pg.parse_message_at([255, 0, 0, 0, 4], 0)
+    catch e:
+        bad_tag = true
+    assert(bad_tag)
+
+    let bad_salt = false
+    try:
+        pg.md5_password("u", "p", [1, 2])
+    catch e:
+        bad_salt = true
+    assert(bad_salt)
+
+    let bad_port = false
+    try:
+        pg.connect("127.0.0.1", 0, "u", "p", "db")
+    catch e:
+        bad_port = true
+    assert(bad_port)

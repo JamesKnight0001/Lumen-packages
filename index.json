@@ -153,6 +153,15 @@
       "files": ["src/lib.lm", "src/resp.lm", "src/client.lm"],
       "sha256": "e9e9d16a03b10987b2b4ac12e47447df6a546118705cb9e901adba293a3d6a27",
       "keywords": ["redis", "resp", "resp2", "resp3", "database", "client", "tcp"]
+    },
+    {
+      "name": "postgres",
+      "version": "0.1.0",
+      "description": "Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from pg8000",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/wire.lm", "src/auth.lm", "src/client.lm"],
+      "sha256": "fd0ceae96d3b5407fe6778049fd0366b205300dcabda8cb99280ba5b923252e6",
+      "keywords": ["postgres", "postgresql", "pgwire", "pg8000", "sql", "database", "client"]
     }
   ]
 }

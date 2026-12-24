@@ -1,0 +1,11 @@
+[package]
+name = "postgres"
+version = "0.1.0"
+description = "Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from pg8000"
+license = "BSD-3-Clause"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["postgres", "postgresql", "pgwire", "pg8000", "sql", "database", "client"]
+files = ["src/lib.lm", "src/wire.lm", "src/auth.lm", "src/client.lm"]
+
+[dependencies]
