@@ -135,6 +135,15 @@
       "files": ["src/lib.lm", "src/math2d.lm", "src/collide.lm", "src/world.lm"],
       "sha256": "6bd6c28c304cbc1fff082f4975694e92d2702eb3e9fe12739b9f070323b3627c",
       "keywords": ["physics", "2d", "box2d", "rigid-body", "collision", "impulse"]
+    },
+    {
+      "name": "qrcode",
+      "version": "0.1.0",
+      "description": "Pure Lumen QR Code Model 2 generator (versions 1..40, ECC L/M/Q/H, numeric/alphanumeric/byte/ECI, SVG/ASCII) ported from Nayuki QR-Code-generator",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/tables.lm", "src/segment.lm"],
+      "sha256": "18b5f411ef8ada2c3fa3c8aa6787a7c5672a080cb87b6b33f380b85785b77c9e",
+      "keywords": ["qrcode", "qr", "barcode", "encoding", "nayuki"]
     }
   ]
 }

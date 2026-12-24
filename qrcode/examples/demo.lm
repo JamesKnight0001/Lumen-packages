@@ -1,0 +1,6 @@
+import qrcode
+
+fn main():
+    let qr = qrcode.encode_text("https://lumen.dev", qrcode.ECC_MEDIUM)
+    print(f"version={qrcode.get_version(qr)} size={qrcode.get_size(qr)} mask={qrcode.get_mask(qr)} fnv={qrcode.fnv1a(qr)}")
+    print(qrcode.to_ascii(qr, 1))

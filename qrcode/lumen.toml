@@ -1,0 +1,11 @@
+[package]
+name = "qrcode"
+version = "0.1.0"
+description = "Pure Lumen QR Code Model 2 generator (versions 1..40, ECC L/M/Q/H, numeric/alphanumeric/byte/ECI) ported from Nayuki QR-Code-generator"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["qrcode", "qr", "barcode", "encoding", "nayuki"]
+files = ["src/lib.lm", "src/tables.lm", "src/segment.lm"]
+
+[dependencies]

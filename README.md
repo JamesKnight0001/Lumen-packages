@@ -23,6 +23,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `imgui` | `0.1.0` | Pure Lumen immediate-mode GUI ported from Dear ImGui v1.92.9b (with software BMP/PNG renderer) | `lumen add stb_rect_pack stb_truetype imgui` |
 | `cgltf` | `0.1.0` | Pure Lumen glTF 2.0 and GLB binary parser ported from `cgltf.h` v1.15 | `lumen add cgltf` |
 | `box2d` | `0.1.0` | Pure Lumen 2D rigid-body physics engine ported from Box2D Lite | `lumen add box2d` |
+| `qrcode` | `0.1.0` | Pure Lumen QR Code Model 2 generator (versions 1..40, L/M/Q/H) ported from Nayuki | `lumen add qrcode` |
 
 ## Search & Install
 
