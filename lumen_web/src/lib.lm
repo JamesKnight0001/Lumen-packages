@@ -1,0 +1,137 @@
+# Lumen Web — comprehensive pure-Lumen web framework (zero external dependencies).
+# Combines Express/Flask simplicity, FastAPI schema validation & OpenAPI,
+# modular routing, middleware, HS256 JWT/RBAC/sessions, templates, static/VFS hosting,
+# RFC 6455 WebSockets, SSE, Prometheus metrics, and a live TCP HTTP/1.1 server.
+
+import .http_proto
+import .router
+import .middleware
+import .auth
+import .template
+import .static_files
+import .body
+import .ws
+import .server
+
+# --- HTTP protocol & responses ---
+pub fn default_limits() -> map = http_proto.default_limits()
+pub fn status_text(code: i64) -> str = http_proto.status_text(code)
+pub fn parse_query(qs: str) -> map = http_proto.parse_query(qs)
+pub fn parse_cookies(hdr: str) -> map = http_proto.parse_cookies(hdr)
+pub fn decode_chunked(body: str, max_bytes: i64) -> str = http_proto.decode_chunked(body, max_bytes)
+pub fn request_new(method: str, target: str, headers: map, body: str) -> map = http_proto.request_new(method, target, headers, body)
+pub fn parse_request(raw: str, limits: map?) -> map = http_proto.parse_request(raw, limits)
+pub fn response_new(status: i64, body: str, content_type: str) -> map = http_proto.response_new(status, body, content_type)
+pub fn text(status: i64, body: str) -> map = http_proto.resp_text(status, body)
+pub fn html(status: i64, body: str) -> map = http_proto.resp_html(status, body)
+pub fn json_resp(status: i64, data) -> map = http_proto.resp_json(status, data)
+pub fn bytes_resp(status: i64, data: list, content_type: str) -> map = http_proto.resp_bytes(status, data, content_type)
+pub fn redirect(location: str, status: i64 = 302) -> map = http_proto.resp_redirect(location, status)
+pub fn error_resp(status: i64, message: str) -> map = http_proto.resp_error(status, message)
+pub fn sse(events: list) -> map = http_proto.resp_sse(events)
+pub fn format_sse_event(event: str, data: str, id: str = "", retry_ms: i64 = 0) -> str = http_proto.format_sse_event(event, data, id, retry_ms)
+pub fn set_cookie(res: map, name: str, value: str, opts: map?) = http_proto.set_cookie(res, name, value, opts)
+pub fn format_response(res: map) -> str = http_proto.format_response(res)
+pub fn format_chunked_response(res: map, chunks: list) -> str = http_proto.format_chunked_response(res, chunks)
+pub fn negotiate_content_type(accept_hdr: str, supported: list) -> str = http_proto.negotiate_content_type(accept_hdr, supported)
+
+# --- Router & OpenAPI ---
+pub fn router_new() -> map = router.router_new()
+pub fn add_route(r: map, method: str, pattern: str, handler, opts: map?) -> map = router.add_route(r, method, pattern, handler, opts)
+pub fn route_group(parent: map, prefix: str, mws: list) -> map = router.route_group(parent, prefix, mws)
+pub fn mount_router(parent: map, prefix: str, child: map) = router.mount_router(parent, prefix, child)
+pub fn url_for(r: map, name: str, params: map) -> str = router.url_for(r, name, params)
+pub fn match_route(r: map, method: str, req_path: str, host: str) -> map = router.match_route(r, method, req_path, host)
+pub fn generate_openapi(r: map, title: str, version: str) -> map = router.generate_openapi(r, title, version)
+
+# --- Middleware & Metrics ---
+pub fn run_pipeline(mws: list, req: map, final_handler) -> map = middleware.run_pipeline(mws, req, final_handler)
+pub fn mw_request_id() = middleware.mw_request_id()
+pub fn mw_logger(sink: list) = middleware.mw_logger(sink)
+pub fn mw_cors(opts: map?) = middleware.mw_cors(opts)
+pub fn mw_security_headers(opts: map?) = middleware.mw_security_headers(opts)
+pub fn mw_rate_limit(max_reqs: i64, window_ms: i64) = middleware.mw_rate_limit(max_reqs, window_ms)
+pub fn mw_compress(min_bytes: i64) = middleware.mw_compress(min_bytes)
+pub fn csrf_token_for(sid: str, secret: str) -> str = middleware.csrf_token_for(sid, secret)
+pub fn mw_csrf(secret: str) = middleware.mw_csrf(secret)
+pub fn mw_error_handler() = middleware.mw_error_handler()
+pub fn metrics_new() -> map = middleware.metrics_new()
+pub fn mw_metrics(m: map) = middleware.mw_metrics(m)
+pub fn prometheus_export(m: map) -> str = middleware.prometheus_export(m)
+
+# --- Auth, JWT, Sessions & RBAC ---
+pub fn parse_basic_auth(req: map) = auth.parse_basic_auth(req)
+pub fn parse_bearer_token(req: map) -> str = auth.parse_bearer_token(req)
+pub fn mw_api_key(valid_keys: list, header_name: str = "x-api-key") = auth.mw_api_key(valid_keys, header_name)
+pub fn jwt_sign(payload: map, secret: str, exp_sec: i64, now_sec: i64) -> str = auth.jwt_sign(payload, secret, exp_sec, now_sec)
+pub fn jwt_verify(token: str, secret: str, now_sec: i64) = auth.jwt_verify(token, secret, now_sec)
+pub fn mw_jwt_auth(secret: str) = auth.mw_jwt_auth(secret)
+pub fn session_store_new() -> map = auth.session_store_new()
+pub fn session_create(store: map, data: map, ttl_sec: i64, now_sec: i64) -> str = auth.session_create(store, data, ttl_sec, now_sec)
+pub fn session_get(store: map, sid: str, now_sec: i64) = auth.session_get(store, sid, now_sec)
+pub fn session_destroy(store: map, sid: str) = auth.session_destroy(store, sid)
+pub fn mw_session(store: map, cookie_name: str = "sid") = auth.mw_session(store, cookie_name)
+pub fn mw_require_role(role: str) = auth.mw_require_role(role)
+pub fn mw_require_permission(perm: str) = auth.mw_require_permission(perm)
+
+# --- Templates ---
+pub fn html_escape(s: str) -> str = template.html_escape(s)
+pub fn template_engine_new(root_dir: str, hot_reload: bool) -> map = template.template_engine_new(root_dir, hot_reload)
+pub fn template_register(eng: map, name: str, src: str) = template.template_register(eng, name, src)
+pub fn template_render_str(src: str, ctx: map, eng: map?) -> str = template.template_render_str(src, ctx, eng)
+pub fn template_render(eng: map, name: str, ctx: map) -> str = template.template_render(eng, name, ctx)
+
+# --- Static files & VFS ---
+pub fn mime_for_path(file_path: str, custom_mimes: map?) -> str = static_files.mime_for_path(file_path, custom_mimes)
+pub fn safe_resolve_path(root: str, rel_url_path: str) = static_files.safe_resolve_path(root, rel_url_path)
+pub fn serve_file(file_path: str, req: map, opts: map?) -> map = static_files.serve_file(file_path, req, opts)
+pub fn static_handler(root_dir: str, opts: map?) = static_files.static_handler(root_dir, opts)
+pub fn vfs_new() -> map = static_files.vfs_new()
+pub fn vfs_add(vfs: map, url_path: str, content: str, content_type: str = "") = static_files.vfs_add(vfs, url_path, content, content_type)
+pub fn vfs_add_bytes(vfs: map, url_path: str, data: list, content_type: str = "") = static_files.vfs_add_bytes(vfs, url_path, data, content_type)
+pub fn vfs_handler(vfs: map, opts: map?) = static_files.vfs_handler(vfs, opts)
+
+# --- Body parsing & Schema validation ---
+pub fn parse_json_body(req: map) = body.parse_json_body(req)
+pub fn parse_form_body(req: map) -> map = body.parse_form_body(req)
+pub fn parse_multipart(req: map) -> map = body.parse_multipart(req)
+pub fn validate_schema(data, schema: map) -> map = body.validate_schema(data, schema)
+
+# --- WebSockets (RFC 6455) ---
+pub const WS_CONT = ws.WS_CONT
+pub const WS_TEXT = ws.WS_TEXT
+pub const WS_BINARY = ws.WS_BINARY
+pub const WS_CLOSE = ws.WS_CLOSE
+pub const WS_PING = ws.WS_PING
+pub const WS_PONG = ws.WS_PONG
+pub fn ws_accept_key(sec_key: str) -> str = ws.ws_accept_key(sec_key)
+pub fn ws_handshake_response(req: map) -> map = ws.ws_handshake_response(req)
+pub fn ws_encode_frame(opcode: i64, payload: list, masked: bool, mask_key: list) -> list = ws.ws_encode_frame(opcode, payload, masked, mask_key)
+pub fn ws_decode_frame(raw: list) -> map = ws.ws_decode_frame(raw)
+pub fn ws_hub_new() -> map = ws.ws_hub_new()
+pub fn ws_join(hub: map, room: str, conn_id: str) = ws.ws_join(hub, room, conn_id)
+pub fn ws_leave(hub: map, room: str, conn_id: str) = ws.ws_leave(hub, room, conn_id)
+pub fn ws_room_members(hub: map, room: str) -> list = ws.ws_room_members(hub, room)
+pub fn ws_broadcast_room(hub: map, room: str, msg: str, send_fn) -> i64 = ws.ws_broadcast_room(hub, room, msg, send_fn)
+
+# --- App, Server, Test Client & Reverse Proxy ---
+pub fn app_new(config: map? = nil) -> map = server.app_new(config)
+pub fn app_use(app: map, mw) = server.app_use(app, mw)
+pub fn app_provide(app: map, name: str, service) = server.app_provide(app, name, service)
+pub fn app_service(app: map, name: str) = server.app_service(app, name)
+pub fn app_on(app: map, event: str, hook) = server.app_on(app, event, hook)
+pub fn route(app: map, method: str, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, method, pattern, handler, opts)
+pub fn get(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "GET", pattern, handler, opts)
+pub fn post(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "POST", pattern, handler, opts)
+pub fn put(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "PUT", pattern, handler, opts)
+pub fn delete(app: map, pattern: str, handler, opts: map? = nil) -> map = server.app_route(app, "DELETE", pattern, handler, opts)
+pub fn add_health_endpoints(app: map) = server.add_health_endpoints(app)
+pub fn enable_openapi(app: map, title: str, version: str) = server.enable_openapi(app, title, version)
+pub fn handle_request(app: map, req: map) -> map = server.handle_request(app, req)
+pub fn test_client(app: map) -> map = server.test_client(app)
+pub fn tc_request(tc: map, method: str, target: str, headers: map? = nil, body: str = "") -> map = server.tc_request(tc, method, target, headers, body)
+pub fn tc_get(tc: map, target: str, headers: map? = nil) -> map = server.tc_get(tc, target, headers)
+pub fn tc_post(tc: map, target: str, body: str, headers: map? = nil) -> map = server.tc_post(tc, target, body, headers)
+pub fn serve_socket_n(app: map, srv: i64, max_requests: i64) -> i64 = server.serve_socket_n(app, srv, max_requests)
+pub fn serve(app: map, host: str, port: i64) = server.serve(app, host, port)
+pub fn proxy_pass(upstream_base: str, req: map) -> map = server.proxy_pass(upstream_base, req)

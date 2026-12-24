@@ -1,0 +1,20 @@
+[package]
+name = "lumen_web"
+version = "0.1.0"
+description = "Pure-Lumen web framework: HTTP/1.1 server & parser, router, OpenAPI, middleware, JWT/RBAC/sessions, HTML templates, static/VFS hosting, multipart/schema validation, SSE, and RFC 6455 WebSockets"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["web", "http", "server", "router", "rest", "openapi", "websocket", "templates"]
+files = [
+    "src/lib.lm",
+    "src/http_proto.lm",
+    "src/router.lm",
+    "src/middleware.lm",
+    "src/auth.lm",
+    "src/template.lm",
+    "src/static_files.lm",
+    "src/body.lm",
+    "src/ws.lm",
+    "src/server.lm",
+]

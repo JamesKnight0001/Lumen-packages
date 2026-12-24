@@ -1,0 +1,273 @@
+# Modular HTTP router: static, dynamic (:param, :param:int), wildcard (*rest),
+# regex routes (re:^...), groups/prefixes, host/subdomain virtual hosting, priorities,
+# named routes + url_for, 405 Allow detection, and OpenAPI 3.0 spec + Swagger UI HTML.
+
+import regex
+import .http_proto
+
+pub fn router_new() -> map:
+    return {
+        "routes": [],
+        "named": {},
+        "prefix": "",
+        "middleware": [],
+        "host": "",
+        "fallback": nil,
+    }
+
+fn join_prefix(prefix: str, pattern: str) -> str:
+    if pattern.starts_with("re:"):
+        return pattern
+    if len(prefix) == 0:
+        if pattern.starts_with("/"):
+            return pattern
+        return "/" + pattern
+    let p = prefix
+    if p.ends_with("/"):
+        p = p[0:len(p) - 1]
+    if pattern == "/" or len(pattern) == 0:
+        return p
+    if pattern.starts_with("/"):
+        return p + pattern
+    return p + "/" + pattern
+
+pub fn add_route(r: map, method: str, pattern: str, handler, opts: map?) -> map:
+    let full_pat = join_prefix(r["prefix"], pattern)
+    let prio = 0
+    let name = ""
+    let host = r["host"]
+    let mws = []
+    for mw in r["middleware"]:
+        mws.push(mw)
+    let meta = {}
+    if opts != nil:
+        if opts.has("priority"):
+            prio = opts["priority"]
+        if opts.has("name"):
+            name = str(opts["name"])
+        if opts.has("host"):
+            host = str(opts["host"]).lower()
+        if opts.has("middleware"):
+            for mw in opts["middleware"]:
+                mws.push(mw)
+        meta = opts
+    let entry = {
+        "method": method.upper(),
+        "pattern": full_pat,
+        "handler": handler,
+        "priority": prio,
+        "name": name,
+        "host": host,
+        "middleware": mws,
+        "meta": meta,
+    }
+    r["routes"].push(entry)
+    if len(name) > 0:
+        r["named"][name] = full_pat
+    return entry
+
+pub fn route_group(parent: map, prefix: str, middleware: list) -> map:
+    let mws = []
+    for mw in parent["middleware"]:
+        mws.push(mw)
+    for mw in middleware:
+        mws.push(mw)
+    return {
+        "routes": parent["routes"],
+        "named": parent["named"],
+        "prefix": join_prefix(parent["prefix"], prefix),
+        "middleware": mws,
+        "host": parent["host"],
+        "fallback": nil,
+    }
+
+pub fn mount_router(parent: map, prefix: str, child: map):
+    for entry in child["routes"]:
+        let full_pat = join_prefix(prefix, entry["pattern"])
+        let mws = []
+        for mw in parent["middleware"]:
+            mws.push(mw)
+        for mw in entry["middleware"]:
+            mws.push(mw)
+        let host = entry["host"]
+        if len(host) == 0:
+            host = parent["host"]
+        let copied = {
+            "method": entry["method"],
+            "pattern": full_pat,
+            "handler": entry["handler"],
+            "priority": entry["priority"],
+            "name": entry["name"],
+            "host": host,
+            "middleware": mws,
+            "meta": entry["meta"],
+        }
+        parent["routes"].push(copied)
+        if len(entry["name"]) > 0:
+            parent["named"][entry["name"]] = full_pat
+
+pub fn url_for(r: map, name: str, params: map) -> str:
+    if not r["named"].has(name):
+        raise "lumen_web: unknown route name: " + name
+    let pat = r["named"][name]
+    let out = pat
+    for k in params.keys():
+        out = out.replace(":" + k + ":int", str(params[k]))
+        out = out.replace(":" + k, str(params[k]))
+    return out
+
+fn host_matches(rule_host: str, req_host: str) -> bool:
+    if len(rule_host) == 0:
+        return true
+    if rule_host.starts_with("*."):
+        let suffix = rule_host[1:len(rule_host)]
+        return req_host.ends_with(suffix) and len(req_host) > len(suffix)
+    return req_host == rule_host
+
+fn is_digits(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    for i in 0..len(s):
+        let ch = s[i:i + 1]
+        if ch < "0" or ch > "9":
+            return false
+    return true
+
+fn match_pattern(pattern: str, req_path: str):
+    if pattern.starts_with("re:"):
+        let rx = pattern[3:len(pattern)]
+        if regex.is_match(rx, req_path):
+            return {"ok": true, "params": {}, "score": 5}
+        return nil
+    if pattern == req_path:
+        return {"ok": true, "params": {}, "score": 100}
+    let psegs = pattern.split("/")
+    let rsegs = req_path.split("/")
+    let params = {}
+    let score = 0
+    let pi = 0
+    while pi < len(psegs):
+        let ps = psegs[pi]
+        if ps.starts_with("*"):
+            let key = ps[1:len(ps)]
+            let rest = ""
+            for ri in pi..len(rsegs):
+                if ri > pi:
+                    rest = rest + "/"
+                rest = rest + rsegs[ri]
+            if len(key) > 0:
+                params[key] = rest
+            return {"ok": true, "params": params, "score": score + 1}
+        if pi >= len(rsegs):
+            return nil
+        let rs = rsegs[pi]
+        if ps.starts_with(":"):
+            let spec = ps[1:len(ps)]
+            let colon = spec.find(":")
+            if colon >= 0:
+                let key = spec[0:colon]
+                let typ = spec[colon + 1:len(spec)]
+                if typ == "int":
+                    if not is_digits(rs):
+                        return nil
+                    params[key] = int(rs)
+                else:
+                    params[key] = rs
+            else:
+                params[spec] = rs
+            score = score + 5
+        elif ps == rs:
+            score = score + 10
+        else:
+            return nil
+        pi = pi + 1
+    if len(rsegs) != len(psegs):
+        return nil
+    return {"ok": true, "params": params, "score": score}
+
+pub fn match_route(r: map, method: str, req_path: str, host: str) -> map:
+    let m = method.upper()
+    let best = nil
+    let best_rank = -1000000
+    let allowed = []
+    for entry in r["routes"]:
+        if not host_matches(entry["host"], host):
+            continue
+        let mp = match_pattern(entry["pattern"], req_path)
+        if mp != nil:
+            let rm = entry["method"]
+            if rm == m or rm == "ANY" or (m == "HEAD" and rm == "GET"):
+                let rank = entry["priority"] * 1000 + mp["score"]
+                if rank > best_rank:
+                    best_rank = rank
+                    best = {"route": entry, "params": mp["params"]}
+            else:
+                let seen = false
+                for a in allowed:
+                    if a == rm:
+                        seen = true
+                if not seen:
+                    allowed.push(rm)
+    if best != nil:
+        return {"status": 200, "route": best["route"], "params": best["params"], "allowed": []}
+    if len(allowed) > 0:
+        return {"status": 405, "route": nil, "params": {}, "allowed": allowed}
+    return {"status": 404, "route": nil, "params": {}, "allowed": []}
+
+pub fn generate_openapi(r: map, title: str, version: str) -> map:
+    let paths = {}
+    for entry in r["routes"]:
+        let pat = entry["pattern"]
+        if pat.starts_with("re:") or pat.contains("*"):
+            continue
+        let oas_path = pat
+        let psegs = pat.split("/")
+        let path_params = []
+        for i in 0..len(psegs):
+            let s = psegs[i]
+            if s.starts_with(":"):
+                let spec = s[1:len(s)]
+                let colon = spec.find(":")
+                let pname = spec
+                let ptype = "string"
+                if colon >= 0:
+                    pname = spec[0:colon]
+                    if spec[colon + 1:len(spec)] == "int":
+                        ptype = "integer"
+                psegs[i] = "{" + pname + "}"
+                path_params.push({"name": pname, "in": "path", "required": true, "schema": {"type": ptype}})
+        let rebuilt = ""
+        for i in 0..len(psegs):
+            if i > 0:
+                rebuilt = rebuilt + "/"
+            rebuilt = rebuilt + psegs[i]
+        if len(rebuilt) == 0:
+            rebuilt = "/"
+        oas_path = rebuilt
+        if not paths.has(oas_path):
+            paths[oas_path] = {}
+        let summary = entry["method"] + " " + oas_path
+        let meta = entry["meta"]
+        if meta.has("summary"):
+            summary = str(meta["summary"])
+        let op = {
+            "summary": summary,
+            "parameters": path_params,
+            "responses": {"200": {"description": "OK"}},
+        }
+        if meta.has("tags"):
+            op["tags"] = meta["tags"]
+        paths[oas_path][entry["method"].lower()] = op
+    return {
+        "openapi": "3.0.3",
+        "info": {"title": title, "version": version},
+        "paths": paths,
+    }
+
+pub fn openapi_docs_html(spec_url: str, title: str) -> str:
+    let h = "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + title + " — API Docs</title>"
+    h = h + "<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;background:#0f172a;color:#e2e8f0}"
+    h = h + "pre{background:#1e293b;padding:1rem;border-radius:8px;overflow:auto}</style></head>"
+    h = h + "<body><h1>" + title + "</h1><p>OpenAPI spec: <a style=\"color:#38bdf8\" href=\"" + spec_url + "\">" + spec_url + "</a></p>"
+    h = h + "<pre id=\"spec\">Loading...</pre><script>fetch(\"" + spec_url + "\").then(r=>r.json()).then(d=>{document.getElementById('spec').textContent=JSON.stringify(d,null,2);});</script></body></html>"
+    return h

@@ -1,0 +1,44 @@
+import lumen_web as web
+
+fn main():
+    let app = web.app_new({"name": "Lumen Web Demo"})
+    let metrics = web.metrics_new()
+    let logs = []
+    web.app_use(app, web.mw_error_handler())
+    web.app_use(app, web.mw_request_id())
+    web.app_use(app, web.mw_security_headers(nil))
+    web.app_use(app, web.mw_cors(nil))
+    web.app_use(app, web.mw_logger(logs))
+    web.app_use(app, web.mw_metrics(metrics))
+    web.add_health_endpoints(app)
+    web.enable_openapi(app, "Lumen Web Demo", "0.1.0")
+
+    let tpl = app["templates"]
+    web.template_register(tpl, "base.html", "<html><body>{% block body %}Default{% endblock %}</body></html>")
+    web.template_register(tpl, "home.html", "{% extends \"base.html\" %}{% block body %}<h1>Hello {{ name | upper }}!</h1>{% endblock %}")
+
+    fn h_home(req: map) -> map:
+        let _ = req
+        return web.html(200, web.template_render(tpl, "home.html", {"name": "Lumen"}))
+
+    fn h_user(req: map) -> map:
+        return web.json_resp(200, {"id": req["params"]["id"], "role": "builder"})
+
+    web.get(app, "/", h_home, {"summary": "Render home page"})
+    web.get(app, "/users/:id:int", h_user, {"name": "user_detail", "summary": "Fetch user"})
+
+    let jwt = web.jwt_sign({"sub": "ada", "roles": ["admin"]}, "dev-secret", 3600, 1000)
+    let vfs = web.vfs_new()
+    web.vfs_add(vfs, "/app.js", "console.log('lumen_web');")
+    web.get(app, "/static/*path", web.vfs_handler(vfs, nil))
+
+    let tc = web.test_client(app)
+    let r_home = web.tc_get(tc, "/")
+    let r_user = web.tc_get(tc, "/users/42")
+    let r_oas = web.tc_get(tc, "/openapi.json")
+    print("home=" + str(r_home["status"]) + " " + r_home["body"])
+    print("user=" + str(r_user["status"]) + " " + r_user["body"])
+    print("jwt_ok=" + str(web.jwt_verify(jwt, "dev-secret", 1500) != nil))
+    print("ws_accept=" + web.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="))
+    print("openapi_ok=" + str(r_oas["status"] == 200 and r_oas["body"].contains("3.0.3")))
+    print("metrics_requests=" + str(metrics["requests_total"]))

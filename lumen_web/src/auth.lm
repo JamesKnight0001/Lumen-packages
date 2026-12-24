@@ -1,0 +1,168 @@
+# Authentication & authorization:
+# Basic auth, Bearer token, API key, HS256 JWT (HMAC-SHA256 + ct_eq), Sessions, and RBAC.
+
+import bytes
+import crypto
+import json
+import time
+import uuid
+import .http_proto
+
+fn b64url_encode(data_bytes: list) -> str:
+    let s = bytes.b64_encode(data_bytes)
+    s = s.replace("+", "-").replace("/", "_")
+    while s.ends_with("="):
+        s = s[0:len(s) - 1]
+    return s
+
+fn b64url_decode_str(s: str) -> str:
+    let padded = s.replace("-", "+").replace("_", "/")
+    while (len(padded) % 4) != 0:
+        padded = padded + "="
+    return bytes.b64_decode(padded)
+
+pub fn parse_basic_auth(req: map):
+    if not req["headers"].has("authorization"):
+        return nil
+    let auth = req["headers"]["authorization"]
+    if not auth.starts_with("Basic "):
+        return nil
+    let decoded = bytes.b64_decode(auth[6:len(auth)].trim())
+    let colon = decoded.find(":")
+    if colon < 0:
+        return nil
+    return {"user": decoded[0:colon], "password": decoded[colon + 1:len(decoded)]}
+
+pub fn parse_bearer_token(req: map) -> str:
+    if not req["headers"].has("authorization"):
+        return ""
+    let auth = req["headers"]["authorization"]
+    if not auth.starts_with("Bearer "):
+        return ""
+    return auth[7:len(auth)].trim()
+
+pub fn mw_api_key(valid_keys: list, header_name: str):
+    let hk = header_name.lower()
+    fn handle(req: map, next) -> map:
+        let key = ""
+        if req["headers"].has(hk):
+            key = req["headers"][hk]
+        elif req["query"].has("api_key"):
+            key = req["query"]["api_key"]
+        if len(key) == 0:
+            return http_proto.resp_error(401, "missing API key")
+        let ok = false
+        for vk in valid_keys:
+            if crypto.ct_eq(key, vk):
+                ok = true
+        if not ok:
+            return http_proto.resp_error(403, "invalid API key")
+        req["state"]["api_key"] = key
+        return next(req)
+    return handle
+
+pub fn jwt_sign(payload: map, secret: str, exp_sec: i64, now_sec: i64) -> str:
+    let hdr = {"alg": "HS256", "typ": "JWT"}
+    let claims = {}
+    for k in payload.keys():
+        claims[k] = payload[k]
+    if exp_sec > 0:
+        claims["iat"] = now_sec
+        claims["exp"] = now_sec + exp_sec
+    let h64 = b64url_encode(bytes.from_str(json.stringify(hdr)))
+    let p64 = b64url_encode(bytes.from_str(json.stringify(claims)))
+    let signing_input = h64 + "." + p64
+    let sig_hex = crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str(signing_input))
+    let s64 = b64url_encode(bytes.from_hex(sig_hex))
+    return signing_input + "." + s64
+
+pub fn jwt_verify(token: str, secret: str, now_sec: i64):
+    let parts = token.split(".")
+    if len(parts) != 3:
+        return nil
+    let signing_input = parts[0] + "." + parts[1]
+    let sig_hex = crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str(signing_input))
+    let expected = b64url_encode(bytes.from_hex(sig_hex))
+    if not crypto.ct_eq(parts[2], expected):
+        return nil
+    let hdr_str = b64url_decode_str(parts[0])
+    let hdr = json.parse(hdr_str)
+    if hdr == nil or not hdr.has("alg") or hdr["alg"] != "HS256":
+        return nil
+    let claims_str = b64url_decode_str(parts[1])
+    let claims = json.parse(claims_str)
+    if claims == nil:
+        return nil
+    if claims.has("exp") and now_sec > int(claims["exp"]):
+        return nil
+    return claims
+
+pub fn mw_jwt_auth(secret: str):
+    fn handle(req: map, next) -> map:
+        let tok = parse_bearer_token(req)
+        if len(tok) == 0:
+            return http_proto.resp_error(401, "missing bearer token")
+        let claims = jwt_verify(tok, secret, time.now() / 1000)
+        if claims == nil:
+            return http_proto.resp_error(401, "invalid or expired JWT")
+        req["state"]["user"] = claims
+        return next(req)
+    return handle
+
+pub fn session_store_new() -> map:
+    return {"sessions": {}}
+
+pub fn session_create(store: map, data: map, ttl_sec: i64, now_sec: i64) -> str:
+    let sid = uuid.v4()
+    store["sessions"][sid] = {"data": data, "expires_at": now_sec + ttl_sec}
+    return sid
+
+pub fn session_get(store: map, sid: str, now_sec: i64):
+    if not store["sessions"].has(sid):
+        return nil
+    let rec = store["sessions"][sid]
+    if now_sec > rec["expires_at"]:
+        store["sessions"].remove(sid)
+        return nil
+    return rec["data"]
+
+pub fn session_destroy(store: map, sid: str):
+    if store["sessions"].has(sid):
+        store["sessions"].remove(sid)
+
+pub fn mw_session(store: map, cookie_name: str):
+    fn handle(req: map, next) -> map:
+        if req["cookies"].has(cookie_name):
+            let sid = req["cookies"][cookie_name]
+            let data = session_get(store, sid, time.now() / 1000)
+            if data != nil:
+                req["state"]["session"] = data
+                req["state"]["session_id"] = sid
+        return next(req)
+    return handle
+
+pub fn mw_require_role(role: str):
+    fn handle(req: map, next) -> map:
+        if not req["state"].has("user"):
+            return http_proto.resp_error(401, "authentication required")
+        let user = req["state"]["user"]
+        if not user.has("roles"):
+            return http_proto.resp_error(403, "missing role: " + role)
+        for r in user["roles"]:
+            if str(r) == role:
+                return next(req)
+        return http_proto.resp_error(403, "forbidden: requires role " + role)
+    return handle
+
+pub fn mw_require_permission(perm: str):
+    fn handle(req: map, next) -> map:
+        if not req["state"].has("user"):
+            return http_proto.resp_error(401, "authentication required")
+        let user = req["state"]["user"]
+        if not user.has("permissions"):
+            return http_proto.resp_error(403, "missing permission: " + perm)
+        for p in user["permissions"]:
+            if str(p) == perm:
+                return next(req)
+        return http_proto.resp_error(403, "forbidden: requires permission " + perm)
+    return handle

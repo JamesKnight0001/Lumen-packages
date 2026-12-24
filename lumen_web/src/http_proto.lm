@@ -1,0 +1,435 @@
+# HTTP/1.0 & HTTP/1.1 request parser, response builders, cookies, SSE, and content negotiation.
+
+import bytes
+import http
+import json
+
+pub const DEFAULT_MAX_HEADER_BYTES = 65536
+pub const DEFAULT_MAX_BODY_BYTES = 10485760
+pub const DEFAULT_MAX_HEADERS = 100
+
+pub fn default_limits() -> map:
+    return {
+        "max_header_bytes": DEFAULT_MAX_HEADER_BYTES,
+        "max_body_bytes": DEFAULT_MAX_BODY_BYTES,
+        "max_headers": DEFAULT_MAX_HEADERS,
+    }
+
+pub fn status_text(code: i64) -> str:
+    if code == 101:
+        return "Switching Protocols"
+    if code == 200:
+        return "OK"
+    if code == 201:
+        return "Created"
+    if code == 202:
+        return "Accepted"
+    if code == 204:
+        return "No Content"
+    if code == 206:
+        return "Partial Content"
+    if code == 301:
+        return "Moved Permanently"
+    if code == 302:
+        return "Found"
+    if code == 304:
+        return "Not Modified"
+    if code == 307:
+        return "Temporary Redirect"
+    if code == 308:
+        return "Permanent Redirect"
+    if code == 400:
+        return "Bad Request"
+    if code == 401:
+        return "Unauthorized"
+    if code == 403:
+        return "Forbidden"
+    if code == 404:
+        return "Not Found"
+    if code == 405:
+        return "Method Not Allowed"
+    if code == 409:
+        return "Conflict"
+    if code == 413:
+        return "Payload Too Large"
+    if code == 415:
+        return "Unsupported Media Type"
+    if code == 416:
+        return "Range Not Satisfiable"
+    if code == 422:
+        return "Unprocessable Entity"
+    if code == 429:
+        return "Too Many Requests"
+    if code == 500:
+        return "Internal Server Error"
+    if code == 502:
+        return "Bad Gateway"
+    if code == 503:
+        return "Service Unavailable"
+    if code == 504:
+        return "Gateway Timeout"
+    return "OK"
+
+fn is_valid_token_byte(b: i64) -> bool:
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57):
+        return true
+    return b == 45 or b == 95 or b == 46 or b == 33 or b == 35 or b == 36 or b == 37 or b == 38 or b == 39 or b == 42 or b == 43 or b == 94 or b == 96 or b == 124 or b == 126
+
+fn is_valid_token(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    let bs = bytes.from_str(s)
+    for b in bs:
+        if not is_valid_token_byte(b):
+            return false
+    return true
+
+pub fn parse_query(qs: str) -> map:
+    let out = {}
+    if len(qs) == 0:
+        return out
+    let pairs = qs.split("&")
+    for pair in pairs:
+        if len(pair) == 0:
+            continue
+        let eq = pair.find("=")
+        if eq < 0:
+            let k = http.url_decode(pair)
+            out[k] = ""
+        else:
+            let k = http.url_decode(pair[0:eq])
+            let v = http.url_decode(pair[eq + 1:len(pair)])
+            out[k] = v
+    return out
+
+pub fn parse_cookies(cookie_hdr: str) -> map:
+    let out = {}
+    if len(cookie_hdr) == 0:
+        return out
+    let parts = cookie_hdr.split(";")
+    for p in parts:
+        let item = p.trim()
+        let eq = item.find("=")
+        if eq > 0:
+            let k = item[0:eq].trim()
+            let v = item[eq + 1:len(item)].trim()
+            out[k] = v
+    return out
+
+pub fn parse_int_strict(s: str) -> i64:
+    let t = s.trim()
+    if len(t) == 0:
+        raise "lumen_web: invalid integer"
+    let bs = bytes.from_str(t)
+    for b in bs:
+        if b < 48 or b > 57:
+            raise "lumen_web: invalid integer"
+    return int(t)
+
+fn parse_hex_int(s: str) -> i64:
+    let t = s.trim().lower()
+    if len(t) == 0:
+        raise "lumen_web: invalid chunk size"
+    let bs = bytes.from_str(t)
+    let val = 0
+    for b in bs:
+        let d = -1
+        if b >= 48 and b <= 57:
+            d = b - 48
+        elif b >= 97 and b <= 102:
+            d = 10 + (b - 97)
+        if d < 0:
+            raise "lumen_web: invalid hex digit in chunk size"
+        val = val * 16 + d
+        if val > 67108864:
+            raise "lumen_web: chunk size exceeds limit"
+    return val
+
+pub fn decode_chunked(body: str, max_bytes: i64) -> str:
+    let pos = 0
+    let n = len(body)
+    let out = ""
+    let total = 0
+    while true:
+        let crlf = body[pos:n].find("\r\n")
+        if crlf < 0:
+            raise "lumen_web: malformed chunked body (missing CRLF)"
+        let size_line = body[pos:pos + crlf]
+        let semi = size_line.find(";")
+        if semi >= 0:
+            size_line = size_line[0:semi]
+        let sz = parse_hex_int(size_line)
+        pos = pos + crlf + 2
+        if sz == 0:
+            break
+        total = total + sz
+        if total > max_bytes:
+            raise "lumen_web: chunked body exceeds max_body_bytes"
+        if pos + sz + 2 > n:
+            raise "lumen_web: truncated chunk data"
+        out = out + body[pos:pos + sz]
+        if body[pos + sz:pos + sz + 2] != "\r\n":
+            raise "lumen_web: malformed chunk terminator"
+        pos = pos + sz + 2
+    return out
+
+pub fn request_new(method: str, raw_target: str, headers: map, body: str) -> map:
+    let m = method.upper()
+    let q_idx = raw_target.find("?")
+    let path_str = raw_target
+    let query_str = ""
+    if q_idx >= 0:
+        path_str = raw_target[0:q_idx]
+        query_str = raw_target[q_idx + 1:len(raw_target)]
+    if len(path_str) == 0:
+        path_str = "/"
+    let norm_hdrs = {}
+    for k in headers.keys():
+        norm_hdrs[k.lower()] = str(headers[k])
+    let host = ""
+    if norm_hdrs.has("host"):
+        host = norm_hdrs["host"].lower()
+        let colon = host.find(":")
+        if colon > 0:
+            host = host[0:colon]
+    let cookie_hdr = ""
+    if norm_hdrs.has("cookie"):
+        cookie_hdr = norm_hdrs["cookie"]
+    return {
+        "method": m,
+        "target": raw_target,
+        "path": path_str,
+        "query_string": query_str,
+        "query": parse_query(query_str),
+        "version": "HTTP/1.1",
+        "headers": norm_hdrs,
+        "cookies": parse_cookies(cookie_hdr),
+        "host": host,
+        "body": body,
+        "params": {},
+        "state": {},
+        "remote_addr": "",
+    }
+
+pub fn parse_request(raw: str, limits_opt: map?) -> map:
+    let limits = default_limits()
+    if limits_opt != nil:
+        for k in limits_opt.keys():
+            limits[k] = limits_opt[k]
+    let sep = raw.find("\r\n\r\n")
+    let sep_len = 4
+    if sep < 0:
+        sep = raw.find("\n\n")
+        sep_len = 2
+    if sep < 0:
+        raise "lumen_web: incomplete HTTP headers"
+    if sep > limits["max_header_bytes"]:
+        raise "lumen_web: HTTP headers exceed max_header_bytes"
+    let head = raw[0:sep]
+    let body = raw[sep + sep_len:len(raw)]
+    if len(body) > limits["max_body_bytes"]:
+        raise "lumen_web: HTTP body exceeds max_body_bytes"
+    let lines = head.replace("\r\n", "\n").split("\n")
+    if len(lines) == 0:
+        raise "lumen_web: empty HTTP request"
+    let req_parts = lines[0].split(" ")
+    if len(req_parts) != 3:
+        raise "lumen_web: malformed HTTP request line"
+    let method = req_parts[0]
+    let target = req_parts[1]
+    let version = req_parts[2]
+    if not is_valid_token(method):
+        raise "lumen_web: invalid HTTP method"
+    if len(target) == 0 or target.contains("\r") or target.contains("\n"):
+        raise "lumen_web: invalid HTTP request target"
+    if version != "HTTP/1.1" and version != "HTTP/1.0":
+        raise "lumen_web: unsupported HTTP version: " + version
+
+    let hdrs = {}
+    let cl_count = 0
+    let cl_val = -1
+    let is_chunked = false
+    if len(lines) - 1 > limits["max_headers"]:
+        raise "lumen_web: too many HTTP headers"
+    for i in 1..len(lines):
+        let line = lines[i]
+        let colon = line.find(":")
+        if colon <= 0:
+            raise "lumen_web: malformed HTTP header line"
+        let hk = line[0:colon].lower()
+        if not is_valid_token(hk):
+            raise "lumen_web: invalid HTTP header name: " + hk
+        let hv = line[colon + 1:len(line)].trim()
+        if hv.contains("\r") or hv.contains("\n"):
+            raise "lumen_web: CRLF injection in header value"
+        if hk == "content-length":
+            cl_count = cl_count + 1
+            if cl_count > 1:
+                raise "lumen_web: duplicate Content-Length header (smuggling rejected)"
+            cl_val = parse_int_strict(hv)
+            if cl_val > limits["max_body_bytes"]:
+                raise "lumen_web: Content-Length exceeds max_body_bytes"
+        if hk == "transfer-encoding":
+            if hv.lower().contains("chunked"):
+                is_chunked = true
+        if hdrs.has(hk):
+            hdrs[hk] = hdrs[hk] + ", " + hv
+        else:
+            hdrs[hk] = hv
+
+    # Request smuggling guard: reject simultaneous Transfer-Encoding and Content-Length
+    if is_chunked and cl_count > 0:
+        raise "lumen_web: Transfer-Encoding with Content-Length rejected (smuggling guard)"
+    if version == "HTTP/1.1" and not hdrs.has("host"):
+        raise "lumen_web: HTTP/1.1 request missing Host header"
+
+    if is_chunked:
+        body = decode_chunked(body, limits["max_body_bytes"])
+    elif cl_val >= 0:
+        if len(body) < cl_val:
+            raise "lumen_web: incomplete HTTP body"
+        body = body[0:cl_val]
+
+    let req = request_new(method, target, hdrs, body)
+    req["version"] = version
+    return req
+
+pub fn response_new(status: i64, body: str, content_type: str) -> map:
+    let hdrs = {}
+    if len(content_type) > 0:
+        hdrs["content-type"] = content_type
+    return {
+        "status": status,
+        "reason": status_text(status),
+        "headers": hdrs,
+        "set_cookies": [],
+        "body": body,
+        "body_bytes": nil,
+        "is_binary": false,
+    }
+
+pub fn resp_text(status: i64, text: str) -> map:
+    return response_new(status, text, "text/plain; charset=utf-8")
+
+pub fn resp_html(status: i64, html: str) -> map:
+    return response_new(status, html, "text/html; charset=utf-8")
+
+pub fn resp_json(status: i64, data) -> map:
+    return response_new(status, json.stringify(data), "application/json; charset=utf-8")
+
+pub fn resp_bytes(status: i64, raw_bytes: list, content_type: str) -> map:
+    let r = response_new(status, "", content_type)
+    r["body_bytes"] = raw_bytes
+    r["is_binary"] = true
+    return r
+
+pub fn resp_redirect(location: str, status: i64) -> map:
+    let r = response_new(status, "", "")
+    r["headers"]["location"] = location
+    return r
+
+pub fn resp_error(status: i64, message: str) -> map:
+    return resp_json(status, {"error": status_text(status), "status": status, "message": message})
+
+pub fn resp_sse(events: list) -> map:
+    let body = ""
+    for ev in events:
+        body = body + ev
+    let r = response_new(200, body, "text/event-stream; charset=utf-8")
+    r["headers"]["cache-control"] = "no-cache"
+    r["headers"]["connection"] = "keep-alive"
+    return r
+
+pub fn format_sse_event(event: str, data: str, id: str, retry_ms: i64) -> str:
+    let out = ""
+    if len(id) > 0:
+        out = out + "id: " + id + "\n"
+    if len(event) > 0:
+        out = out + "event: " + event + "\n"
+    if retry_ms > 0:
+        out = out + "retry: " + str(retry_ms) + "\n"
+    let lines = data.split("\n")
+    for line in lines:
+        out = out + "data: " + line + "\n"
+    return out + "\n"
+
+pub fn set_cookie(res: map, name: str, value: str, opts: map?):
+    let c = name + "=" + value
+    if opts != nil:
+        if opts.has("path"):
+            c = c + "; Path=" + str(opts["path"])
+        if opts.has("max_age"):
+            c = c + "; Max-Age=" + str(opts["max_age"])
+        if opts.has("domain"):
+            c = c + "; Domain=" + str(opts["domain"])
+        if opts.has("http_only") and opts["http_only"]:
+            c = c + "; HttpOnly"
+        if opts.has("secure") and opts["secure"]:
+            c = c + "; Secure"
+        if opts.has("same_site"):
+            c = c + "; SameSite=" + str(opts["same_site"])
+    res["set_cookies"].push(c)
+
+pub fn format_response_head(res: map, content_len: i64, keep_alive: bool) -> str:
+    let out = "HTTP/1.1 " + str(res["status"]) + " " + res["reason"] + "\r\n"
+    let hdrs = res["headers"]
+    for k in hdrs.keys():
+        if k.lower() != "content-length":
+            out = out + k + ": " + str(hdrs[k]) + "\r\n"
+    for sc in res["set_cookies"]:
+        out = out + "set-cookie: " + sc + "\r\n"
+    if content_len >= 0:
+        out = out + "content-length: " + str(content_len) + "\r\n"
+    if not hdrs.has("connection"):
+        if keep_alive:
+            out = out + "connection: keep-alive\r\n"
+        else:
+            out = out + "connection: close\r\n"
+    return out + "\r\n"
+
+pub fn format_response(res: map) -> str:
+    let body = res["body"]
+    if res["is_binary"] and res["body_bytes"] != nil:
+        body = bytes.to_str(res["body_bytes"])
+    return format_response_head(res, len(body), false) + body
+
+fn int_to_hex(n: i64) -> str:
+    if n == 0:
+        return "0"
+    let digits = "0123456789abcdef"
+    let v = n
+    let out = ""
+    while v > 0:
+        let d = v % 16
+        out = digits[d:d + 1] + out
+        v = v / 16
+    return out
+
+pub fn format_chunked_response(res: map, chunks: list) -> str:
+    let r = {
+        "status": res["status"],
+        "reason": res["reason"],
+        "headers": {},
+        "set_cookies": res["set_cookies"],
+        "body": "",
+        "is_binary": false,
+    }
+    for k in res["headers"].keys():
+        r["headers"][k] = res["headers"][k]
+    r["headers"]["transfer-encoding"] = "chunked"
+    let out = format_response_head(r, -1, false)
+    for ch in chunks:
+        if len(ch) > 0:
+            out = out + int_to_hex(len(ch)) + "\r\n" + ch + "\r\n"
+    return out + "0\r\n\r\n"
+
+pub fn negotiate_content_type(accept_hdr: str, supported: list) -> str:
+    if len(supported) == 0:
+        return ""
+    if len(accept_hdr) == 0 or accept_hdr.trim() == "*/*":
+        return supported[0]
+    let acc = accept_hdr.lower()
+    for sup in supported:
+        if acc.contains(sup.lower()):
+            return sup
+    return supported[0]

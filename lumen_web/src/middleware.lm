@@ -1,0 +1,218 @@
+# Middleware pipeline & built-in middlewares:
+# logger, request_id, CORS, security headers (HSTS/CSP/XFO/nosniff), rate limiter,
+# gzip compression, CSRF (HMAC-SHA256 + constant-time verify), error handler, and Prometheus metrics.
+
+import bytes
+import compress
+import crypto
+import time
+import uuid
+import .http_proto
+
+fn invoke_chain(mws: list, idx: i64, req: map, final_handler) -> map:
+    if idx >= len(mws):
+        return final_handler(req)
+    let mw = mws[idx]
+    fn next_fn(r: map) -> map:
+        return invoke_chain(mws, idx + 1, r, final_handler)
+    return mw(req, next_fn)
+
+pub fn run_pipeline(mws: list, req: map, final_handler) -> map:
+    return invoke_chain(mws, 0, req, final_handler)
+
+pub fn mw_request_id():
+    fn handle(req: map, next) -> map:
+        let rid = ""
+        if req["headers"].has("x-request-id"):
+            rid = req["headers"]["x-request-id"]
+        else:
+            rid = uuid.v4()
+        req["state"]["request_id"] = rid
+        let res = next(req)
+        res["headers"]["x-request-id"] = rid
+        return res
+    return handle
+
+pub fn mw_logger(sink: list):
+    fn handle(req: map, next) -> map:
+        let t0 = time.now()
+        let res = next(req)
+        let dt = time.now() - t0
+        sink.push({
+            "method": req["method"],
+            "path": req["path"],
+            "status": res["status"],
+            "ms": dt,
+        })
+        return res
+    return handle
+
+pub fn mw_cors(opts: map?):
+    let origin = "*"
+    let methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    let allow_headers = "Content-Type, Authorization, X-API-Key, X-CSRF-Token"
+    if opts != nil:
+        if opts.has("origin"):
+            origin = str(opts["origin"])
+        if opts.has("methods"):
+            methods = str(opts["methods"])
+        if opts.has("headers"):
+            allow_headers = str(opts["headers"])
+    fn handle(req: map, next) -> map:
+        if req["method"] == "OPTIONS":
+            let r = http_proto.response_new(204, "", "")
+            r["headers"]["access-control-allow-origin"] = origin
+            r["headers"]["access-control-allow-methods"] = methods
+            r["headers"]["access-control-allow-headers"] = allow_headers
+            return r
+        let res = next(req)
+        res["headers"]["access-control-allow-origin"] = origin
+        res["headers"]["access-control-allow-methods"] = methods
+        res["headers"]["access-control-allow-headers"] = allow_headers
+        return res
+    return handle
+
+pub fn mw_security_headers(opts: map?):
+    let hsts = "max-age=31536000; includeSubDomains"
+    let csp = "default-src 'self'"
+    let xfo = "DENY"
+    if opts != nil:
+        if opts.has("hsts"):
+            hsts = str(opts["hsts"])
+        if opts.has("csp"):
+            csp = str(opts["csp"])
+        if opts.has("x_frame_options"):
+            xfo = str(opts["x_frame_options"])
+    fn handle(req: map, next) -> map:
+        let res = next(req)
+        if len(hsts) > 0:
+            res["headers"]["strict-transport-security"] = hsts
+        if len(csp) > 0:
+            res["headers"]["content-security-policy"] = csp
+        if len(xfo) > 0:
+            res["headers"]["x-frame-options"] = xfo
+        res["headers"]["x-content-type-options"] = "nosniff"
+        res["headers"]["referrer-policy"] = "strict-origin-when-cross-origin"
+        return res
+    return handle
+
+pub fn mw_rate_limit(max_reqs: i64, window_ms: i64):
+    let buckets = {}
+    fn handle(req: map, next) -> map:
+        let key = req["remote_addr"]
+        if len(key) == 0:
+            if req["headers"].has("x-forwarded-for"):
+                key = req["headers"]["x-forwarded-for"]
+            else:
+                key = "default"
+        let now = time.now()
+        if not buckets.has(key):
+            buckets[key] = {"count": 0, "reset_at": now + window_ms}
+        let b = buckets[key]
+        if now >= b["reset_at"]:
+            b["count"] = 0
+            b["reset_at"] = now + window_ms
+        if b["count"] >= max_reqs:
+            let r = http_proto.resp_error(429, "rate limit exceeded")
+            r["headers"]["retry-after"] = str((b["reset_at"] - now + 999) / 1000)
+            return r
+        b["count"] = b["count"] + 1
+        let res = next(req)
+        res["headers"]["x-ratelimit-limit"] = str(max_reqs)
+        res["headers"]["x-ratelimit-remaining"] = str(max_reqs - b["count"])
+        return res
+    return handle
+
+pub fn mw_compress(min_bytes: i64):
+    fn handle(req: map, next) -> map:
+        let res = next(req)
+        if res["is_binary"]:
+            return res
+        if res["headers"].has("content-encoding"):
+            return res
+        let acc = ""
+        if req["headers"].has("accept-encoding"):
+            acc = req["headers"]["accept-encoding"].lower()
+        if not acc.contains("gzip"):
+            return res
+        let body = res["body"]
+        if len(body) < min_bytes:
+            return res
+        let gz = compress.gzip(bytes.from_str(body))
+        if len(gz) < len(body):
+            res["body_bytes"] = gz
+            res["body"] = ""
+            res["is_binary"] = true
+            res["headers"]["content-encoding"] = "gzip"
+            res["headers"]["vary"] = "Accept-Encoding"
+        return res
+    return handle
+
+pub fn csrf_token_for(session_id: str, secret: str) -> str:
+    return crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str("csrf:" + session_id))
+
+pub fn mw_csrf(secret: str):
+    fn handle(req: map, next) -> map:
+        let m = req["method"]
+        if m == "GET" or m == "HEAD" or m == "OPTIONS":
+            return next(req)
+        let sid = ""
+        if req["cookies"].has("sid"):
+            sid = req["cookies"]["sid"]
+        let provided = ""
+        if req["headers"].has("x-csrf-token"):
+            provided = req["headers"]["x-csrf-token"]
+        if len(sid) == 0 or len(provided) == 0:
+            return http_proto.resp_error(403, "missing CSRF token")
+        let expected = csrf_token_for(sid, secret)
+        if not crypto.ct_eq(provided, expected):
+            return http_proto.resp_error(403, "invalid CSRF token")
+        return next(req)
+    return handle
+
+pub fn mw_error_handler():
+    fn handle(req: map, next) -> map:
+        try:
+            return next(req)
+        catch e:
+            return http_proto.resp_error(500, str(e))
+    return handle
+
+pub fn metrics_new() -> map:
+    return {
+        "requests_total": 0,
+        "errors_total": 0,
+        "by_status": {},
+        "latency_ms_sum": 0,
+    }
+
+pub fn mw_metrics(m: map):
+    fn handle(req: map, next) -> map:
+        let t0 = time.now()
+        let res = next(req)
+        let dt = time.now() - t0
+        m["requests_total"] = m["requests_total"] + 1
+        m["latency_ms_sum"] = m["latency_ms_sum"] + dt
+        if res["status"] >= 500:
+            m["errors_total"] = m["errors_total"] + 1
+        let sk = str(res["status"])
+        if m["by_status"].has(sk):
+            m["by_status"][sk] = m["by_status"][sk] + 1
+        else:
+            m["by_status"][sk] = 1
+        return res
+    return handle
+
+pub fn prometheus_export(m: map) -> str:
+    let out = "# HELP lumen_web_requests_total Total HTTP requests handled\n"
+    out = out + "# TYPE lumen_web_requests_total counter\n"
+    out = out + "lumen_web_requests_total " + str(m["requests_total"]) + "\n"
+    out = out + "# HELP lumen_web_errors_total Total HTTP 5xx responses\n"
+    out = out + "# TYPE lumen_web_errors_total counter\n"
+    out = out + "lumen_web_errors_total " + str(m["errors_total"]) + "\n"
+    out = out + "# HELP lumen_web_latency_ms_sum Cumulative request latency in ms\n"
+    out = out + "# TYPE lumen_web_latency_ms_sum counter\n"
+    out = out + "lumen_web_latency_ms_sum " + str(m["latency_ms_sum"]) + "\n"
+    for sk in m["by_status"].keys():
+        out = out + "lumen_web_responses_total{status=\"" + sk + "\"} " + str(m["by_status"][sk]) + "\n"
+    return out
