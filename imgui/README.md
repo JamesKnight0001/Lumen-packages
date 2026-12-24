@@ -1,10 +1,24 @@
 # imgui
 
-Pure Lumen immediate-mode GUI library ported from [ocornut/imgui](https://github.com/ocornut/imgui) `v1.92.9b` (MIT, commit `f1cc2ae15e53a861a874c3034aae6798fde194ab`), organized into:
+Pure Lumen 1:1 port of [ocornut/imgui](https://github.com/ocornut/imgui) `v1.92.9b` (MIT, commit `f1cc2ae15e53a861a874c3034aae6798fde194ab`), exposing exact Dear ImGui C++ PascalCase SDK names and enum constants (`CreateContext`, `GetIO`, `GetStyle`, `Begin`, `End`, `Button`, `ShowDemoWindow`, `ImGuiCol_*`, `ImGuiWindowFlags_*`, etc.) alongside snake_case aliases.
 
-- **a) Core** (`src/types.lm`, `src/draw.lm`, `src/font.lm`, `src/context.lm`): context, IO input state, CRC32C ID stack, layout cursor, indexed draw lists with clip rects, and font atlas backed by `stb_rect_pack` + `stb_truetype` (plus a built-in 5×7 ASCII bitmap fallback).
-- **b) Windows & widgets** (`src/windows.lm`, `src/widgets.lm`): windows (title bar, collapse, move, resize grip, clipping), scrolling (wheel + vertical scrollbar drag), child windows, menu bars, menus, popups, text, buttons, checkboxes, radio buttons, selectables, float/int sliders, progress bars, `input_text` (cursor, typing, Backspace/Delete, arrows, Home/End, Enter submit, password mask), combos, trees/collapsing headers, and tables.
-- **c) Software renderer** (`src/render.lm`): indexed triangle rasterizer with clip-rect scissoring, UV texturing, alpha blending, BMP (24-bit) output, PNG (RGBA, zlib + CRC32) output, and FNV-1a checksum helper for headless testing without a window.
+## Module Layout (all files <= 750 lines)
+
+- **Core & SDK** (`src/lib.lm`, `src/enums.lm`, `src/types.lm`, `src/context.lm`):
+  - 409 verbatim `v1.92.9b` constants (`ImGuiCol_COUNT = 61`, `ImGuiStyleVar_`, `ImGuiWindowFlags_`, `ImGuiTableFlags_`, `ImGuiTreeNodeFlags_`, `ImGuiTabBarFlags_`, `ImGuiTabItemFlags_`, `ImGuiInputTextFlags_`, `ImGuiColorEditFlags_`, `ImGuiComboFlags_`, `ImGuiSelectableFlags_`, `ImGuiSliderFlags_`, `ImGuiPopupFlags_`, `ImDrawFlags_`, `ImDrawListFlags_`, `ImGuiDragDropFlags_`, `ImGuiKey_`, `ImGuiMod_`).
+  - Exact `StyleColorsDark`, `StyleColorsLight`, and `StyleColorsClassic` themes, `ColorConvertRGBtoHSV` / `ColorConvertHSVtoRGB`, CRC32C `ImHashStr`, `ImGuiIO` metrics/flags/clipboard, `PushStyleVar`/`PopStyleVar`, `BeginDisabled`/`EndDisabled`, `BeginGroup`/`EndGroup`, item rect/edit/deactivate queries, Z-order focus layering, and `.ini` `SaveIniSettingsToMemory`/`LoadIniSettingsFromMemory`.
+- **DrawList & TextEdit** (`src/draw.lm`, `src/textedit.lm`):
+  - Full `ImDrawList` stateful path API (`PathClear`, `PathLineTo`, `PathArcTo`, `PathRect` with per-corner rounding flags, `PathFillConvex`, `PathStroke`), Bezier cubic/quadratic curves, quads, triangles, n-gons, circles, rounded images, `ImDrawListSplitter` channels, and anti-aliased fringe stroke generation.
+  - Pure-Lumen `imstb_textedit` (`textedit.lm`): single-line and multi-line cursor, Shift selection, Ctrl word jump, Home/End, Ctrl+A select all, clipboard copy/cut/paste, and 64-step undo/redo stacks.
+- **Font Atlas** (`src/font.lm`): built-in 5×7 ASCII bitmap font and `stb_truetype` TTF rasterization (`AddFontFromMemoryTTF`) packed via `stb_rect_pack`, `GetTexDataAsRGBA32`, `GetTexDataAsAlpha8`, and word wrapping.
+- **Windows & Widgets** (`src/windows.lm`, `src/widgets.lm`, `src/widgets_extra.lm`, `src/tabs.lm`, `src/demo_window.lm`):
+  - Windows (title bar, collapse, move, resize grip, auto-resize, bg alpha, horizontal & vertical scrollbars + wheel, focus tracking, child windows, menu bars, popups, modals with `ModalWindowDimBg`, context menus).
+  - Widgets: `Text`/`TextColored`/`TextDisabled`/`Bullet`/`BulletText`/`SeparatorText`, `Button`/`SmallButton`/`InvisibleButton`, `Checkbox`, `RadioButton`, `Selectable`, `SliderFloat`/`SliderInt`/`SliderFloat2..4`/`SliderAngle`/`VSliderFloat`, `DragFloat`/`DragInt`/`DragFloat2..4`, `InputFloat`/`InputInt`, `InputText` (wired to `textedit.lm` with selection highlight, clipboard, undo/redo, decimal/uppercase/password/read-only), `InputTextMultiline`, `ProgressBar`, `Combo`, `ColorButton`/`ColorEdit3..4`/`ColorPicker3..4`, `PlotLines`/`PlotHistogram`, `TreeNode`/`TreeNodeEx`/`CollapsingHeader`.
+  - Tables: `BeginTable` with `TableSetupColumnEx`, `TableSetBgColor`, `TableGetSortSpecs` (clickable sort triangles), and interactive column resize dividers.
+  - Tabs, tooltips, drag-and-drop (`BeginDragDropSource`/`SetDragDropPayload`/`AcceptDragDropPayload`), `ImGuiListClipper`, and `ShowDemoWindow`.
+- **Renderers & Backends** (`src/render.lm`, `src/backend_win32.lm`, `src/backend_opengl3.lm`):
+  - Pure-Lumen headless software triangle rasterizer with clip-rect scissoring, nearest-neighbor and bilinear sampling (`render_draw_data_ex`), alpha blending, 24-bit BMP and RGBA PNG encoders, and FNV-1a checksum.
+  - Dynamic `cffi.dlopen`/`dlsym`/`call_raw` Win32 + OpenGL backends (zero static link deps, zero `extern "C"` blocks, works across `interp`, `vm`, `llvm`, and `asm` with zero extra linker flags; uses Dear ImGui's real 20-byte interleaved `ImDrawVert` vertex-array buffers + `glLoadMatrixf` orthographic projection).
 
 ## Install
 
@@ -14,74 +28,53 @@ lumen add stb_rect_pack stb_truetype imgui
 
 > **Note (Lumen 0.90.0):** When consuming `imgui` via local path dependency in `lumen.toml`, also list `stb_rect_pack` and `stb_truetype` in the root app's `[dependencies]` because transitive path dependencies are not automatically resolved yet.
 
-## Example
+## Examples
+
+| File | Description | Run command |
+| --- | --- | --- |
+| `examples/demo.lm` | Headless software render to BMP & PNG (used by CI / `verify.ps1`) | `lumen run examples\demo.lm` |
+| `examples/notes_app.lm` | Interactive Notes app (sidebar, search, tag/pinned filters, accent color bar, multiline editor with undo/redo/clipboard, delete modal, themes) | `lumen run examples\notes_app.lm` |
+| `examples/dashboard.lm` | Live System Monitor Dashboard (tabbed layout, rolling `PlotLines`/`PlotHistogram`, progress bars, sortable/resizable process table, style editor) | `lumen run examples\dashboard.lm` |
+| `examples/win32_gl_demo.lm` | Live Win32 + OpenGL window running `ShowDemoWindow` | `lumen run examples\win32_gl_demo.lm` |
+
+Headless software render (`examples/demo.lm`):
 
 ```lumen
 import imgui as ig
 
 fn main():
-    let ctx = ig.create_context()
+    let ctx = ig.CreateContext()
     ig.set_display_size(ctx, 320, 200)
-
-    ig.new_frame(ctx)
-    ig.set_next_window_pos(ctx, 12, 12, ig.COND_ALWAYS)
-    ig.set_next_window_size(ctx, 296, 176, ig.COND_ALWAYS)
-    if ig.begin_window(ctx, "Lumen ImGui Demo", ig.WIN_MENU_BAR):
-        if ig.begin_menu_bar(ctx):
-            if ig.begin_menu(ctx, "File"):
-                ig.menu_item(ctx, "Quit", "Ctrl+Q", false)
-                ig.end_menu(ctx)
-            ig.end_menu_bar(ctx)
-        ig.text(ctx, "Hello from pure Lumen ImGui!")
-        ig.button(ctx, "Action")
-        let chk = ig.checkbox(ctx, "Enabled", true)
-        let sl = ig.slider_float(ctx, "Gain", 0.5, 0.0, 1.0)
-        ig.progress_bar(ctx, sl["value"], "50%")
-        if ig.begin_table(ctx, "metrics", 2, ig.TABLE_BORDERS | ig.TABLE_ROW_BG):
-            ig.table_setup_column(ctx, "Key")
-            ig.table_setup_column(ctx, "Value")
-            ig.table_headers_row(ctx)
-            ig.table_next_row(ctx)
-            ig.table_next_column(ctx)
-            ig.text(ctx, "Enabled")
-            ig.table_next_column(ctx)
-            ig.text(ctx, str(chk["value"]))
-            ig.end_table(ctx)
-    ig.end_window(ctx)
-
-    let dd = ig.render(ctx)
+    ig.NewFrame(ctx)
+    ig.SetNextWindowPos(ctx, 12, 12, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 296, 176, ig.ImGuiCond_Always)
+    if ig.Begin(ctx, "Lumen ImGui Demo", ig.ImGuiWindowFlags_MenuBar):
+        ig.Text(ctx, "Hello from pure Lumen ImGui v1.92.9b!")
+        let _ = ig.Button(ctx, "Action")
+    ig.End(ctx)
+    let dd = ig.Render(ctx)
     let fb = ig.framebuffer_new(320, 200, ig.col32(18, 22, 28, 255))
-    ig.render_draw_data(fb, dd, ctx["atlas"], {})
-    let bmp = ig.to_bmp(fb)
-    let png = ig.to_png(fb)
-    print(f"vtx={dd['total_vtx']} idx={dd['total_idx']} bmp_bytes={len(bmp)} png_bytes={len(png)} fnv={ig.framebuffer_fnv1a(fb)}")
+    ig.render_draw_data(fb, dd, ctx["atlas"], nil)
+    print(len(ig.to_png(fb)))
 ```
-
-## Supported features
-
-- Exact Dear ImGui `v1.92.9b` CRC32C `ImHashStr` (including `###` seed reset) and `StyleColorsDark` / `style_light` palettes.
-- Indexed `DrawList` command batching with clip-rect stack, texture ID stack, rects, lines, polylines, triangles, convex polygons, circles, text, and images.
-- Font atlas with built-in 5×7 ASCII font and `stb_truetype` TTF rasterization packed via `stb_rect_pack` (auto-growing up to 2048×2048).
-- Windows (drag move, collapse, resize grip, auto-resize, border, menu bar), child windows, vertical scrollbar + mouse wheel, popups, menus.
-- Widgets: `text`, `text_colored`, `text_disabled`, `bullet_text`, `button`, `button_ex`, `small_button`, `invisible_button`, `checkbox`, `radio_button`, `selectable`, `slider_float`, `slider_int`, `progress_bar`, `input_text`, `begin_combo`/`end_combo`/`combo`, `tree_node`/`tree_node_ex`/`tree_pop`, `collapsing_header`, and `begin_table` family.
-- Software triangle rasterizer with clip-rect scissoring, alpha blending, BMP and PNG encoders, and FNV-1a pixel checksum.
-- Hostile input guards: clamped display size (`1..8192`), max windows (`256`), max ID stack (`128`), max draw vertices (`200000`), max draw commands (`16384`), max framebuffer (`4096×4096`), valid table column range (`1..64`), valid TTF pixel height (`4..256`), mismatched window/widget checks.
 
 ## Not supported
 
-- Windowing and GPU backends (Win32/GLFW/SDL/OpenGL/Vulkan/DirectX) — separate packages pending approval.
-- Multi-viewport / docking branch features.
-- Drag-and-drop payloads, `.ini` layout persistence, clipboard integration, multi-line `InputTextMultiline`, text selection ranges, undo/redo.
-- Color picker (`ColorEdit`/`ColorPicker`), plots (`PlotLines`/`PlotHistogram`), tab bars, list clipper, keyboard/gamepad nav cursor, anti-aliased fringe stroke generation, rounded corners rendering, bilinear atlas sampling.
-- Horizontal scrollbar interaction (flag defined, vertical scrollbar implemented).
+- Non-Windows windowing/GPU backends (X11/Wayland/Cocoa/GLFW/SDL/Vulkan/Metal/DirectX).
+- Docking & multi-viewport branch features.
+- Programmable GLSL 3.30 shader pipeline in `backend_opengl3.lm` (uses fixed-function vertex arrays + `glLoadMatrixf` over `opengl32.dll` for universal Windows support with zero external SDK installs).
+- Full keyboard/gamepad navigation cursor graph across arbitrary widget grids.
+- Multi-column table cell spanning, frozen scroll rows/columns, and reorderable columns.
+- Some niche `imgui_demo.cpp` sections (memory editor, node/canvas examples, advanced log filtering).
+- OS clipboard interop (`SetClipboardText`/`GetClipboardText` use in-context `io["ClipboardText"]` storage).
 
 ## Verification & upstream ground truth
 
-All `hash_str` CRC32C outputs (`""`, `"Hello"`, `"Button##1"`, `"Label###ID"` == `"ID"`, `"MyWin"`, seeded `"World"`), `StyleColorsDark` `color_float4_to_u32` values, and frame vertex count baseline were verified against compiled upstream Dear ImGui `v1.92.9b` (`f1cc2ae15e53a861a874c3034aae6798fde194ab`).
+CRC32C `ImHashStr` hashes, all 61-slot `StyleColorsDark` / `StyleColorsLight` / `StyleColorsClassic` theme values, and `ColorConvertRGBtoHSV`/`ColorConvertHSVtoRGB` outputs were verified against compiled upstream Dear ImGui `v1.92.9b` (`f1cc2ae15e53a861a874c3034aae6798fde194ab`). Tests cover all core widgets, `textedit`, AA DrawList paths/channels, tabs, color pickers, plots, drag-and-drop, modals, sortable tables, `ShowDemoWindow`, GPU 20-byte `ImDrawVert` packing, and hostile inputs across `interp`, `vm`, `llvm`, and `asm`.
 
 ## Performance
 
-100 frames of a window containing text, button, checkbox, slider, and a 20-row × 3-column bordered table (`640×480` display):
+Baseline 100 frames of window + text + button + checkbox + slider + 20-row × 3-column bordered table (`640×480` display):
 
 | Implementation | Time (100 frames) | Total vertices | Relative |
 | --- | --- | --- | --- |

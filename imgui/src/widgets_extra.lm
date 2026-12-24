@@ -1,0 +1,593 @@
+# Pure-Lumen extended Dear ImGui v1.92.9b widgets:
+# InputTextMultiline, InputFloat/Int, DragFloat/Int/2/3/4, SliderFloat2/3/4/Angle/VSlider,
+# ColorButton, ColorEdit3/4, ColorPicker3/4, PlotLines, PlotHistogram, SeparatorText, Bullet.
+
+import bytes
+import math
+import .enums
+import .types
+import .draw
+import .textedit
+import .font
+import .context
+import .windows
+
+const PI = 3.141592653589793
+
+pub fn bullet(ctx: map):
+    let win = context.current_window(ctx)
+    let fh = context.get_font_size(ctx)
+    let r = types.max_f(2.0, fh * 0.16)
+    draw.add_circle_filled(win["draw_list"], win["cursor_x"] + r + 2.0, win["cursor_y"] + fh * 0.5, r, context.get_color_u32(ctx, enums.ImGuiCol_Text), 10)
+    context.item_size(ctx, r * 2.0 + 6.0, fh)
+
+pub fn separator_text(ctx: map, label: str):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let disp = types.find_rendered_text_end(label)
+    let ts = context.calc_text_size(ctx, disp)
+    let fp = ctx["style"]["frame_padding"]
+    let y_mid = win["cursor_y"] + ts["y"] * 0.5 + fp["y"] * 0.5
+    let col_sep = context.get_color_u32(ctx, enums.ImGuiCol_Separator)
+    let th = ctx["style"]["separator_text_border_size"]
+    let lx0 = win["cursor_x"]
+    let lx1 = lx0 + 18.0
+    draw.add_line(dl, lx0, y_mid, lx1, y_mid, col_sep, th)
+    let tx = lx1 + 6.0
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], tx, win["cursor_y"] + fp["y"] * 0.5, context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+    let rx0 = tx + ts["x"] + 6.0
+    if rx0 < win["inner_x1"]:
+        draw.add_line(dl, rx0, y_mid, win["inner_x1"], y_mid, col_sep, th)
+    context.item_size(ctx, win["inner_x1"] - lx0, ts["y"] + fp["y"])
+
+pub fn input_text_multiline(ctx: map, label: str, value: str, max_len: i64, w, h, flags: i64) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let bw = float(w)
+    let bh = float(h)
+    if bw <= 0.0:
+        bw = context.calc_item_width(ctx)
+    if bh <= 0.0:
+        bh = fh * 6.0 + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + bw, y0 + bh)
+    let id = context.get_id_str(ctx, label)
+    let skey = "mlinput_" + str(id)
+    if not ctx["widget_state"].has(skey):
+        ctx["widget_state"][skey] = textedit.state_new(value)
+    let st = ctx["widget_state"][skey]
+    let mp = ctx["mouse_pos"]
+    let hovered = types.rect_contains(types.rect_clip(bb, win["clip_rect"]), mp["x"], mp["y"])
+    if ctx["mouse_clicked"][0]:
+        st["focused"] = hovered
+        if hovered:
+            ctx["io"]["WantTextInput"] = true
+    let read_only = (flags & enums.ImGuiInputTextFlags_ReadOnly) != 0
+    let cur_val = value
+    let changed = false
+    if st["focused"] and not read_only:
+        let ctrl = ctx["io"]["KeyCtrl"]
+        let shift = ctx["io"]["KeyShift"]
+        if context.is_key_pressed(ctx, enums.ImGuiKey_LeftArrow):
+            textedit.move_left(st, cur_val, shift, ctrl)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_RightArrow):
+            textedit.move_right(st, cur_val, shift, ctrl)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_UpArrow):
+            textedit.move_up(st, cur_val, shift)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_DownArrow):
+            textedit.move_down(st, cur_val, shift)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Home):
+            textedit.move_home(st, cur_val, shift, true)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_End):
+            textedit.move_end(st, cur_val, shift, true)
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Backspace):
+            let nv = textedit.backspace(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Delete):
+            let nv = textedit.delete_forward(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        if context.is_key_pressed(ctx, enums.ImGuiKey_Enter):
+            let nv = textedit.insert_text(st, cur_val, "\n", max_len, true)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        if ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_A):
+            textedit.select_all(st, cur_val)
+        elif ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_Z):
+            let nv = textedit.undo(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        elif ctrl and context.is_key_pressed(ctx, enums.ImGuiKey_Y):
+            let nv = textedit.redo(st, cur_val)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+        elif len(ctx["input_chars"]) > 0:
+            let buf = bytes.buf_new()
+            for cp in ctx["input_chars"]:
+                bytes.buf_push(buf, cp)
+            let ins = bytes.to_str(bytes.buf_to_bytes(buf))
+            bytes.buf_free(buf)
+            let nv = textedit.insert_text(st, cur_val, ins, max_len, true)
+            if nv != cur_val:
+                cur_val = nv
+                changed = true
+    let fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBg)
+    if st["focused"]:
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgActive)
+    elif hovered:
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgHovered)
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + bw, y0 + bh, fcol, style["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
+    draw.push_clip_rect(dl, types.rect(x0 + 2.0, y0 + 2.0, x0 + bw - 2.0, y0 + bh - 2.0), true)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), cur_val)
+    draw.pop_clip_rect(dl)
+    context.item_size(ctx, bw, bh)
+    ctx["last_item_edited"] = changed
+    return {"value": cur_val, "changed": changed}
+
+pub fn drag_float(ctx: map, label: str, value, speed, v_min, v_max) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let fp = style["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let w = context.calc_item_width(ctx)
+    let h = fh + fp["y"] * 2.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + w, y0 + h)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let val = float(value)
+    let lo = float(v_min)
+    let hi = float(v_max)
+    let spd = float(speed)
+    if spd <= 0.0:
+        spd = 0.01
+    let changed = false
+    if res["held"] and ctx["mouse_delta"]["x"] != 0.0:
+        val = val + ctx["mouse_delta"]["x"] * spd
+        if hi > lo:
+            val = types.clamp_f(val, lo, hi)
+        changed = true
+    let fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBg)
+    if res["held"]:
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgActive)
+    elif res["hovered"]:
+        fcol = context.get_color_u32(ctx, enums.ImGuiCol_FrameBgHovered)
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + w, y0 + h, fcol, style["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
+    let vtxt = types.format_float(val, 3)
+    let vs = context.calc_text_size(ctx, vtxt)
+    font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (w - vs["x"]) * 0.5, y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), vtxt)
+    let disp = types.find_rendered_text_end(label)
+    let total_w = w
+    if len(disp) > 0:
+        let ls = context.calc_text_size(ctx, disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + w + style["item_inner_spacing"]["x"], y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+        total_w = w + style["item_inner_spacing"]["x"] + ls["x"]
+    context.item_size(ctx, total_w, h)
+    ctx["last_item_edited"] = changed
+    return {"value": val, "changed": changed}
+
+pub fn drag_int(ctx: map, label: str, value: i64, speed, v_min: i64, v_max: i64) -> map:
+    let r = drag_float(ctx, label, float(value), speed, float(v_min), float(v_max))
+    let nv = int(r["value"] + 0.5)
+    if r["value"] < 0.0:
+        nv = int(r["value"] - 0.5)
+    if v_max > v_min:
+        nv = types.clamp_i(nv, v_min, v_max)
+    return {"value": nv, "changed": nv != value}
+
+pub fn drag_float_n(ctx: map, label: str, values: list, speed, v_min, v_max) -> map:
+    let n = len(values)
+    let full_w = context.calc_item_width(ctx)
+    let sp = ctx["style"]["item_inner_spacing"]["x"]
+    let each_w = types.max_f(20.0, (full_w - sp * float(n - 1)) / float(n))
+    let out = []
+    let any_changed = false
+    context.push_id(ctx, label)
+    for i in 0..n:
+        if i > 0:
+            context.same_line(ctx, 0.0, sp)
+        context.push_item_width(ctx, each_w)
+        let r = drag_float(ctx, "##c" + str(i), values[i], speed, v_min, v_max)
+        context.pop_item_width(ctx)
+        out.push(r["value"])
+        if r["changed"]:
+            any_changed = true
+    context.pop_id(ctx)
+    let disp = types.find_rendered_text_end(label)
+    if len(disp) > 0:
+        context.same_line(ctx, 0.0, sp)
+        let win = context.current_window(ctx)
+        let fp = ctx["style"]["frame_padding"]
+        let ts = context.calc_text_size(ctx, disp)
+        font.render_text(win["draw_list"], ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"] + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+        context.item_size(ctx, ts["x"], ts["y"] + fp["y"] * 2.0)
+    return {"values": out, "changed": any_changed}
+
+pub fn input_float(ctx: map, label: str, value, step, step_fast) -> map:
+    let _ = step_fast
+    let val = float(value)
+    let changed = false
+    let fp = ctx["style"]["frame_padding"]
+    let fh = context.get_font_size(ctx)
+    let btn_sz = fh + fp["y"] * 2.0
+    let w = context.calc_item_width(ctx)
+    let field_w = w
+    if float(step) > 0.0:
+        field_w = types.max_f(32.0, w - (btn_sz + 2.0) * 2.0)
+    context.push_id(ctx, label)
+    context.push_item_width(ctx, field_w)
+    let r = drag_float(ctx, "##v", val, 0.05, 0.0, 0.0)
+    context.pop_item_width(ctx)
+    val = r["value"]
+    changed = r["changed"]
+    if float(step) > 0.0:
+        let win = context.current_window(ctx)
+        let dl = win["draw_list"]
+        context.same_line(ctx, 0.0, 2.0)
+        let x0 = win["cursor_x"]
+        let y0 = win["cursor_y"]
+        let b_minus = context.button_behavior(ctx, types.rect(x0, y0, x0 + btn_sz, y0 + btn_sz), context.get_id_str(ctx, "-"))
+        draw.add_rect_filled(dl, x0, y0, x0 + btn_sz, y0 + btn_sz, context.get_color_u32(ctx, enums.ImGuiCol_Button))
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + fp["x"], y0 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), "-")
+        context.item_size(ctx, btn_sz, btn_sz)
+        if b_minus["pressed"]:
+            val = val - float(step)
+            changed = true
+        context.same_line(ctx, 0.0, 2.0)
+        let x1 = win["cursor_x"]
+        let y1 = win["cursor_y"]
+        let b_plus = context.button_behavior(ctx, types.rect(x1, y1, x1 + btn_sz, y1 + btn_sz), context.get_id_str(ctx, "+"))
+        draw.add_rect_filled(dl, x1, y1, x1 + btn_sz, y1 + btn_sz, context.get_color_u32(ctx, enums.ImGuiCol_Button))
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x1 + fp["x"], y1 + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), "+")
+        context.item_size(ctx, btn_sz, btn_sz)
+        if b_plus["pressed"]:
+            val = val + float(step)
+            changed = true
+    context.pop_id(ctx)
+    let disp = types.find_rendered_text_end(label)
+    if len(disp) > 0:
+        context.same_line(ctx, 0.0, ctx["style"]["item_inner_spacing"]["x"])
+        let win = context.current_window(ctx)
+        let ts = context.calc_text_size(ctx, disp)
+        font.render_text(win["draw_list"], ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"] + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+        context.item_size(ctx, ts["x"], btn_sz)
+    return {"value": val, "changed": changed}
+
+pub fn input_int(ctx: map, label: str, value: i64, step: i64, step_fast: i64) -> map:
+    let r = input_float(ctx, label, float(value), float(step), float(step_fast))
+    let nv = int(r["value"] + 0.5)
+    if r["value"] < 0.0:
+        nv = int(r["value"] - 0.5)
+    return {"value": nv, "changed": nv != value}
+
+pub fn v_slider_float(ctx: map, label: str, w, h, value, v_min, v_max) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let bw = float(w)
+    let bh = float(h)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + bw, y0 + bh)
+    let id = context.get_id_str(ctx, label)
+    let res = context.button_behavior(ctx, bb, id)
+    let lo = float(v_min)
+    let hi = float(v_max)
+    let val = types.clamp_f(value, lo, hi)
+    let changed = false
+    let grab_h = types.max_f(ctx["style"]["grab_min_size"], 12.0)
+    let usable = types.max_f(1.0, bh - grab_h - 4.0)
+    if res["held"] and hi > lo:
+        let frac = 1.0 - types.clamp_f((ctx["mouse_pos"]["y"] - y0 - 2.0 - grab_h * 0.5) / usable, 0.0, 1.0)
+        let nv = lo + frac * (hi - lo)
+        if nv != val:
+            val = nv
+            changed = true
+    draw.add_rect_filled(dl, x0, y0, x0 + bw, y0 + bh, context.get_color_u32(ctx, enums.ImGuiCol_FrameBg))
+    let norm = 0.0
+    if hi > lo:
+        norm = types.clamp_f((val - lo) / (hi - lo), 0.0, 1.0)
+    let gy = y0 + 2.0 + (1.0 - norm) * usable
+    draw.add_rect_filled(dl, x0 + 2.0, gy, x0 + bw - 2.0, gy + grab_h, context.get_color_u32(ctx, enums.ImGuiCol_SliderGrab))
+    context.item_size(ctx, bw, bh)
+    return {"value": val, "changed": changed}
+
+pub fn slider_angle(ctx: map, label: str, v_rad, v_deg_min, v_deg_max) -> map:
+    let deg = float(v_rad) * (180.0 / PI)
+    let r = drag_float(ctx, label, deg, 1.0, v_deg_min, v_deg_max)
+    return {"value": r["value"] * (PI / 180.0), "changed": r["changed"]}
+
+pub fn text_wrapped(ctx: map, text: str):
+    let win = context.current_window(ctx)
+    let avail_w = context.get_content_region_avail(ctx)["x"]
+    let lines = font.calc_word_wrap_lines(ctx["atlas"], ctx["font_id"], text, avail_w)
+    let fh = context.get_font_size(ctx)
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    font.render_text_wrapped(win["draw_list"], ctx["atlas"], ctx["font_id"], x0, y0, context.get_color_u32(ctx, enums.ImGuiCol_Text), text, avail_w)
+    context.item_size(ctx, avail_w, fh * float(len(lines)))
+
+fn draw_alpha_checkerboard(dl: map, x0, y0, x1, y1, cell):
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    let sz = float(cell)
+    if sz < 2.0:
+        sz = 4.0
+    let c_light = types.col32(204, 204, 204, 255)
+    let c_dark = types.col32(128, 128, 128, 255)
+    draw.add_rect_filled(dl, fx0, fy0, fx1, fy1, c_dark)
+    let row = 0
+    let y = fy0
+    while y < fy1:
+        let ye = y + sz
+        if ye > fy1:
+            ye = fy1
+        let col_idx = row & 1
+        let x = fx0
+        while x < fx1:
+            let xe = x + sz
+            if xe > fx1:
+                xe = fx1
+            if col_idx == 0:
+                draw.add_rect_filled(dl, x, y, xe, ye, c_light)
+            col_idx = 1 - col_idx
+            x = x + sz
+        row = row + 1
+        y = y + sz
+
+pub fn color_button(ctx: map, desc_id: str, col_vec4: map, flags: i64, w, h) -> bool:
+    let _ = flags
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let fh = context.get_font_size(ctx) + ctx["style"]["frame_padding"]["y"] * 2.0
+    let bw = float(w)
+    let bh = float(h)
+    if bw <= 0.0:
+        bw = fh
+    if bh <= 0.0:
+        bh = fh
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    let bb = types.rect(x0, y0, x0 + bw, y0 + bh)
+    let id = context.get_id_str(ctx, desc_id)
+    let res = context.button_behavior(ctx, bb, id)
+    if col_vec4["w"] < 0.999:
+        draw_alpha_checkerboard(dl, x0, y0, x0 + bw, y0 + bh, types.max_f(4.0, bh * 0.25))
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + bw, y0 + bh, types.color_float4_to_u32(col_vec4), ctx["style"]["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
+    draw.add_rect_ex(dl, x0, y0, x0 + bw, y0 + bh, context.get_color_u32(ctx, enums.ImGuiCol_Border), ctx["style"]["frame_rounding"], enums.ImDrawFlags_RoundCornersAll, 1.0)
+    context.item_size(ctx, bw, bh)
+    return res["pressed"]
+
+pub fn color_picker4(ctx: map, label: str, col_vec4: map, flags: i64) -> map:
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let id = context.get_id_str(ctx, label)
+    let hsv = types.color_rgb_to_hsv(col_vec4["x"], col_vec4["y"], col_vec4["z"])
+    let h_val = hsv["h"]
+    let s_val = hsv["s"]
+    let v_val = hsv["v"]
+    let a_val = col_vec4["w"]
+    let changed = false
+
+    let sv_sz = types.min_f(140.0, types.max_f(80.0, context.calc_item_width(ctx) - 36.0))
+    let bar_w = 16.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+
+    # SV box
+    let pure_rgb = types.color_hsv_to_rgb(h_val, 1.0, 1.0)
+    let col_pure = types.color_float4_to_u32(types.vec4(pure_rgb["r"], pure_rgb["g"], pure_rgb["b"], 1.0))
+    let col_white = types.col32(255, 255, 255, 255)
+    let col_black = types.col32(0, 0, 0, 255)
+    let col_black_t = types.col32(0, 0, 0, 0)
+    draw.add_rect_filled_multicolor(dl, x0, y0, x0 + sv_sz, y0 + sv_sz, col_white, col_pure, col_pure, col_white)
+    draw.add_rect_filled_multicolor(dl, x0, y0, x0 + sv_sz, y0 + sv_sz, col_black_t, col_black_t, col_black, col_black)
+    let sv_bb = types.rect(x0, y0, x0 + sv_sz, y0 + sv_sz)
+    let sv_res = context.button_behavior(ctx, sv_bb, types.hash_int(1, id))
+    if sv_res["held"]:
+        s_val = types.clamp_f((ctx["mouse_pos"]["x"] - x0) / sv_sz, 0.0, 1.0)
+        v_val = 1.0 - types.clamp_f((ctx["mouse_pos"]["y"] - y0) / sv_sz, 0.0, 1.0)
+        changed = true
+    let cx = x0 + s_val * sv_sz
+    let cy = y0 + (1.0 - v_val) * sv_sz
+    draw.add_circle(dl, cx, cy, 4.0, col_white, 12, 1.5)
+
+    # Hue vertical bar (6 RGB gradient segments)
+    let hx0 = x0 + sv_sz + 8.0
+    let hue_cols = [
+        types.col32(255, 0, 0, 255),
+        types.col32(255, 255, 0, 255),
+        types.col32(0, 255, 0, 255),
+        types.col32(0, 255, 255, 255),
+        types.col32(0, 0, 255, 255),
+        types.col32(255, 0, 255, 255),
+        types.col32(255, 0, 0, 255),
+    ]
+    let seg_h = sv_sz / 6.0
+    for i in 0..6:
+        let sy0 = y0 + float(i) * seg_h
+        draw.add_rect_filled_multicolor(dl, hx0, sy0, hx0 + bar_w, sy0 + seg_h, hue_cols[i], hue_cols[i], hue_cols[i + 1], hue_cols[i + 1])
+    let h_bb = types.rect(hx0, y0, hx0 + bar_w, y0 + sv_sz)
+    let h_res = context.button_behavior(ctx, h_bb, types.hash_int(2, id))
+    if h_res["held"]:
+        h_val = types.clamp_f((ctx["mouse_pos"]["y"] - y0) / sv_sz, 0.0, 1.0)
+        changed = true
+    let hy = y0 + h_val * sv_sz
+    draw.add_rect(dl, hx0 - 1.0, hy - 2.0, hx0 + bar_w + 1.0, hy + 2.0, col_white, 1.0)
+
+    let total_w = sv_sz + 8.0 + bar_w
+    let no_alpha = (flags & enums.ImGuiColorEditFlags_NoAlpha) != 0
+    if not no_alpha:
+        let ax0 = hx0 + bar_w + 6.0
+        let nrgb = types.color_hsv_to_rgb(h_val, s_val, v_val)
+        let opaque = types.color_float4_to_u32(types.vec4(nrgb["r"], nrgb["g"], nrgb["b"], 1.0))
+        draw_alpha_checkerboard(dl, ax0, y0, ax0 + bar_w, y0 + sv_sz, 6.0)
+        draw.add_rect_filled_multicolor(dl, ax0, y0, ax0 + bar_w, y0 + sv_sz, opaque, opaque, col_black_t, col_black_t)
+        let a_bb = types.rect(ax0, y0, ax0 + bar_w, y0 + sv_sz)
+        let a_res = context.button_behavior(ctx, a_bb, types.hash_int(3, id))
+        if a_res["held"]:
+            a_val = 1.0 - types.clamp_f((ctx["mouse_pos"]["y"] - y0) / sv_sz, 0.0, 1.0)
+            changed = true
+        let ay = y0 + (1.0 - a_val) * sv_sz
+        draw.add_rect(dl, ax0 - 1.0, ay - 2.0, ax0 + bar_w + 1.0, ay + 2.0, col_white, 1.0)
+        total_w = total_w + 6.0 + bar_w
+
+    context.item_size(ctx, total_w, sv_sz)
+    let out_rgb = types.color_hsv_to_rgb(h_val, s_val, v_val)
+    let out_col = types.vec4(out_rgb["r"], out_rgb["g"], out_rgb["b"], a_val)
+    if not changed:
+        out_col = col_vec4
+    return {"color": out_col, "changed": changed}
+
+pub fn color_picker3(ctx: map, label: str, col_vec4: map, flags: i64) -> map:
+    return color_picker4(ctx, label, col_vec4, flags | enums.ImGuiColorEditFlags_NoAlpha)
+
+pub fn color_edit4(ctx: map, label: str, col_vec4: map, flags: i64) -> map:
+    let no_alpha = (flags & enums.ImGuiColorEditFlags_NoAlpha) != 0
+    let vals = [col_vec4["x"], col_vec4["y"], col_vec4["z"]]
+    if not no_alpha:
+        vals.push(col_vec4["w"])
+    context.push_id(ctx, label)
+    let win_m = context.current_window(ctx)
+    let start_x = win_m["cursor_x"]
+    let start_y = win_m["cursor_y"]
+    let full_w = context.calc_item_width(ctx)
+    let r = drag_float_n(ctx, "##rgb", vals, 0.005, 0.0, 1.0)
+    let msz = ctx["style"]["color_marker_size"]
+    if msz > 0.0:
+        let sp = ctx["style"]["item_inner_spacing"]["x"]
+        let nc = len(vals)
+        let each_w = types.max_f(20.0, (full_w - sp * float(nc - 1)) / float(nc))
+        let fh_m = context.get_font_size(ctx) + ctx["style"]["frame_padding"]["y"] * 2.0
+        let mcols = [types.col32(220, 60, 60, 255), types.col32(60, 200, 80, 255), types.col32(70, 120, 240, 255), types.col32(220, 220, 220, 255)]
+        for ci in 0..nc:
+            let mx = start_x + float(ci) * (each_w + sp)
+            draw.add_rect_filled(win_m["draw_list"], mx, start_y, mx + msz, start_y + fh_m, mcols[ci])
+    let out_col = types.vec4(r["values"][0], r["values"][1], r["values"][2], col_vec4["w"])
+    if not no_alpha:
+        out_col["w"] = r["values"][3]
+    let changed = r["changed"]
+    context.same_line(ctx, 0.0, ctx["style"]["item_inner_spacing"]["x"])
+    let pkey = "colorpick_" + str(context.get_id_str(ctx, label))
+    if color_button(ctx, "##swatch", out_col, flags, 0.0, 0.0):
+        windows.open_popup(ctx, pkey)
+    if windows.begin_popup(ctx, pkey):
+        let pr = color_picker4(ctx, "##picker", out_col, flags)
+        if pr["changed"]:
+            out_col = pr["color"]
+            changed = true
+        windows.end_popup(ctx)
+    context.pop_id(ctx)
+    let disp = types.find_rendered_text_end(label)
+    if len(disp) > 0:
+        context.same_line(ctx, 0.0, ctx["style"]["item_inner_spacing"]["x"])
+        let win = context.current_window(ctx)
+        let fp = ctx["style"]["frame_padding"]
+        let ts = context.calc_text_size(ctx, disp)
+        font.render_text(win["draw_list"], ctx["atlas"], ctx["font_id"], win["cursor_x"], win["cursor_y"] + fp["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+        context.item_size(ctx, ts["x"], ts["y"] + fp["y"] * 2.0)
+    return {"color": out_col, "changed": changed}
+
+pub fn color_edit3(ctx: map, label: str, col_vec4: map, flags: i64) -> map:
+    return color_edit4(ctx, label, col_vec4, flags | enums.ImGuiColorEditFlags_NoAlpha)
+
+fn calc_plot_bounds(values: list, scale_min, scale_max) -> map:
+    let lo = float(scale_min)
+    let hi = float(scale_max)
+    if lo == hi:
+        lo = float(values[0])
+        hi = float(values[0])
+        for v in values:
+            let fv = float(v)
+            if fv < lo:
+                lo = fv
+            if fv > hi:
+                hi = fv
+    if hi - lo < 0.0001:
+        hi = lo + 1.0
+    return {"min": lo, "max": hi}
+
+pub fn plot_lines(ctx: map, label: str, values: list, overlay_text: str, scale_min, scale_max, w, h):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let bw = float(w)
+    let bh = float(h)
+    if bw <= 0.0:
+        bw = context.calc_item_width(ctx)
+    if bh <= 0.0:
+        bh = 60.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + bw, y0 + bh, context.get_color_u32(ctx, enums.ImGuiCol_FrameBg), style["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
+    let n = len(values)
+    if n >= 2:
+        let bnd = calc_plot_bounds(values, scale_min, scale_max)
+        let lo = bnd["min"]
+        let hi = bnd["max"]
+        let pts = []
+        for i in 0..n:
+            let t = float(i) / float(n - 1)
+            let v = types.clamp_f((float(values[i]) - lo) / (hi - lo), 0.0, 1.0)
+            pts.push(types.vec2(x0 + 2.0 + t * (bw - 4.0), y0 + bh - 2.0 - v * (bh - 4.0)))
+        draw.add_polyline(dl, pts, context.get_color_u32(ctx, enums.ImGuiCol_PlotLines), 0, 1.5)
+    if len(overlay_text) > 0:
+        let os = context.calc_text_size(ctx, overlay_text)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (bw - os["x"]) * 0.5, y0 + 2.0, context.get_color_u32(ctx, enums.ImGuiCol_Text), overlay_text)
+    let disp = types.find_rendered_text_end(label)
+    let total_w = bw
+    if len(disp) > 0:
+        let ls = context.calc_text_size(ctx, disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + bw + style["item_inner_spacing"]["x"], y0 + style["frame_padding"]["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+        total_w = bw + style["item_inner_spacing"]["x"] + ls["x"]
+    context.item_size(ctx, total_w, bh)
+
+pub fn plot_histogram(ctx: map, label: str, values: list, overlay_text: str, scale_min, scale_max, w, h):
+    let win = context.current_window(ctx)
+    let dl = win["draw_list"]
+    let style = ctx["style"]
+    let bw = float(w)
+    let bh = float(h)
+    if bw <= 0.0:
+        bw = context.calc_item_width(ctx)
+    if bh <= 0.0:
+        bh = 60.0
+    let x0 = win["cursor_x"]
+    let y0 = win["cursor_y"]
+    draw.add_rect_filled_ex(dl, x0, y0, x0 + bw, y0 + bh, context.get_color_u32(ctx, enums.ImGuiCol_FrameBg), style["frame_rounding"], enums.ImDrawFlags_RoundCornersAll)
+    let n = len(values)
+    if n >= 1:
+        let bnd = calc_plot_bounds(values, scale_min, scale_max)
+        let lo = bnd["min"]
+        let hi = bnd["max"]
+        let bar_w = (bw - 4.0) / float(n)
+        let col = context.get_color_u32(ctx, enums.ImGuiCol_PlotHistogram)
+        for i in 0..n:
+            let v = types.clamp_f((float(values[i]) - lo) / (hi - lo), 0.0, 1.0)
+            let bx0 = x0 + 2.0 + float(i) * bar_w
+            let bx1 = bx0 + types.max_f(1.0, bar_w - 1.0)
+            let by0 = y0 + bh - 2.0 - v * (bh - 4.0)
+            draw.add_rect_filled(dl, bx0, by0, bx1, y0 + bh - 2.0, col)
+    if len(overlay_text) > 0:
+        let os = context.calc_text_size(ctx, overlay_text)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + (bw - os["x"]) * 0.5, y0 + 2.0, context.get_color_u32(ctx, enums.ImGuiCol_Text), overlay_text)
+    let disp = types.find_rendered_text_end(label)
+    let total_w = bw
+    if len(disp) > 0:
+        let ls = context.calc_text_size(ctx, disp)
+        font.render_text(dl, ctx["atlas"], ctx["font_id"], x0 + bw + style["item_inner_spacing"]["x"], y0 + style["frame_padding"]["y"], context.get_color_u32(ctx, enums.ImGuiCol_Text), disp)
+        total_w = bw + style["item_inner_spacing"]["x"] + ls["x"]
+    context.item_size(ctx, total_w, bh)

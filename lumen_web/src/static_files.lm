@@ -1,0 +1,345 @@
+# Static file hosting, MIME detection, strict traversal protection,
+# ETag / Cache-Control / 304, HTTP Range 206, SPA fallback, directory listing, and VFS.
+
+import bytes
+import crypto
+import fs
+import path
+import .http_proto
+
+pub fn mime_for_path(file_path: str, custom_mimes: map?) -> str:
+    let ext = path.ext(file_path).lower()
+    if custom_mimes != nil and custom_mimes.has(ext):
+        return str(custom_mimes[ext])
+    if ext == ".html" or ext == ".htm":
+        return "text/html; charset=utf-8"
+    if ext == ".css":
+        return "text/css; charset=utf-8"
+    if ext == ".js" or ext == ".mjs":
+        return "application/javascript; charset=utf-8"
+    if ext == ".json":
+        return "application/json; charset=utf-8"
+    if ext == ".xml":
+        return "application/xml; charset=utf-8"
+    if ext == ".wasm":
+        return "application/wasm"
+    if ext == ".txt" or ext == ".md":
+        return "text/plain; charset=utf-8"
+    if ext == ".csv":
+        return "text/csv; charset=utf-8"
+    if ext == ".svg":
+        return "image/svg+xml"
+    if ext == ".png":
+        return "image/png"
+    if ext == ".jpg" or ext == ".jpeg":
+        return "image/jpeg"
+    if ext == ".gif":
+        return "image/gif"
+    if ext == ".webp":
+        return "image/webp"
+    if ext == ".ico":
+        return "image/x-icon"
+    if ext == ".bmp":
+        return "image/bmp"
+    if ext == ".woff":
+        return "font/woff"
+    if ext == ".woff2":
+        return "font/woff2"
+    if ext == ".ttf":
+        return "font/ttf"
+    if ext == ".otf":
+        return "font/otf"
+    if ext == ".mp3":
+        return "audio/mpeg"
+    if ext == ".wav":
+        return "audio/wav"
+    if ext == ".ogg":
+        return "audio/ogg"
+    if ext == ".mp4":
+        return "video/mp4"
+    if ext == ".webm":
+        return "video/webm"
+    if ext == ".pdf":
+        return "application/pdf"
+    if ext == ".zip":
+        return "application/zip"
+    if ext == ".gz":
+        return "application/gzip"
+    return "application/octet-stream"
+
+pub fn safe_resolve_path(root: str, rel_url_path: str):
+    if rel_url_path.contains("\\"):
+        return nil
+    let raw_bytes = bytes.from_str(rel_url_path)
+    for b in raw_bytes:
+        if b == 0:
+            return nil
+    let cleaned = rel_url_path
+    while cleaned.starts_with("/"):
+        cleaned = cleaned[1:len(cleaned)]
+    let segs = cleaned.split("/")
+    let safe_segs = []
+    for s in segs:
+        if s == "..":
+            return nil
+        if len(s) == 0 or s == ".":
+            continue
+        safe_segs.push(s)
+    let rel = ""
+    for i in 0..len(safe_segs):
+        if i > 0:
+            rel = rel + "/"
+        rel = rel + safe_segs[i]
+    let norm_root = path.normalize(root)
+    if len(rel) == 0:
+        return norm_root
+    let joined = path.normalize(path.join(norm_root, rel))
+    if not joined.starts_with(norm_root):
+        return nil
+    # Symlink escape check when path exists on disk
+    if fs.exists(joined):
+        let st = fs.stat(joined)
+        if st["is_symlink"]:
+            let target = fs.readlink(joined)
+            let resolved_sym = path.normalize(target)
+            if not path.is_abs(target):
+                resolved_sym = path.normalize(path.join(path.dirname(joined), target))
+            if not resolved_sym.starts_with(norm_root):
+                return nil
+    return joined
+
+fn compute_etag(raw_bytes: list) -> str:
+    let h = crypto.fnv1a(raw_bytes)
+    return "\"" + str(len(raw_bytes)) + "-" + str(h) + "\""
+
+fn serve_bytes_with_http_ex(raw_bytes: list, ctype: str, req: map, opts: map?, last_mod_sec: i64) -> map:
+    let total = len(raw_bytes)
+    let etag = compute_etag(raw_bytes)
+    let cache_ctrl = "public, max-age=3600"
+    if opts != nil and opts.has("cache_control"):
+        cache_ctrl = str(opts["cache_control"])
+    let last_mod = ""
+    if last_mod_sec > 0:
+        last_mod = http_proto.format_http_date(last_mod_sec)
+
+    if req["headers"].has("if-none-match") and req["headers"]["if-none-match"].trim() == etag:
+        let r304 = http_proto.response_new(304, "", "")
+        r304["headers"]["etag"] = etag
+        r304["headers"]["cache-control"] = cache_ctrl
+        if len(last_mod) > 0:
+            r304["headers"]["last-modified"] = last_mod
+        return r304
+
+    if len(last_mod) > 0 and req["headers"].has("if-modified-since") and req["headers"]["if-modified-since"].trim() == last_mod:
+        let r304m = http_proto.response_new(304, "", "")
+        r304m["headers"]["etag"] = etag
+        r304m["headers"]["last-modified"] = last_mod
+        return r304m
+
+    if req["headers"].has("range"):
+        let rng = req["headers"]["range"].trim().lower()
+        if rng.starts_with("bytes="):
+            let spec = rng[6:len(rng)]
+            let dash = spec.find("-")
+            if dash >= 0 and total > 0:
+                let s_str = spec[0:dash].trim()
+                let e_str = spec[dash + 1:len(spec)].trim()
+                let start = 0
+                let end_i = total - 1
+                if len(s_str) == 0 and len(e_str) > 0:
+                    # Suffix range: bytes=-N
+                    let suffix = int(e_str)
+                    if suffix <= 0:
+                        let r416s = http_proto.resp_error(416, "range not satisfiable")
+                        r416s["headers"]["content-range"] = "bytes */" + str(total)
+                        return r416s
+                    start = total - suffix
+                    if start < 0:
+                        start = 0
+                else:
+                    if len(s_str) > 0:
+                        start = int(s_str)
+                    if len(e_str) > 0:
+                        end_i = int(e_str)
+                if start < 0 or start >= total or end_i < start:
+                    let r416 = http_proto.resp_error(416, "range not satisfiable")
+                    r416["headers"]["content-range"] = "bytes */" + str(total)
+                    return r416
+                if end_i >= total:
+                    end_i = total - 1
+                let slice = []
+                for i in start..(end_i + 1):
+                    slice.push(raw_bytes[i])
+                let r206 = http_proto.resp_bytes(206, slice, ctype)
+                r206["headers"]["etag"] = etag
+                r206["headers"]["accept-ranges"] = "bytes"
+                r206["headers"]["cache-control"] = cache_ctrl
+                if len(last_mod) > 0:
+                    r206["headers"]["last-modified"] = last_mod
+                r206["headers"]["content-range"] = "bytes " + str(start) + "-" + str(end_i) + "/" + str(total)
+                return r206
+
+    let res = http_proto.resp_bytes(200, raw_bytes, ctype)
+    res["headers"]["etag"] = etag
+    res["headers"]["accept-ranges"] = "bytes"
+    res["headers"]["cache-control"] = cache_ctrl
+    if len(last_mod) > 0:
+        res["headers"]["last-modified"] = last_mod
+    return res
+
+fn serve_bytes_with_http(raw_bytes: list, ctype: str, req: map, opts: map?) -> map:
+    return serve_bytes_with_http_ex(raw_bytes, ctype, req, opts, 0)
+
+pub fn serve_file(file_path: str, req: map, opts: map?) -> map:
+    if not fs.exists(file_path) or fs.is_dir(file_path):
+        return http_proto.resp_error(404, "file not found")
+    let st = fs.stat(file_path)
+    let raw = fs.read_bytes(file_path)
+    let custom_mimes = nil
+    if opts != nil and opts.has("mimes"):
+        custom_mimes = opts["mimes"]
+    let ctype = mime_for_path(file_path, custom_mimes)
+    return serve_bytes_with_http_ex(raw, ctype, req, opts, int(st["mtime"]))
+
+pub fn serve_download(file_path: str, download_name: str, req: map) -> map:
+    let res = serve_file(file_path, req, nil)
+    if res["status"] == 200 or res["status"] == 206:
+        res["headers"]["content-disposition"] = "attachment; filename=\"" + download_name + "\""
+    return res
+
+pub fn stream_file_chunks(file_path: str, chunk_size: i64) -> list:
+    if not fs.is_file(file_path):
+        raise "lumen_web: file not found: " + file_path
+    let cs = chunk_size
+    if cs < 1:
+        cs = 16384
+    let raw = fs.read_text(file_path)
+    let chunks = []
+    let pos = 0
+    while pos < len(raw):
+        let e = pos + cs
+        if e > len(raw):
+            e = len(raw)
+        chunks.push(raw[pos:e])
+        pos = e
+    return chunks
+
+pub fn static_handler(root_dir: str, opts: map?):
+    let index_file = "index.html"
+    let spa_fallback = ""
+    let dir_listing = false
+    if opts != nil:
+        if opts.has("index"):
+            index_file = str(opts["index"])
+        if opts.has("spa_fallback"):
+            spa_fallback = str(opts["spa_fallback"])
+        if opts.has("dir_listing"):
+            dir_listing = opts["dir_listing"]
+    fn handle(req: map) -> map:
+        let rel = req["path"]
+        if req["params"].has("path"):
+            rel = str(req["params"]["path"])
+        let resolved = safe_resolve_path(root_dir, rel)
+        if resolved == nil:
+            return http_proto.resp_error(403, "forbidden path")
+        if fs.is_dir(resolved):
+            let idx_path = path.join(resolved, index_file)
+            if fs.is_file(idx_path):
+                return serve_file(idx_path, req, opts)
+            if dir_listing:
+                let items = fs.list(resolved)
+                let html = "<!doctype html><html><body><h1>Index of " + req["path"] + "</h1><ul>"
+                for it in items:
+                    html = html + "<li>" + it + "</li>"
+                html = html + "</ul></body></html>"
+                return http_proto.resp_html(200, html)
+            return http_proto.resp_error(403, "directory listing disabled")
+        if fs.is_file(resolved):
+            return serve_file(resolved, req, opts)
+        if len(spa_fallback) > 0:
+            let fb = safe_resolve_path(root_dir, spa_fallback)
+            if fb != nil and fs.is_file(fb):
+                return serve_file(fb, req, opts)
+        return http_proto.resp_error(404, "asset not found")
+    return handle
+
+# Virtual filesystem for embedded website assets & hybrid serving
+pub fn vfs_new() -> map:
+    return {"files": {}}
+
+pub fn vfs_add(vfs: map, url_path: str, content: str, content_type: str):
+    let key = url_path
+    if not key.starts_with("/"):
+        key = "/" + key
+    let ct = content_type
+    if len(ct) == 0:
+        ct = mime_for_path(key, nil)
+    vfs["files"][key] = {"bytes": bytes.from_str(content), "content_type": ct}
+
+pub fn vfs_add_bytes(vfs: map, url_path: str, data: list, content_type: str):
+    let key = url_path
+    if not key.starts_with("/"):
+        key = "/" + key
+    let ct = content_type
+    if len(ct) == 0:
+        ct = mime_for_path(key, nil)
+    vfs["files"][key] = {"bytes": data, "content_type": ct}
+
+pub fn vfs_handler(vfs: map, opts: map?):
+    let index_path = "/index.html"
+    let spa_fallback = ""
+    if opts != nil:
+        if opts.has("index"):
+            index_path = str(opts["index"])
+        if opts.has("spa_fallback"):
+            spa_fallback = str(opts["spa_fallback"])
+    fn handle(req: map) -> map:
+        let key = req["path"]
+        if key == "/":
+            key = index_path
+        if vfs["files"].has(key):
+            let entry = vfs["files"][key]
+            return serve_bytes_with_http(entry["bytes"], entry["content_type"], req, opts)
+        if len(spa_fallback) > 0 and vfs["files"].has(spa_fallback):
+            let entry = vfs["files"][spa_fallback]
+            return serve_bytes_with_http(entry["bytes"], entry["content_type"], req, opts)
+        return http_proto.resp_error(404, "virtual asset not found")
+    return handle
+
+# Hybrid embedded VFS + disk fallback handler
+pub fn hybrid_static_handler(vfs: map, disk_root: str, opts: map?):
+    let disk_h = static_handler(disk_root, opts)
+    let vfs_h = vfs_handler(vfs, nil)
+    fn handle(req: map) -> map:
+        let rv = vfs_h(req)
+        if rv["status"] != 404:
+            return rv
+        return disk_h(req)
+    return handle
+
+pub fn custom_static_handler(provider_fn, opts: map?):
+    fn handle(req: map) -> map:
+        let item = provider_fn(req["path"], req)
+        if item == nil:
+            return http_proto.resp_error(404, "asset not found")
+        let ct = mime_for_path(req["path"], nil)
+        if item.has("content_type"):
+            ct = str(item["content_type"])
+        return serve_bytes_with_http(item["bytes"], ct, req, opts)
+    return handle
+
+# Virtual Host multi-site dispatcher (domain & *.subdomain matching)
+pub fn vhost_handler(hosts_map: map, default_handler):
+    fn handle(req: map) -> map:
+        let h = req["host"]
+        if hosts_map.has(h):
+            return hosts_map[h](req)
+        for pat in hosts_map.keys():
+            if pat.starts_with("*."):
+                let suf = pat[1:len(pat)]
+                if h.ends_with(suf) and len(h) > len(suf):
+                    return hosts_map[pat](req)
+        if default_handler != nil:
+            return default_handler(req)
+        return http_proto.resp_error(404, "unknown virtual host")
+    return handle

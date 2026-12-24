@@ -1,0 +1,212 @@
+# Pure-Lumen ShowDemoWindow ported from Dear ImGui v1.92.9b (imgui_demo.cpp overview).
+# Exercises menus, Style Editor, widgets, inputs, drags, sliders, color pickers,
+# plots, tabs, trees, sortable/resizable tables, popups, modals, drag-drop, tooltips, clipper.
+
+import math
+import .enums
+import .types
+import .draw
+import .context
+import .windows
+import .widgets
+import .widgets_extra
+import .tabs
+
+pub fn demo_state_new() -> map:
+    let wave = []
+    for i in 0..32:
+        wave.push(math.sin(float(i) * 0.35))
+    return {
+        "show_window": true,
+        "theme_idx": 0,
+        "alpha": 1.0,
+        "window_rounding": 0.0,
+        "frame_rounding": 0.0,
+        "counter": 0,
+        "check_val": true,
+        "radio_idx": 0,
+        "slider_f": 0.42,
+        "slider_i": 5,
+        "drag_f": 1.25,
+        "drag_v3": [1.0, 2.0, 3.0],
+        "angle_rad": 0.5,
+        "vslider_f": 0.65,
+        "text_val": "Hello ImGui",
+        "multiline_val": "Line 1\nLine 2\nPure Lumen!",
+        "input_f": 3.14,
+        "input_i": 42,
+        "combo_idx": 1,
+        "color": types.vec4(0.26, 0.59, 0.98, 1.0),
+        "wave": wave,
+        "hist": [0.6, 0.2, 0.85, 0.4, 0.95, 0.3, 0.7, 0.5],
+        "drag_item": "Apple",
+        "dropped_item": "(none)",
+        "rows": [
+            {"id": 1, "name": "Alpha", "val": 42},
+            {"id": 2, "name": "Beta", "val": 17},
+            {"id": 3, "name": "Gamma", "val": 93},
+            {"id": 4, "name": "Delta", "val": 58},
+        ],
+    }
+
+pub fn show_demo_window(ctx: map, state: map) -> bool:
+    if not state["show_window"]:
+        return false
+    windows.set_next_window_pos(ctx, 20, 20, enums.ImGuiCond_FirstUseEver)
+    windows.set_next_window_size(ctx, 560, 520, enums.ImGuiCond_FirstUseEver)
+    let flags = enums.ImGuiWindowFlags_MenuBar
+    if windows.begin_window(ctx, "Dear ImGui Demo (Lumen v1.92.9b)", flags):
+        if windows.begin_menu_bar(ctx):
+            if windows.begin_menu(ctx, "Menu"):
+                if windows.menu_item(ctx, "Reset Counter", "Ctrl+R", false):
+                    state["counter"] = 0
+                if windows.menu_item(ctx, "Close", "Alt+F4", false):
+                    state["show_window"] = false
+                windows.end_menu(ctx)
+            if windows.begin_menu(ctx, "Theme"):
+                if windows.menu_item(ctx, "Dark", "", state["theme_idx"] == 0):
+                    state["theme_idx"] = 0
+                    context.set_style(ctx, types.style_dark())
+                if windows.menu_item(ctx, "Light", "", state["theme_idx"] == 1):
+                    state["theme_idx"] = 1
+                    context.set_style(ctx, types.style_light())
+                if windows.menu_item(ctx, "Classic", "", state["theme_idx"] == 2):
+                    state["theme_idx"] = 2
+                    context.set_style(ctx, types.style_classic())
+                windows.end_menu(ctx)
+            windows.end_menu_bar(ctx)
+
+        widgets.text(ctx, "Dear ImGui v1.92.9b in Pure Lumen!")
+        widgets.text_disabled(ctx, "FPS: " + str(int(ctx["io"]["Framerate"] + 0.5)))
+
+        if widgets.collapsing_header(ctx, "Style Editor"):
+            let cmb = widgets.combo(ctx, "Colors", state["theme_idx"], ["Dark", "Light", "Classic"])
+            if cmb["changed"]:
+                state["theme_idx"] = cmb["index"]
+                if cmb["index"] == 0:
+                    context.set_style(ctx, types.style_dark())
+                elif cmb["index"] == 1:
+                    context.set_style(ctx, types.style_light())
+                else:
+                    context.set_style(ctx, types.style_classic())
+            let al = widgets.slider_float(ctx, "Alpha", state["alpha"], 0.2, 1.0)
+            if al["changed"]:
+                state["alpha"] = al["value"]
+                ctx["style"]["alpha"] = al["value"]
+            let wr = widgets.slider_float(ctx, "WindowRounding", state["window_rounding"], 0.0, 12.0)
+            if wr["changed"]:
+                state["window_rounding"] = wr["value"]
+                ctx["style"]["window_rounding"] = wr["value"]
+            let fr = widgets.slider_float(ctx, "FrameRounding", state["frame_rounding"], 0.0, 12.0)
+            if fr["changed"]:
+                state["frame_rounding"] = fr["value"]
+                ctx["style"]["frame_rounding"] = fr["value"]
+
+        if tabs.begin_tab_bar(ctx, "DemoTabs", enums.ImGuiTabBarFlags_None):
+            if tabs.begin_tab_item(ctx, "Widgets", enums.ImGuiTabItemFlags_None):
+                widgets_extra.separator_text(ctx, "General")
+                if widgets.button(ctx, "Button"):
+                    state["counter"] = state["counter"] + 1
+                if context.is_item_hovered(ctx):
+                    tabs.set_tooltip(ctx, "Click to increment counter")
+                context.same_line(ctx, 0.0, -1.0)
+                widgets.text(ctx, "counter = " + str(state["counter"]))
+                let ch = widgets.checkbox(ctx, "Checkbox", state["check_val"])
+                state["check_val"] = ch["value"]
+                if widgets.radio_button(ctx, "Radio A", state["radio_idx"] == 0):
+                    state["radio_idx"] = 0
+                context.same_line(ctx, 0.0, -1.0)
+                if widgets.radio_button(ctx, "Radio B", state["radio_idx"] == 1):
+                    state["radio_idx"] = 1
+                let it = widgets.input_text(ctx, "InputText", state["text_val"], 128, 0)
+                state["text_val"] = it["value"]
+                let ml = widgets_extra.input_text_multiline(ctx, "Multiline", state["multiline_val"], 512, 260, 56, 0)
+                state["multiline_val"] = ml["value"]
+                let sf = widgets.slider_float(ctx, "SliderFloat", state["slider_f"], 0.0, 1.0)
+                state["slider_f"] = sf["value"]
+                let si = widgets.slider_int(ctx, "SliderInt", state["slider_i"], 0, 20)
+                state["slider_i"] = si["value"]
+                widgets.progress_bar(ctx, state["slider_f"], "")
+                let df = widgets_extra.drag_float(ctx, "DragFloat", state["drag_f"], 0.05, 0.0, 100.0)
+                state["drag_f"] = df["value"]
+                let d3 = widgets_extra.drag_float_n(ctx, "DragFloat3", state["drag_v3"], 0.1, -10.0, 10.0)
+                state["drag_v3"] = d3["values"]
+                let ang = widgets_extra.slider_angle(ctx, "SliderAngle", state["angle_rad"], -180.0, 180.0)
+                state["angle_rad"] = ang["value"]
+                let inf = widgets_extra.input_float(ctx, "InputFloat", state["input_f"], 0.25, 1.0)
+                state["input_f"] = inf["value"]
+                let ini = widgets_extra.input_int(ctx, "InputInt", state["input_i"], 1, 10)
+                state["input_i"] = ini["value"]
+                let cb = widgets.combo(ctx, "Combo", state["combo_idx"], ["Item A", "Item B", "Item C"])
+                state["combo_idx"] = cb["index"]
+                if widgets.button(ctx, "Open Modal"):
+                    windows.open_popup(ctx, "DemoModal")
+                if windows.begin_popup_modal(ctx, "DemoModal", enums.ImGuiWindowFlags_AlwaysAutoResize):
+                    widgets.text(ctx, "Are you sure?")
+                    if widgets.button(ctx, "OK"):
+                        windows.close_current_popup(ctx)
+                    windows.end_popup(ctx)
+                tabs.end_tab_item(ctx)
+
+            if tabs.begin_tab_item(ctx, "Colors & Plots", enums.ImGuiTabItemFlags_None):
+                let ce = widgets_extra.color_edit4(ctx, "ColorEdit4", state["color"], enums.ImGuiColorEditFlags_None)
+                state["color"] = ce["color"]
+                let cp = widgets_extra.color_picker4(ctx, "ColorPicker4", state["color"], enums.ImGuiColorEditFlags_None)
+                if cp["changed"]:
+                    state["color"] = cp["color"]
+                widgets_extra.plot_lines(ctx, "PlotLines", state["wave"], "sin(x)", -1.0, 1.0, 260, 60)
+                widgets_extra.plot_histogram(ctx, "PlotHistogram", state["hist"], "bars", 0.0, 1.0, 260, 60)
+                let vs = widgets_extra.v_slider_float(ctx, "VSlider", 24, 80, state["vslider_f"], 0.0, 1.0)
+                state["vslider_f"] = vs["value"]
+                tabs.end_tab_item(ctx)
+
+            if tabs.begin_tab_item(ctx, "Tables & Trees", enums.ImGuiTabItemFlags_None):
+                if widgets.tree_node_ex(ctx, "Tree Node", enums.ImGuiTreeNodeFlags_DefaultOpen):
+                    widgets.bullet_text(ctx, "Child bullet A")
+                    widgets.bullet_text(ctx, "Child bullet B")
+                    widgets.tree_pop(ctx)
+                let tflags = enums.ImGuiTableFlags_Borders | enums.ImGuiTableFlags_RowBg | enums.ImGuiTableFlags_Sortable | enums.ImGuiTableFlags_Resizable
+                if widgets.begin_table(ctx, "DemoTable", 3, tflags):
+                    widgets.table_setup_column_ex(ctx, "ID", 0, 60.0)
+                    widgets.table_setup_column_ex(ctx, "Name", 0, 160.0)
+                    widgets.table_setup_column_ex(ctx, "Value", 0, 100.0)
+                    widgets.table_headers_row(ctx)
+                    let specs = widgets.table_get_sort_specs(ctx)
+                    let _ = specs
+                    for r in state["rows"]:
+                        widgets.table_next_row(ctx)
+                        widgets.table_next_column(ctx)
+                        widgets.text(ctx, str(r["id"]))
+                        widgets.table_next_column(ctx)
+                        widgets.text(ctx, r["name"])
+                        widgets.table_next_column(ctx)
+                        widgets.text(ctx, str(r["val"]))
+                    widgets.end_table(ctx)
+                widgets_extra.separator_text(ctx, "Drag and Drop")
+                let _ = widgets.button_ex(ctx, "Drag: " + state["drag_item"], 120, 28)
+                if tabs.begin_drag_drop_source(ctx, enums.ImGuiDragDropFlags_None):
+                    tabs.set_drag_drop_payload(ctx, "DEMO_ITEM", state["drag_item"])
+                    tabs.end_drag_drop_source(ctx)
+                context.same_line(ctx, 0.0, 12.0)
+                let _ = widgets.button_ex(ctx, "Drop: " + state["dropped_item"], 140, 28)
+                if tabs.begin_drag_drop_target(ctx):
+                    let pl = tabs.accept_drag_drop_payload(ctx, "DEMO_ITEM")
+                    if pl != nil and pl["delivery"]:
+                        state["dropped_item"] = str(pl["data"])
+                    tabs.end_drag_drop_target(ctx)
+                tabs.end_tab_item(ctx)
+
+            if tabs.begin_tab_item(ctx, "Custom Draw", enums.ImGuiTabItemFlags_None):
+                let win = context.current_window(ctx)
+                let dl = win["draw_list"]
+                let x0 = win["cursor_x"]
+                let y0 = win["cursor_y"]
+                draw.add_rect_filled_ex(dl, x0, y0, x0 + 90.0, y0 + 50.0, types.col32(70, 130, 220, 255), 10.0, enums.ImDrawFlags_RoundCornersAll)
+                draw.add_circle_filled(dl, x0 + 140.0, y0 + 25.0, 22.0, types.col32(230, 140, 60, 255), 24)
+                draw.add_bezier_cubic(dl, types.vec2(x0 + 180.0, y0 + 45.0), types.vec2(x0 + 210.0, y0), types.vec2(x0 + 250.0, y0), types.vec2(x0 + 280.0, y0 + 45.0), types.col32(120, 240, 140, 255), 2.5, 24)
+                context.item_size(ctx, 300.0, 60.0)
+                tabs.end_tab_item(ctx)
+
+            tabs.end_tab_bar(ctx)
+    windows.end_window(ctx)
+    return state["show_window"]

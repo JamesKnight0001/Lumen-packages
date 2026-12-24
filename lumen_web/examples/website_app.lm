@@ -1,0 +1,227 @@
+# Example website + REST API powered by lumen_web (zero external dependencies).
+#
+# Run the live server:
+#   lumen run examples\website_app.lm
+#   lumen run examples\website_app.lm -- --port=9000
+#
+# Run the built-in self-check (no blocking server):
+#   lumen run examples\website_app.lm -- --check
+
+import datetime
+import fs
+import json
+import os
+import path
+import lumen_web as web
+
+fn resolve_site_dir() -> str:
+    if fs.is_dir("examples/website"):
+        return "examples/website"
+    if fs.is_dir("website"):
+        return "website"
+    raise "website_app: cannot locate examples/website directory (run from packages/lumen_web or examples/)"
+
+fn count_open(items: list) -> i64:
+    let open = 0
+    for it in items:
+        if not it["done"]:
+            open = open + 1
+    return open
+
+fn run_self_check(app: map):
+    let tc = web.test_client(app)
+    let r_home = web.tc_get(tc, "/")
+    assert(r_home["status"] == 200 and r_home["headers"]["content-type"].contains("text/html"))
+    let r_about = web.tc_get(tc, "/about")
+    assert(r_about["status"] == 200 and r_about["headers"]["content-type"].contains("text/html"))
+    let r_css = web.tc_get(tc, "/styles.css")
+    assert(r_css["status"] == 200 and r_css["headers"]["content-type"].contains("text/css"))
+    let r_js = web.tc_get(tc, "/app.js")
+    assert(r_js["status"] == 200 and r_js["headers"]["content-type"].contains("javascript"))
+
+    let r_info = web.tc_get(tc, "/api/info")
+    assert(r_info["status"] == 200 and json.parse(r_info["body"])["total_items"] == 3)
+    let r_list = web.tc_get(tc, "/api/items")
+    assert(r_list["status"] == 200 and json.parse(r_list["body"])["count"] == 3)
+    let r_open = web.tc_get(tc, "/api/items?done=false")
+    assert(r_open["status"] == 200 and json.parse(r_open["body"])["count"] == 2)
+
+    let r_bad = web.tc_post(tc, "/api/items", "{}")
+    assert(r_bad["status"] == 422)
+    let r_new = web.tc_post(tc, "/api/items", "{\"title\":\"Try Lumen Web\",\"tag\":\"demo\"}")
+    assert(r_new["status"] == 201)
+    let created = json.parse(r_new["body"])
+    let cid = str(created["id"])
+
+    let r_get = web.tc_get(tc, "/api/items/" + cid)
+    assert(r_get["status"] == 200 and json.parse(r_get["body"])["title"] == "Try Lumen Web")
+    let r_patch = web.tc_patch(tc, "/api/items/" + cid, "{\"done\":true}")
+    assert(r_patch["status"] == 200 and json.parse(r_patch["body"])["done"])
+    let r_del = web.tc_delete(tc, "/api/items/" + cid)
+    assert(r_del["status"] == 200 and json.parse(r_del["body"])["deleted"] == created["id"])
+    assert(web.tc_get(tc, "/api/items/" + cid)["status"] == 404)
+
+    assert(web.tc_get(tc, "/openapi.json")["status"] == 200)
+    assert(web.tc_get(tc, "/health")["status"] == 200)
+    assert(web.tc_get(tc, "/metrics")["status"] == 200)
+    print("website_app self-check passed: static (4), api CRUD + validation (9), docs/probes (3)")
+
+fn main():
+    let argv = os.args()
+    let check_mode = false
+    for a in argv:
+        if str(a) == "--check":
+            check_mode = true
+
+    let cli = web.config_from_cli(argv)
+    let cfg = web.config_merge(web.config_new("development"), cli)
+    if not cli.has("host"):
+        cfg["host"] = "127.0.0.1"
+    if not cli.has("port"):
+        cfg["port"] = 8080
+
+    let site_dir = resolve_site_dir()
+    let started_at = datetime.now_utc()
+    let store = {
+        "next_id": 4,
+        "items": [
+            {"id": 1, "title": "Inspect /openapi.json and /docs", "tag": "api", "done": false},
+            {"id": 2, "title": "Add a task using POST /api/items", "tag": "demo", "done": false},
+            {"id": 3, "title": "Serve static HTML, CSS, and JS", "tag": "web", "done": true},
+        ],
+    }
+
+    let app = web.app_new(cfg)
+    let metrics = web.metrics_new()
+    let logs = []
+    web.app_provide(app, "metrics", metrics)
+    web.app_use(app, web.mw_error_handler())
+    web.app_use(app, web.mw_request_id())
+    web.app_use(app, web.mw_cors(nil))
+    web.app_use(app, web.mw_security_headers({
+        "hsts": "",
+        "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
+    }))
+    web.app_use(app, web.mw_compress_ex({"min_bytes": 64, "prefer_zstd": true}))
+    web.app_use(app, web.mw_logger(logs))
+    web.app_use(app, web.mw_metrics(metrics))
+    web.add_health_endpoints(app)
+    web.enable_openapi(app, "Lumen Website & Tasks API", "1.0.0")
+
+    fn h_info(req: map) -> map:
+        let _ = req
+        let items = store["items"]
+        return web.json_resp(200, {
+            "name": "Lumen Web Starter",
+            "framework": "lumen_web 0.2.0",
+            "uptime_sec": datetime.now_utc() - started_at,
+            "total_items": len(items),
+            "open_items": count_open(items),
+            "endpoints": ["/api/info", "/api/items", "/api/items/:id", "/docs", "/openapi.json", "/health", "/metrics"],
+        })
+
+    fn h_list_items(req: map) -> map:
+        let filter_done = ""
+        if req["query"].has("done"):
+            filter_done = str(req["query"]["done"]).lower()
+        let out = []
+        for it in store["items"]:
+            if filter_done == "true" and not it["done"]:
+                continue
+            if filter_done == "false" and it["done"]:
+                continue
+            out.push(it)
+        return web.json_resp(200, {"items": out, "count": len(out)})
+
+    fn h_get_item(req: map) -> map:
+        let id = int(req["params"]["id"])
+        for it in store["items"]:
+            if int(it["id"]) == id:
+                return web.json_resp(200, it)
+        return web.error_resp(404, "item not found")
+
+    fn h_create_item(req: map) -> map:
+        let data = req["state"]["validated"]
+        let item = {
+            "id": store["next_id"],
+            "title": str(data["title"]).trim(),
+            "tag": str(data["tag"]).trim(),
+            "done": false,
+        }
+        store["next_id"] = store["next_id"] + 1
+        store["items"].push(item)
+        return web.json_resp(201, item)
+
+    fn h_update_item(req: map) -> map:
+        let id = int(req["params"]["id"])
+        let data = web.parse_json_body(req)
+        if data == nil or type(data) != "map":
+            return web.error_resp(400, "JSON object body required")
+        for it in store["items"]:
+            if int(it["id"]) == id:
+                if data.has("title"):
+                    it["title"] = str(data["title"]).trim()
+                if data.has("tag"):
+                    it["tag"] = str(data["tag"]).trim()
+                if data.has("done"):
+                    it["done"] = data["done"]
+                return web.json_resp(200, it)
+        return web.error_resp(404, "item not found")
+
+    fn h_delete_item(req: map) -> map:
+        let id = int(req["params"]["id"])
+        let next_items = []
+        let removed = false
+        for it in store["items"]:
+            if int(it["id"]) == id:
+                removed = true
+            else:
+                next_items.push(it)
+        if not removed:
+            return web.error_resp(404, "item not found")
+        store["items"] = next_items
+        return web.json_resp(200, {"deleted": id})
+
+    fn h_metrics(req: map) -> map:
+        let _ = req
+        return web.response_new(200, web.prometheus_export(metrics), "text/plain; version=0.0.4")
+
+    fn h_about(req: map) -> map:
+        return web.serve_file(path.join(site_dir, "about.html"), req, nil)
+
+    let assets = web.static_handler(site_dir, {"index": "index.html"})
+
+    web.get(app, "/api/info", h_info, {"summary": "Server status and task counts"})
+    web.get(app, "/api/items", h_list_items, {"summary": "List tasks (optional ?done=true|false)"})
+    web.get(app, "/api/items/:id:int", h_get_item, {"summary": "Get a single task by ID"})
+    web.post(app, "/api/items", h_create_item, {
+        "summary": "Create a new task",
+        "middleware": [web.mw_validate({
+            "title": {"type": "str", "required": true, "min_len": 1, "max_len": 120},
+            "tag": {"type": "str", "default": "general", "max_len": 32},
+        })],
+        "request_schema": {"type": "object"},
+    })
+    web.patch(app, "/api/items/:id:int", h_update_item, {"summary": "Update a task"})
+    web.delete(app, "/api/items/:id:int", h_delete_item, {"summary": "Delete a task"})
+
+    web.get(app, "/metrics", h_metrics, {"summary": "Prometheus metrics"})
+    web.get(app, "/about", h_about, {"summary": "About page"})
+    web.get(app, "/", assets, {"summary": "Website home page"})
+    web.get(app, "/*path", assets, {"summary": "Static website assets"})
+
+    if check_mode:
+        run_self_check(app)
+        return
+
+    let host = str(cfg["host"])
+    let port = int(cfg["port"])
+    print("Website & API running at http://" + host + ":" + str(port))
+    print("  Website:  http://" + host + ":" + str(port) + "/")
+    print("  About:    http://" + host + ":" + str(port) + "/about")
+    print("  API info: http://" + host + ":" + str(port) + "/api/info")
+    print("  API CRUD: http://" + host + ":" + str(port) + "/api/items")
+    print("  Docs:     http://" + host + ":" + str(port) + "/docs")
+    print("  Health:   http://" + host + ":" + str(port) + "/health")
+    print("  Metrics:  http://" + host + ":" + str(port) + "/metrics")
+    web.serve(app, host, port)

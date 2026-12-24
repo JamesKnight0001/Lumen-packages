@@ -1,4 +1,5 @@
 import math
+import .enums
 import .types
 
 const MAX_VTX = 200000
@@ -13,10 +14,16 @@ pub fn draw_list_new(white_u, white_v) -> map:
         "idx": [],
         "clip_stack": [],
         "tex_stack": [0],
+        "path": [],
+        "flags": enums.ImDrawListFlags_AntiAliasedLines | enums.ImDrawListFlags_AntiAliasedFill,
         "white_u": float(white_u),
         "white_v": float(white_v),
         "cur_clip": types.rect(0.0, 0.0, 16384.0, 16384.0),
         "cur_tex": 0,
+        "splitter_active": false,
+        "splitter_cur": 0,
+        "splitter_channels": [],
+        "splitter_saved_cmds": [],
     }
 
 pub fn draw_list_clear(dl: map, white_u, white_v):
@@ -25,10 +32,14 @@ pub fn draw_list_clear(dl: map, white_u, white_v):
     dl["idx"] = []
     dl["clip_stack"] = []
     dl["tex_stack"] = [0]
+    dl["path"] = []
     dl["white_u"] = float(white_u)
     dl["white_v"] = float(white_v)
     dl["cur_clip"] = types.rect(0.0, 0.0, 16384.0, 16384.0)
     dl["cur_tex"] = 0
+    dl["splitter_active"] = false
+    dl["splitter_cur"] = 0
+    dl["splitter_channels"] = []
 
 pub fn push_clip_rect(dl: map, r: map, intersect: bool):
     let cr = r
@@ -58,8 +69,19 @@ pub fn pop_texture_id(dl: map):
     st.pop()
     dl["cur_tex"] = st[len(st) - 1]
 
+fn active_cmds(dl: map) -> list:
+    if dl["splitter_active"]:
+        return dl["splitter_channels"][dl["splitter_cur"]]["cmds"]
+    return dl["cmds"]
+
+fn active_idx(dl: map) -> list:
+    if dl["splitter_active"]:
+        return dl["splitter_channels"][dl["splitter_cur"]]["idx"]
+    return dl["idx"]
+
 fn ensure_cmd(dl: map) -> map:
-    let cmds = dl["cmds"]
+    let cmds = active_cmds(dl)
+    let idx = active_idx(dl)
     let cr = dl["cur_clip"]
     let tex = dl["cur_tex"]
     if len(cmds) > 0:
@@ -72,7 +94,7 @@ fn ensure_cmd(dl: map) -> map:
     let cmd = {
         "clip_rect": {"x0": cr["x0"], "y0": cr["y0"], "x1": cr["x1"], "y1": cr["y1"]},
         "tex_id": tex,
-        "idx_offset": len(dl["idx"]),
+        "idx_offset": len(idx),
         "elem_count": 0,
     }
     cmds.push(cmd)
@@ -87,7 +109,7 @@ fn push_vtx(dl: map, x, y, u, v, col: i64) -> i64:
     return id
 
 fn push_tri(dl: map, cmd: map, a: i64, b: i64, c: i64):
-    let idx = dl["idx"]
+    let idx = active_idx(dl)
     if len(idx) + 3 > MAX_IDX:
         raise "imgui: draw index limit exceeded"
     idx.push(a)
@@ -95,6 +117,306 @@ fn push_tri(dl: map, cmd: map, a: i64, b: i64, c: i64):
     idx.push(c)
     cmd["elem_count"] = cmd["elem_count"] + 3
 
+# ImDrawListSplitter channels
+pub fn channels_split(dl: map, count: i64):
+    if count < 2 or count > 32:
+        raise "imgui: channel count must be in 2..32"
+    let channels = []
+    for _ in 0..count:
+        channels.push({"cmds": [], "idx": []})
+    dl["splitter_active"] = true
+    dl["splitter_cur"] = 0
+    dl["splitter_channels"] = channels
+
+pub fn channels_set_current(dl: map, channel_idx: i64):
+    if not dl["splitter_active"]:
+        return
+    let chs = dl["splitter_channels"]
+    if channel_idx < 0 or channel_idx >= len(chs):
+        raise "imgui: channel index out of range"
+    dl["splitter_cur"] = channel_idx
+
+pub fn channels_merge(dl: map):
+    if not dl["splitter_active"]:
+        return
+    let chs = dl["splitter_channels"]
+    let main_cmds = dl["cmds"]
+    let main_idx = dl["idx"]
+    for ch in chs:
+        let base_idx = len(main_idx)
+        let cidx = ch["idx"]
+        for i in 0..len(cidx):
+            main_idx.push(cidx[i])
+        for cmd in ch["cmds"]:
+            if cmd["elem_count"] > 0:
+                main_cmds.push({
+                    "clip_rect": cmd["clip_rect"],
+                    "tex_id": cmd["tex_id"],
+                    "idx_offset": base_idx + cmd["idx_offset"],
+                    "elem_count": cmd["elem_count"],
+                })
+    dl["splitter_active"] = false
+    dl["splitter_cur"] = 0
+    dl["splitter_channels"] = []
+
+# Stateful Path API (matching ImDrawList::Path*)
+pub fn path_clear(dl: map):
+    dl["path"] = []
+
+pub fn path_line_to(dl: map, x, y):
+    dl["path"].push(types.vec2(x, y))
+
+pub fn path_arc_to(dl: map, cx, cy, radius, a_min, a_max, num_segments: i64):
+    let r = float(radius)
+    if r <= 0.0:
+        dl["path"].push(types.vec2(cx, cy))
+        return
+    let segs = num_segments
+    if segs <= 0:
+        segs = types.clamp_i(int(r * 0.5) + 6, 8, 64)
+    let fcx = float(cx)
+    let fcy = float(cy)
+    let a0 = float(a_min)
+    let a1 = float(a_max)
+    for i in 0..(segs + 1):
+        let a = a0 + (float(i) / float(segs)) * (a1 - a0)
+        dl["path"].push(types.vec2(fcx + math.cos(a) * r, fcy + math.sin(a) * r))
+
+pub fn path_arc_to_fast(dl: map, cx, cy, radius, a_min_of_12: i64, a_max_of_12: i64):
+    let a0 = (float(a_min_of_12) / 12.0) * 2.0 * PI
+    let a1 = (float(a_max_of_12) / 12.0) * 2.0 * PI
+    let segs = (a_max_of_12 - a_min_of_12) * 2
+    if segs < 1:
+        segs = 1
+    path_arc_to(dl, cx, cy, radius, a0, a1, segs)
+
+pub fn path_bezier_cubic_curve_to(dl: map, p2x, p2y, p3x, p3y, p4x, p4y, num_segments: i64):
+    let p = dl["path"]
+    if len(p) == 0:
+        return
+    let p1 = p[len(p) - 1]
+    let segs = num_segments
+    if segs <= 0:
+        segs = 24
+    segs = types.clamp_i(segs, 2, 128)
+    for i in 1..(segs + 1):
+        let t = float(i) / float(segs)
+        let u = 1.0 - t
+        let w1 = u * u * u
+        let w2 = 3.0 * u * u * t
+        let w3 = 3.0 * u * t * t
+        let w4 = t * t * t
+        let x = w1 * p1["x"] + w2 * float(p2x) + w3 * float(p3x) + w4 * float(p4x)
+        let y = w1 * p1["y"] + w2 * float(p2y) + w3 * float(p3y) + w4 * float(p4y)
+        p.push(types.vec2(x, y))
+
+pub fn path_bezier_quadratic_curve_to(dl: map, p2x, p2y, p3x, p3y, num_segments: i64):
+    let p = dl["path"]
+    if len(p) == 0:
+        return
+    let p1 = p[len(p) - 1]
+    let segs = num_segments
+    if segs <= 0:
+        segs = 16
+    segs = types.clamp_i(segs, 2, 128)
+    for i in 1..(segs + 1):
+        let t = float(i) / float(segs)
+        let u = 1.0 - t
+        let x = u * u * p1["x"] + 2.0 * u * t * float(p2x) + t * t * float(p3x)
+        let y = u * u * p1["y"] + 2.0 * u * t * float(p2y) + t * t * float(p3y)
+        p.push(types.vec2(x, y))
+
+fn fix_rounding_flags(flags: i64) -> i64:
+    if (flags & enums.ImDrawFlags_RoundCornersMask_) == 0:
+        return flags | enums.ImDrawFlags_RoundCornersAll
+    return flags
+
+pub fn path_rect(dl: map, x0, y0, x1, y1, rounding, flags: i64):
+    let fx0 = float(x0)
+    let fy0 = float(y0)
+    let fx1 = float(x1)
+    let fy1 = float(y1)
+    let r = float(rounding)
+    let fl = fix_rounding_flags(flags)
+    if r >= 0.5 and (fl & enums.ImDrawFlags_RoundCornersMask_) != enums.ImDrawFlags_RoundCornersNone:
+        let max_r = types.min_f(fx1 - fx0, fy1 - fy0) * 0.5
+        if r > max_r:
+            r = max_r
+        let r_tl = 0.0
+        let r_tr = 0.0
+        let r_br = 0.0
+        let r_bl = 0.0
+        if (fl & enums.ImDrawFlags_RoundCornersTopLeft) != 0:
+            r_tl = r
+        if (fl & enums.ImDrawFlags_RoundCornersTopRight) != 0:
+            r_tr = r
+        if (fl & enums.ImDrawFlags_RoundCornersBottomRight) != 0:
+            r_br = r
+        if (fl & enums.ImDrawFlags_RoundCornersBottomLeft) != 0:
+            r_bl = r
+        if r_tl > 0.0:
+            path_arc_to_fast(dl, fx0 + r_tl, fy0 + r_tl, r_tl, 6, 9)
+        else:
+            path_line_to(dl, fx0, fy0)
+        if r_tr > 0.0:
+            path_arc_to_fast(dl, fx1 - r_tr, fy0 + r_tr, r_tr, 9, 12)
+        else:
+            path_line_to(dl, fx1, fy0)
+        if r_br > 0.0:
+            path_arc_to_fast(dl, fx1 - r_br, fy1 - r_br, r_br, 0, 3)
+        else:
+            path_line_to(dl, fx1, fy1)
+        if r_bl > 0.0:
+            path_arc_to_fast(dl, fx0 + r_bl, fy1 - r_bl, r_bl, 3, 6)
+        else:
+            path_line_to(dl, fx0, fy1)
+    else:
+        path_line_to(dl, fx0, fy0)
+        path_line_to(dl, fx1, fy0)
+        path_line_to(dl, fx1, fy1)
+        path_line_to(dl, fx0, fy1)
+
+pub fn add_convex_poly_filled(dl: map, points: list, col: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    let n = len(points)
+    if n < 3:
+        return
+    let cmd = ensure_cmd(dl)
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let aa_fill = (dl["flags"] & enums.ImDrawListFlags_AntiAliasedFill) != 0
+    if aa_fill:
+        # Exact port of ImDrawList::AddConvexPolyFilled (imgui_draw.cpp:1087-1135)
+        let col_trans = col & 0x00FFFFFF
+        let normals = []
+        let i0 = n - 1
+        for i1 in 0..n:
+            let p0 = points[i0]
+            let p1 = points[i1]
+            let dx = float(p1["x"]) - float(p0["x"])
+            let dy = float(p1["y"]) - float(p0["y"])
+            let d2 = dx * dx + dy * dy
+            if d2 > 0.0:
+                let inv_len = 1.0 / math.sqrt(d2)
+                dx = dx * inv_len
+                dy = dy * inv_len
+            normals.push(types.vec2(dy, -dx))
+            i0 = i1
+        let inner_ids = []
+        let outer_ids = []
+        i0 = n - 1
+        for i1 in 0..n:
+            let n0 = normals[i0]
+            let n1 = normals[i1]
+            let dm_x = (n0["x"] + n1["x"]) * 0.5
+            let dm_y = (n0["y"] + n1["y"]) * 0.5
+            let d2 = dm_x * dm_x + dm_y * dm_y
+            if d2 > 0.000001:
+                let scale = 1.0 / d2
+                if scale > 100.0:
+                    scale = 100.0
+                dm_x = dm_x * scale
+                dm_y = dm_y * scale
+            dm_x = dm_x * 0.5
+            dm_y = dm_y * 0.5
+            let pt = points[i1]
+            let px = float(pt["x"])
+            let py = float(pt["y"])
+            inner_ids.push(push_vtx(dl, px - dm_x, py - dm_y, wu, wv, col))
+            outer_ids.push(push_vtx(dl, px + dm_x, py + dm_y, wu, wv, col_trans))
+            i0 = i1
+        # Inner triangle fan
+        for i in 2..n:
+            push_tri(dl, cmd, inner_ids[0], inner_ids[i - 1], inner_ids[i])
+        # Outer AA fringe quads
+        i0 = n - 1
+        for i1 in 0..n:
+            push_tri(dl, cmd, inner_ids[i1], inner_ids[i0], outer_ids[i0])
+            push_tri(dl, cmd, outer_ids[i0], outer_ids[i1], inner_ids[i1])
+            i0 = i1
+    else:
+        let base = push_vtx(dl, points[0]["x"], points[0]["y"], wu, wv, col)
+        let prev = push_vtx(dl, points[1]["x"], points[1]["y"], wu, wv, col)
+        for i in 2..n:
+            let cur = push_vtx(dl, points[i]["x"], points[i]["y"], wu, wv, col)
+            push_tri(dl, cmd, base, prev, cur)
+            prev = cur
+
+pub fn add_polyline(dl: map, points: list, col: i64, flags: i64, thickness):
+    if ((col >> 24) & 255) == 0:
+        return
+    let n = len(points)
+    if n < 2:
+        return
+    let th = float(thickness)
+    if th <= 0.0:
+        return
+    let closed = (flags & enums.ImDrawFlags_Closed) != 0
+    let aa = (dl["flags"] & enums.ImDrawListFlags_AntiAliasedLines) != 0
+    let limit = n - 1
+    if closed:
+        limit = n
+    let wu = dl["white_u"]
+    let wv = dl["white_v"]
+    let col_trans = col & 0x00FFFFFF
+    let cmd = ensure_cmd(dl)
+
+    if aa and th >= 1.0:
+        # AA fringe stroke: solid core + 1px feathered alpha edge on both sides
+        let half = types.max_f(0.0, (th - 1.0) * 0.5)
+        let fringe = half + 1.0
+        for i in 0..limit:
+            let p0 = points[i]
+            let p1 = points[(i + 1) % n]
+            let dx = p1["x"] - p0["x"]
+            let dy = p1["y"] - p0["y"]
+            let dist = math.sqrt(dx * dx + dy * dy)
+            if dist < 0.0001:
+                continue
+            let nx = -dy / dist
+            let ny = dx / dist
+            let i_l0 = push_vtx(dl, p0["x"] + nx * fringe, p0["y"] + ny * fringe, wu, wv, col_trans)
+            let i_l1 = push_vtx(dl, p1["x"] + nx * fringe, p1["y"] + ny * fringe, wu, wv, col_trans)
+            let i_c0a = push_vtx(dl, p0["x"] + nx * half, p0["y"] + ny * half, wu, wv, col)
+            let i_c1a = push_vtx(dl, p1["x"] + nx * half, p1["y"] + ny * half, wu, wv, col)
+            let i_c0b = push_vtx(dl, p0["x"] - nx * half, p0["y"] - ny * half, wu, wv, col)
+            let i_c1b = push_vtx(dl, p1["x"] - nx * half, p1["y"] - ny * half, wu, wv, col)
+            let i_r0 = push_vtx(dl, p0["x"] - nx * fringe, p0["y"] - ny * fringe, wu, wv, col_trans)
+            let i_r1 = push_vtx(dl, p1["x"] - nx * fringe, p1["y"] - ny * fringe, wu, wv, col_trans)
+            push_tri(dl, cmd, i_l0, i_l1, i_c1a)
+            push_tri(dl, cmd, i_l0, i_c1a, i_c0a)
+            push_tri(dl, cmd, i_c0a, i_c1a, i_c1b)
+            push_tri(dl, cmd, i_c0a, i_c1b, i_c0b)
+            push_tri(dl, cmd, i_c0b, i_c1b, i_r1)
+            push_tri(dl, cmd, i_c0b, i_r1, i_r0)
+    else:
+        for i in 0..limit:
+            let p0 = points[i]
+            let p1 = points[(i + 1) % n]
+            let dx = p1["x"] - p0["x"]
+            let dy = p1["y"] - p0["y"]
+            let dist = math.sqrt(dx * dx + dy * dy)
+            if dist < 0.0001:
+                continue
+            let nx = (-dy / dist) * (th * 0.5)
+            let ny = (dx / dist) * (th * 0.5)
+            let i0 = push_vtx(dl, p0["x"] + nx, p0["y"] + ny, wu, wv, col)
+            let i1 = push_vtx(dl, p1["x"] + nx, p1["y"] + ny, wu, wv, col)
+            let i2 = push_vtx(dl, p1["x"] - nx, p1["y"] - ny, wu, wv, col)
+            let i3 = push_vtx(dl, p0["x"] - nx, p0["y"] - ny, wu, wv, col)
+            push_tri(dl, cmd, i0, i1, i2)
+            push_tri(dl, cmd, i0, i2, i3)
+
+pub fn path_fill_convex(dl: map, col: i64):
+    add_convex_poly_filled(dl, dl["path"], col)
+    dl["path"] = []
+
+pub fn path_stroke(dl: map, col: i64, flags: i64, thickness):
+    add_polyline(dl, dl["path"], col, flags, thickness)
+    dl["path"] = []
+
+# High-level primitives
 pub fn add_rect_filled_multicolor(dl: map, x0, y0, x1, y1, col_tl: i64, col_tr: i64, col_br: i64, col_bl: i64):
     let fx0 = float(x0)
     let fy0 = float(y0)
@@ -112,27 +434,49 @@ pub fn add_rect_filled_multicolor(dl: map, x0, y0, x1, y1, col_tl: i64, col_tr: 
     push_tri(dl, cmd, i0, i1, i2)
     push_tri(dl, cmd, i0, i2, i3)
 
-pub fn add_rect_filled(dl: map, x0, y0, x1, y1, col: i64):
+pub fn add_rect_filled_ex(dl: map, x0, y0, x1, y1, col: i64, rounding, flags: i64):
     if ((col >> 24) & 255) == 0:
         return
-    add_rect_filled_multicolor(dl, x0, y0, x1, y1, col, col, col, col)
+    if float(rounding) < 0.5:
+        add_rect_filled_multicolor(dl, x0, y0, x1, y1, col, col, col, col)
+        return
+    path_clear(dl)
+    path_rect(dl, x0, y0, x1, y1, rounding, flags)
+    path_fill_convex(dl, col)
 
-pub fn add_rect(dl: map, x0, y0, x1, y1, col: i64, thickness):
+pub fn add_rect_filled(dl: map, x0, y0, x1, y1, col: i64):
+    add_rect_filled_ex(dl, x0, y0, x1, y1, col, 0.0, 0)
+
+pub fn add_rect_ex(dl: map, x0, y0, x1, y1, col: i64, rounding, flags: i64, thickness):
     if ((col >> 24) & 255) == 0:
         return
     let th = float(thickness)
     if th <= 0.0:
         return
-    let fx0 = float(x0)
-    let fy0 = float(y0)
-    let fx1 = float(x1)
-    let fy1 = float(y1)
-    if fx1 <= fx0 or fy1 <= fy0:
+    if float(rounding) < 0.5:
+        let fx0 = float(x0)
+        let fy0 = float(y0)
+        let fx1 = float(x1)
+        let fy1 = float(y1)
+        if fx1 <= fx0 or fy1 <= fy0:
+            return
+        add_rect_filled_multicolor(dl, fx0, fy0, fx1, fy0 + th, col, col, col, col)
+        add_rect_filled_multicolor(dl, fx0, fy1 - th, fx1, fy1, col, col, col, col)
+        add_rect_filled_multicolor(dl, fx0, fy0 + th, fx0 + th, fy1 - th, col, col, col, col)
+        add_rect_filled_multicolor(dl, fx1 - th, fy0 + th, fx1, fy1 - th, col, col, col, col)
         return
-    add_rect_filled(dl, fx0, fy0, fx1, fy0 + th, col)
-    add_rect_filled(dl, fx0, fy1 - th, fx1, fy1, col)
-    add_rect_filled(dl, fx0, fy0 + th, fx0 + th, fy1 - th, col)
-    add_rect_filled(dl, fx1 - th, fy0 + th, fx1, fy1 - th, col)
+    path_clear(dl)
+    path_rect(dl, x0, y0, x1, y1, rounding, flags)
+    path_stroke(dl, col, enums.ImDrawFlags_Closed, th)
+
+pub fn add_rect(dl: map, x0, y0, x1, y1, col: i64, thickness):
+    add_rect_ex(dl, x0, y0, x1, y1, col, 0.0, 0, thickness)
+
+pub fn add_quad(dl: map, p1: map, p2: map, p3: map, p4: map, col: i64, thickness):
+    add_polyline(dl, [p1, p2, p3, p4], col, enums.ImDrawFlags_Closed, thickness)
+
+pub fn add_quad_filled(dl: map, p1: map, p2: map, p3: map, p4: map, col: i64):
+    add_convex_poly_filled(dl, [p1, p2, p3, p4], col)
 
 pub fn add_quad_uv(dl: map, x0, y0, x1, y1, u0, v0, u1, v1, col: i64):
     if ((col >> 24) & 255) == 0:
@@ -156,6 +500,37 @@ pub fn add_image(dl: map, tex_id: i64, x0, y0, x1, y1, u0, v0, u1, v1, col: i64)
     add_quad_uv(dl, x0, y0, x1, y1, u0, v0, u1, v1, col)
     pop_texture_id(dl)
 
+pub fn add_image_rounded(dl: map, tex_id: i64, x0, y0, x1, y1, u0, v0, u1, v1, col: i64, rounding, flags: i64):
+    if ((col >> 24) & 255) == 0:
+        return
+    if float(rounding) < 0.5:
+        add_image(dl, tex_id, x0, y0, x1, y1, u0, v0, u1, v1, col)
+        return
+    push_texture_id(dl, tex_id)
+    path_clear(dl)
+    path_rect(dl, x0, y0, x1, y1, rounding, flags)
+    let pts = dl["path"]
+    dl["path"] = []
+    if len(pts) >= 3:
+        let cmd = ensure_cmd(dl)
+        let fx0 = float(x0)
+        let fy0 = float(y0)
+        let inv_w = 1.0 / types.max_f(0.0001, float(x1) - fx0)
+        let inv_h = 1.0 / types.max_f(0.0001, float(y1) - fy0)
+        let du = float(u1) - float(u0)
+        let dv = float(v1) - float(v0)
+        let ids = []
+        for p in pts:
+            let uu = float(u0) + (p["x"] - fx0) * inv_w * du
+            let vv = float(v0) + (p["y"] - fy0) * inv_h * dv
+            ids.push(push_vtx(dl, p["x"], p["y"], uu, vv, col))
+        for i in 2..len(ids):
+            push_tri(dl, cmd, ids[0], ids[i - 1], ids[i])
+    pop_texture_id(dl)
+
+pub fn add_triangle(dl: map, ax, ay, bx, by, cx, cy, col: i64, thickness):
+    add_polyline(dl, [types.vec2(ax, ay), types.vec2(bx, by), types.vec2(cx, cy)], col, enums.ImDrawFlags_Closed, thickness)
+
 pub fn add_triangle_filled(dl: map, ax, ay, bx, by, cx, cy, col: i64):
     if ((col >> 24) & 255) == 0:
         return
@@ -168,99 +543,45 @@ pub fn add_triangle_filled(dl: map, ax, ay, bx, by, cx, cy, col: i64):
     push_tri(dl, cmd, i0, i1, i2)
 
 pub fn add_line(dl: map, x0, y0, x1, y1, col: i64, thickness):
-    if ((col >> 24) & 255) == 0:
-        return
-    let th = float(thickness)
-    if th <= 0.0:
-        return
-    let fx0 = float(x0)
-    let fy0 = float(y0)
-    let fx1 = float(x1)
-    let fy1 = float(y1)
-    let dx = fx1 - fx0
-    let dy = fy1 - fy0
-    let dist = math.sqrt(dx * dx + dy * dy)
-    if dist < 0.0001:
-        return
-    let nx = (-dy / dist) * (th * 0.5)
-    let ny = (dx / dist) * (th * 0.5)
-    let cmd = ensure_cmd(dl)
-    let wu = dl["white_u"]
-    let wv = dl["white_v"]
-    let i0 = push_vtx(dl, fx0 + nx, fy0 + ny, wu, wv, col)
-    let i1 = push_vtx(dl, fx1 + nx, fy1 + ny, wu, wv, col)
-    let i2 = push_vtx(dl, fx1 - nx, fy1 - ny, wu, wv, col)
-    let i3 = push_vtx(dl, fx0 - nx, fy0 - ny, wu, wv, col)
-    push_tri(dl, cmd, i0, i1, i2)
-    push_tri(dl, cmd, i0, i2, i3)
+    add_polyline(dl, [types.vec2(x0, y0), types.vec2(x1, y1)], col, 0, thickness)
 
-pub fn add_polyline(dl: map, points: list, col: i64, closed: bool, thickness):
-    let n = len(points)
-    if n < 2:
+pub fn add_ngon(dl: map, cx, cy, radius, col: i64, num_segments: i64, thickness):
+    let r = float(radius)
+    if r <= 0.0:
         return
-    let limit = n - 1
-    if closed:
-        limit = n
-    for i in 0..limit:
-        let p0 = points[i]
-        let p1 = points[(i + 1) % n]
-        add_line(dl, p0["x"], p0["y"], p1["x"], p1["y"], col, thickness)
+    let segs = types.clamp_i(num_segments, 3, 128)
+    path_clear(dl)
+    path_arc_to(dl, cx, cy, r, 0.0, 2.0 * PI * float(segs - 1) / float(segs), segs - 1)
+    path_stroke(dl, col, enums.ImDrawFlags_Closed, thickness)
 
-pub fn add_convex_poly_filled(dl: map, points: list, col: i64):
-    if ((col >> 24) & 255) == 0:
+pub fn add_ngon_filled(dl: map, cx, cy, radius, col: i64, num_segments: i64):
+    let r = float(radius)
+    if r <= 0.0:
         return
-    let n = len(points)
-    if n < 3:
-        return
-    let cmd = ensure_cmd(dl)
-    let wu = dl["white_u"]
-    let wv = dl["white_v"]
-    let base = push_vtx(dl, points[0]["x"], points[0]["y"], wu, wv, col)
-    let prev = push_vtx(dl, points[1]["x"], points[1]["y"], wu, wv, col)
-    for i in 2..n:
-        let cur = push_vtx(dl, points[i]["x"], points[i]["y"], wu, wv, col)
-        push_tri(dl, cmd, base, prev, cur)
-        prev = cur
+    let segs = types.clamp_i(num_segments, 3, 128)
+    path_clear(dl)
+    path_arc_to(dl, cx, cy, r, 0.0, 2.0 * PI * float(segs - 1) / float(segs), segs - 1)
+    path_fill_convex(dl, col)
 
 pub fn add_circle_filled(dl: map, cx, cy, radius, col: i64, num_segments: i64):
-    if ((col >> 24) & 255) == 0:
-        return
-    let r = float(radius)
-    if r <= 0.0:
-        return
     let segs = types.clamp_i(num_segments, 6, 128)
-    let cmd = ensure_cmd(dl)
-    let wu = dl["white_u"]
-    let wv = dl["white_v"]
-    let fcx = float(cx)
-    let fcy = float(cy)
-    let center = push_vtx(dl, fcx, fcy, wu, wv, col)
-    let first = -1
-    let prev = -1
-    for i in 0..segs:
-        let ang = (float(i) / float(segs)) * 2.0 * PI
-        let vx = fcx + math.cos(ang) * r
-        let vy = fcy + math.sin(ang) * r
-        let cur = push_vtx(dl, vx, vy, wu, wv, col)
-        if first < 0:
-            first = cur
-        else:
-            push_tri(dl, cmd, center, prev, cur)
-        prev = cur
-    push_tri(dl, cmd, center, prev, first)
+    add_ngon_filled(dl, cx, cy, radius, col, segs)
 
 pub fn add_circle(dl: map, cx, cy, radius, col: i64, num_segments: i64, thickness):
-    let r = float(radius)
-    if r <= 0.0:
-        return
     let segs = types.clamp_i(num_segments, 6, 128)
-    let pts = []
-    let fcx = float(cx)
-    let fcy = float(cy)
-    for i in 0..segs:
-        let ang = (float(i) / float(segs)) * 2.0 * PI
-        pts.push(types.vec2(fcx + math.cos(ang) * r, fcy + math.sin(ang) * r))
-    add_polyline(dl, pts, col, true, thickness)
+    add_ngon(dl, cx, cy, radius, col, segs, thickness)
+
+pub fn add_bezier_cubic(dl: map, p1: map, p2: map, p3: map, p4: map, col: i64, thickness, num_segments: i64):
+    path_clear(dl)
+    path_line_to(dl, p1["x"], p1["y"])
+    path_bezier_cubic_curve_to(dl, p2["x"], p2["y"], p3["x"], p3["y"], p4["x"], p4["y"], num_segments)
+    path_stroke(dl, col, 0, thickness)
+
+pub fn add_bezier_quadratic(dl: map, p1: map, p2: map, p3: map, col: i64, thickness, num_segments: i64):
+    path_clear(dl)
+    path_line_to(dl, p1["x"], p1["y"])
+    path_bezier_quadratic_curve_to(dl, p2["x"], p2["y"], p3["x"], p3["y"], num_segments)
+    path_stroke(dl, col, 0, thickness)
 
 pub fn draw_list_stats(dl: map) -> map:
     return {
@@ -268,3 +589,63 @@ pub fn draw_list_stats(dl: map) -> map:
         "vtx_count": len(dl["vtx"]),
         "idx_count": len(dl["idx"]),
     }
+
+# Exact port of ImGui::RenderArrow (imgui_draw.cpp:6035-6063)
+pub fn render_arrow(dl: map, x, y, font_size, col: i64, dir: i64, scale):
+    let h = float(font_size)
+    let sc = float(scale)
+    let r = h * 0.40 * sc
+    let cx = float(x) + h * 0.50
+    let cy = float(y) + h * 0.50 * sc
+    let ax = 0.0
+    let ay = 0.0
+    let bx = 0.0
+    let by = 0.0
+    let cx2 = 0.0
+    let cy2 = 0.0
+    if dir == enums.ImGuiDir_Up or dir == enums.ImGuiDir_Down:
+        if dir == enums.ImGuiDir_Up:
+            r = -r
+        ax = 0.0
+        ay = 0.750 * r
+        bx = -0.866 * r
+        by = -0.750 * r
+        cx2 = 0.866 * r
+        cy2 = -0.750 * r
+    else:
+        if dir == enums.ImGuiDir_Left:
+            r = -r
+        ax = 0.750 * r
+        ay = 0.0
+        bx = -0.750 * r
+        by = 0.866 * r
+        cx2 = -0.750 * r
+        cy2 = -0.866 * r
+    add_triangle_filled(dl, cx + ax, cy + ay, cx + bx, cy + by, cx + cx2, cy + cy2, col)
+
+# Exact port of ImGui::RenderCheckMark (imgui_draw.cpp:6073-6085)
+pub fn render_check_mark(dl: map, x, y, col: i64, sz):
+    let fsz = float(sz)
+    let thickness = types.max_f(fsz / 5.0, 1.0)
+    fsz = fsz - thickness * 0.5
+    let px = float(x) + thickness * 0.25
+    let py = float(y) + thickness * 0.25
+    let third = fsz / 3.0
+    let bx = px + third
+    let by = py + fsz - third * 0.5
+    path_clear(dl)
+    path_line_to(dl, bx - third, by - third)
+    path_line_to(dl, bx, by)
+    path_line_to(dl, bx + third * 2.0, by - third * 2.0)
+    path_stroke(dl, col, 0, thickness)
+
+# Exact port of ImGui::RenderFrame & RenderFrameBorder (imgui.cpp:4032-4055)
+pub fn render_frame_border(dl: map, x0, y0, x1, y1, border_col: i64, shadow_col: i64, border_size, rounding):
+    let bs = float(border_size)
+    if bs > 0.0:
+        add_rect_ex(dl, float(x0) + 1.0, float(y0) + 1.0, float(x1) + 1.0, float(y1) + 1.0, shadow_col, rounding, enums.ImDrawFlags_RoundCornersAll, bs)
+        add_rect_ex(dl, x0, y0, x1, y1, border_col, rounding, enums.ImDrawFlags_RoundCornersAll, bs)
+
+pub fn render_frame(dl: map, x0, y0, x1, y1, fill_col: i64, border_col: i64, shadow_col: i64, border_size, rounding):
+    add_rect_filled_ex(dl, x0, y0, x1, y1, fill_col, rounding, enums.ImDrawFlags_RoundCornersAll)
+    render_frame_border(dl, x0, y0, x1, y1, border_col, shadow_col, border_size, rounding)

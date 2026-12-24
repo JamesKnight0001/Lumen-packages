@@ -1,0 +1,252 @@
+import bytes
+import json
+import net
+import lumen_web as web
+
+@test
+fn test_http_parser_cookies_chunked_and_smuggling():
+    let raw = "POST /items?tag=a%20b&n=3 HTTP/1.1\r\nHost: api.example.com:8080\r\nCookie: sid=abc; theme=dark\r\nContent-Length: 11\r\n\r\nhello world"
+    let req = web.parse_request(raw, nil)
+    assert(req["method"] == "POST")
+    assert(req["path"] == "/items")
+    assert(req["host"] == "api.example.com")
+    assert(req["query"]["tag"] == "a b")
+    assert(req["query"]["n"] == "3")
+    assert(req["cookies"]["sid"] == "abc")
+    assert(req["cookies"]["theme"] == "dark")
+    assert(req["body"] == "hello world")
+
+    # Chunked transfer decoding
+    let ch_raw = "POST /up HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHello\r\n6\r\n World\r\n0\r\n\r\n"
+    let ch_req = web.parse_request(ch_raw, nil)
+    assert(ch_req["body"] == "Hello World")
+
+    # Smuggling guard: Transfer-Encoding + Content-Length must raise
+    let smuggle = false
+    try:
+        web.parse_request("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", nil)
+    catch e:
+        smuggle = true
+    assert(smuggle)
+
+    # Duplicate Content-Length must raise
+    let dup_cl = false
+    try:
+        web.parse_request("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello", nil)
+    catch e:
+        dup_cl = true
+    assert(dup_cl)
+
+    # Missing Host on HTTP/1.1 must raise
+    let no_host = false
+    try:
+        web.parse_request("GET / HTTP/1.1\r\n\r\n", nil)
+    catch e:
+        no_host = true
+    assert(no_host)
+
+    # Response formatting, cookies, SSE & content negotiation
+    let res = web.text(200, "ok")
+    web.set_cookie(res, "sid", "xyz", {"path": "/", "http_only": true, "same_site": "Lax"})
+    let wire = web.format_response(res)
+    assert(wire.starts_with("HTTP/1.1 200 OK\r\n"))
+    assert(wire.contains("set-cookie: sid=xyz; Path=/; HttpOnly; SameSite=Lax\r\n"))
+    let ev = web.format_sse_event("tick", "42", "1", 1000)
+    assert(ev.contains("event: tick\n") and ev.contains("data: 42\n"))
+    assert(web.negotiate_content_type("text/html, application/json", ["application/json", "text/plain"]) == "application/json")
+
+@test
+fn test_router_virtual_hosts_groups_and_openapi():
+    let r = web.router_new()
+    fn h_user(req: map) -> map:
+        return web.json_resp(200, req["params"])
+    fn h_files(req: map) -> map:
+        return web.text(200, req["params"]["path"])
+    fn h_ping(req: map) -> map:
+        let _ = req
+        return web.text(200, "pong")
+    fn h_only(req: map) -> map:
+        let _ = req
+        return web.text(200, "main")
+    web.add_route(r, "GET", "/users/:id:int", h_user, {"name": "user_by_id", "summary": "Get user"})
+    web.add_route(r, "GET", "/files/*path", h_files, nil)
+    web.add_route(r, "GET", "re:^/v[0-9]+/ping$", h_ping, nil)
+    web.add_route(r, "GET", "/only", h_only, {"host": "*.example.com"})
+
+    let m1 = web.match_route(r, "GET", "/users/42", "")
+    assert(m1["status"] == 200 and m1["params"]["id"] == 42)
+    let m_bad = web.match_route(r, "GET", "/users/abc", "")
+    assert(m_bad["status"] == 404)
+    let m_405 = web.match_route(r, "DELETE", "/users/42", "")
+    assert(m_405["status"] == 405 and m_405["allowed"][0] == "GET")
+    let m_wc = web.match_route(r, "GET", "/files/a/b/c.js", "")
+    assert(m_wc["status"] == 200 and m_wc["params"]["path"] == "a/b/c.js")
+    let m_re = web.match_route(r, "GET", "/v2/ping", "")
+    assert(m_re["status"] == 200)
+    assert(web.match_route(r, "GET", "/only", "api.example.com")["status"] == 200)
+    assert(web.match_route(r, "GET", "/only", "other.org")["status"] == 404)
+    assert(web.url_for(r, "user_by_id", {"id": 99}) == "/users/99")
+
+    let oas = web.generate_openapi(r, "TestAPI", "1.0.0")
+    assert(oas["openapi"] == "3.0.3")
+    assert(oas["paths"].has("/users/{id}"))
+
+@test
+fn test_middleware_auth_jwt_sessions_and_rbac():
+    let app = web.app_new(nil)
+    let logs = []
+    let metrics = web.metrics_new()
+    web.app_use(app, web.mw_logger(logs))
+    web.app_use(app, web.mw_metrics(metrics))
+    web.app_use(app, web.mw_request_id())
+    web.app_use(app, web.mw_cors({"origin": "https://app.local"}))
+    web.app_use(app, web.mw_security_headers(nil))
+    web.app_use(app, web.mw_error_handler())
+    web.app_use(app, web.mw_rate_limit(2, 60000))
+    web.app_use(app, web.mw_compress(16))
+
+    fn h_big(req: map) -> map:
+        let _ = req
+        return web.text(200, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    fn h_boom(req: map) -> map:
+        let _ = req
+        raise "kaboom"
+    fn h_admin(req: map) -> map:
+        return web.json_resp(200, {"sub": req["state"]["user"]["sub"]})
+    web.get(app, "/big", h_big)
+    web.get(app, "/boom", h_boom)
+    web.get(app, "/admin", h_admin, {"middleware": [web.mw_jwt_auth("topsecret"), web.mw_require_role("admin")]})
+
+    let tc = web.test_client(app)
+    let r1 = web.tc_get(tc, "/big", {"accept-encoding": "gzip"})
+    assert(r1["status"] == 200)
+    assert(r1["headers"]["content-encoding"] == "gzip")
+    assert(r1["headers"]["access-control-allow-origin"] == "https://app.local")
+    assert(r1["headers"].has("x-request-id"))
+    assert(r1["headers"]["x-content-type-options"] == "nosniff")
+
+    let r2 = web.tc_get(tc, "/boom")
+    assert(r2["status"] == 500)
+    let r3 = web.tc_get(tc, "/big")
+    assert(r3["status"] == 429) # rate limit hit on 3rd request
+
+    let prom = web.prometheus_export(metrics)
+    assert(prom.contains("lumen_web_requests_total 3"))
+    assert(len(logs) == 3)
+
+    # JWT sign/verify/expiry + RBAC
+    let tok = web.jwt_sign({"sub": "ada", "roles": ["admin"]}, "topsecret", 60, 1000)
+    assert(web.jwt_verify(tok, "topsecret", 1030)["sub"] == "ada")
+    assert(web.jwt_verify(tok, "wrong", 1030) == nil)
+    assert(web.jwt_verify(tok, "topsecret", 2000) == nil)
+
+    let app2 = web.app_new(nil)
+    fn h_secret(req: map) -> map:
+        return web.text(200, req["state"]["user"]["sub"])
+    web.get(app2, "/secret", h_secret, {"middleware": [web.mw_jwt_auth("s"), web.mw_require_role("admin")]})
+    let tc2 = web.test_client(app2)
+    assert(web.tc_get(tc2, "/secret")["status"] == 401)
+    let bad_tok = web.jwt_sign({"sub": "bob", "roles": ["guest"]}, "s", 0, 0)
+    assert(web.tc_get(tc2, "/secret", {"authorization": "Bearer " + bad_tok})["status"] == 403)
+
+    # Sessions & CSRF
+    let store = web.session_store_new()
+    let sid = web.session_create(store, {"uid": 7}, 300, 1000)
+    assert(web.session_get(store, sid, 1100)["uid"] == 7)
+    assert(web.session_get(store, sid, 1500) == nil)
+    let ctok = web.csrf_token_for("s1", "k")
+    let app3 = web.app_new(nil)
+    web.app_use(app3, web.mw_csrf("k"))
+    fn h_mut(req: map) -> map:
+        let _ = req
+        return web.text(200, "ok")
+    web.post(app3, "/mut", h_mut)
+    let tc3 = web.test_client(app3)
+    assert(web.tc_post(tc3, "/mut", "")["status"] == 403)
+    assert(web.tc_post(tc3, "/mut", "", {"cookie": "sid=s1", "x-csrf-token": ctok})["status"] == 200)
+
+@test
+fn test_templates_vfs_range_multipart_and_schema():
+    let eng = web.template_engine_new("", false)
+    web.template_register(eng, "layout.html", "<div>{% block content %}base{% endblock %}</div>")
+    web.template_register(eng, "inc.html", "<span>{{ note }}</span>")
+    let page = "{% extends \"layout.html\" %}{% block content %}{% if show %}{% for u in users %}{{ u | upper }},{% endfor %}{% include \"inc.html\" %}{% else %}hidden{% endif %}{% endblock %}"
+    let rendered = web.template_render_str(page, {"show": true, "users": ["ada", "<b>"], "note": "hi"}, eng)
+    assert(rendered == "<div>ADA,&lt;B&gt;,<span>hi</span></div>")
+
+    # VFS + ETag 304 + Range 206 + traversal guard
+    assert(web.safe_resolve_path("/var/www", "../etc/passwd") == nil)
+    assert(web.safe_resolve_path("/var/www", "a\\b") == nil)
+    let vfs = web.vfs_new()
+    web.vfs_add(vfs, "/data.txt", "0123456789", "text/plain")
+    let vh = web.vfs_handler(vfs, nil)
+    let r_full = vh(web.request_new("GET", "/data.txt", {}, ""))
+    assert(r_full["status"] == 200)
+    let etag = r_full["headers"]["etag"]
+    let r_304 = vh(web.request_new("GET", "/data.txt", {"if-none-match": etag}, ""))
+    assert(r_304["status"] == 304)
+    let r_206 = vh(web.request_new("GET", "/data.txt", {"range": "bytes=2-5"}, ""))
+    assert(r_206["status"] == 206)
+    assert(bytes.to_str(r_206["body_bytes"]) == "2345")
+    assert(r_206["headers"]["content-range"] == "bytes 2-5/10")
+
+    # Multipart parsing & schema validation
+    let mp_body = "--B\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello\r\n--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nABC\r\n--B--\r\n"
+    let mp_req = web.request_new("POST", "/upload", {"content-type": "multipart/form-data; boundary=B"}, mp_body)
+    let mp = web.parse_multipart(mp_req)
+    assert(mp["fields"]["title"] == "Hello")
+    assert(len(mp["files"]) == 1 and mp["files"][0]["filename"] == "a.txt" and mp["files"][0]["content"] == "ABC")
+
+    let schema = {
+        "name": {"type": "str", "required": true, "min_len": 2},
+        "age": {"type": "int", "min": 0, "max": 150},
+        "role": {"type": "str", "enum": ["user", "admin"]},
+    }
+    assert(web.validate_schema({"name": "Ada", "age": 36, "role": "admin"}, schema)["ok"])
+    let bad = web.validate_schema({"name": "A", "age": 200, "role": "nope"}, schema)
+    assert(not bad["ok"] and len(bad["errors"]) == 3)
+
+@test
+fn test_websocket_rfc6455_and_live_loopback_tcp():
+    # Official RFC 6455 section 1.3 test vector
+    assert(web.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    let hs_req = web.request_new("GET", "/ws", {"sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ=="}, "")
+    let hs_res = web.ws_handshake_response(hs_req)
+    assert(hs_res["status"] == 101)
+    assert(hs_res["headers"]["sec-websocket-accept"] == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+    # Frame encode/decode round-trip (masked + unmasked)
+    let payload = bytes.from_str("hello lumen ws")
+    let f_masked = web.ws_encode_frame(web.WS_TEXT, payload, true, [0x37, 0xFA, 0x21, 0x3D])
+    let dec = web.ws_decode_frame(f_masked)
+    assert(dec["opcode"] == web.WS_TEXT and dec["masked"] and dec["text"] == "hello lumen ws")
+
+    # Room hub broadcast
+    let hub = web.ws_hub_new()
+    web.ws_join(hub, "chat", "c1")
+    web.ws_join(hub, "chat", "c2")
+    let out = []
+    fn collect_msg(cid: str, msg: str):
+        out.push(cid + ":" + msg)
+    let sent = web.ws_broadcast_room(hub, "chat", "hi", collect_msg)
+    assert(sent == 2 and out[0] == "c1:hi" and out[1] == "c2:hi")
+
+    # Live loopback TCP HTTP/1.1 round-trip
+    let app = web.app_new(nil)
+    fn h_pong(req: map) -> map:
+        let _ = req
+        return web.json_resp(200, {"pong": true})
+    web.get(app, "/ping", h_pong)
+    let srv = net.listen("127.0.0.1", 0)
+    assert(srv >= 0)
+    let port = net.local_port(srv)
+    let cli = net.connect("127.0.0.1", port)
+    assert(cli >= 0)
+    net.send(cli, "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    let count = web.serve_socket_n(app, srv, 1)
+    assert(count == 1)
+    let raw_resp = net.recv(cli, 4096)
+    net.close(cli)
+    net.close(srv)
+    assert(raw_resp.contains("HTTP/1.1 200 OK"))
+    assert(raw_resp.contains("{\"pong\":true}"))

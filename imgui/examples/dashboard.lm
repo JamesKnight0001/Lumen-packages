@@ -1,0 +1,208 @@
+# Pure Lumen Dear ImGui v1.92.9b Example: System Monitor Dashboard
+# Features: tabbed layout, rolling PlotLines / PlotHistogram, resource ProgressBars,
+# sortable & resizable Processes table, and live Appearance/Theme editor.
+# Run: lumen run examples\dashboard.lm
+
+import math
+import imgui as ig
+
+fn make_proc(pid: i64, name: str, cpu, mem_mb: i64) -> map:
+    return {"pid": pid, "name": name, "cpu": float(cpu), "mem_mb": mem_mb}
+
+fn create_state() -> map:
+    let cpu_hist = []
+    let fps_hist = []
+    let buckets = [4.0, 9.0, 14.0, 11.0, 7.0, 5.0, 3.0, 2.0]
+    for i in 0..48:
+        cpu_hist.push(32.0 + math.sin(float(i) * 0.25) * 14.0)
+        fps_hist.push(60.0 + math.cos(float(i) * 0.2) * 4.0)
+    let procs = [
+        make_proc(1042, "lumen_compiler", 28.4, 312),
+        make_proc(2180, "imgui_renderer", 14.2, 96),
+        make_proc(3316, "asset_indexer", 9.7, 184),
+        make_proc(4092, "font_atlas", 2.1, 48),
+        make_proc(5128, "audio_mixer", 5.5, 64),
+        make_proc(6440, "net_sync", 1.8, 32),
+    ]
+    return {
+        "running": true,
+        "paused": false,
+        "speed": 1.0,
+        "tick": 0.0,
+        "cpu_hist": cpu_hist,
+        "fps_hist": fps_hist,
+        "buckets": buckets,
+        "cpu_pct": 0.42,
+        "ram_pct": 0.61,
+        "gpu_pct": 0.35,
+        "procs": procs,
+        "theme_idx": 0,
+        "clear_col": ig.ImVec4(0.08, 0.10, 0.13, 1.0),
+        "win_round": 4.0,
+        "frame_round": 3.0,
+    }
+
+fn push_rolling(arr: list, val):
+    let n = len(arr)
+    for i in 0..(n - 1):
+        arr[i] = arr[i + 1]
+    arr[n - 1] = val
+
+fn sort_procs(procs: list, col_idx: i64, asc: bool):
+    let n = len(procs)
+    for i in 0..n:
+        for j in (i + 1)..n:
+            let a = procs[i]
+            let b = procs[j]
+            let swap = false
+            if col_idx == 0:
+                if asc:
+                    swap = a["pid"] > b["pid"]
+                else:
+                    swap = a["pid"] < b["pid"]
+            elif col_idx == 1:
+                if asc:
+                    swap = a["name"] > b["name"]
+                else:
+                    swap = a["name"] < b["name"]
+            elif col_idx == 2:
+                if asc:
+                    swap = a["cpu"] > b["cpu"]
+                else:
+                    swap = a["cpu"] < b["cpu"]
+            else:
+                if asc:
+                    swap = a["mem_mb"] > b["mem_mb"]
+                else:
+                    swap = a["mem_mb"] < b["mem_mb"]
+            if swap:
+                procs[i] = b
+                procs[j] = a
+
+fn step_simulation(state: map, dt):
+    if state["paused"]:
+        return
+    state["tick"] = state["tick"] + float(dt) * state["speed"] * 2.5
+    let t = state["tick"]
+    let cpu = 42.0 + math.sin(t) * 20.0 + math.cos(t * 2.3) * 8.0
+    if cpu < 5.0:
+        cpu = 5.0
+    if cpu > 98.0:
+        cpu = 98.0
+    let fps = 58.0 + math.cos(t * 0.8) * 6.0
+    state["cpu_pct"] = cpu / 100.0
+    state["ram_pct"] = 0.58 + math.sin(t * 0.3) * 0.08
+    state["gpu_pct"] = 0.36 + math.cos(t * 1.1) * 0.18
+    push_rolling(state["cpu_hist"], cpu)
+    push_rolling(state["fps_hist"], fps)
+    for i in 0..len(state["buckets"]):
+        state["buckets"][i] = 4.0 + (math.sin(t + float(i) * 0.8) + 1.0) * 6.5
+
+fn draw_dashboard(ctx: map, state: map):
+    let io = ig.GetIO(ctx)
+    let ds = io["DisplaySize"]
+    let wflags = ig.ImGuiWindowFlags_NoResize | ig.ImGuiWindowFlags_NoMove | ig.ImGuiWindowFlags_NoCollapse
+    ig.SetNextWindowPos(ctx, 0, 0, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, ds["x"], ds["y"], ig.ImGuiCond_Always)
+
+    if ig.Begin(ctx, "System Monitor Dashboard", wflags):
+        if ig.BeginTabBar(ctx, "DashTabs", ig.ImGuiTabBarFlags_None):
+            if ig.BeginTabItem(ctx, "Overview", ig.ImGuiTabItemFlags_None):
+                ig.SeparatorText(ctx, "Live Metrics")
+                let p_lbl = "Pause"
+                if state["paused"]:
+                    p_lbl = "Resume"
+                if ig.Button(ctx, p_lbl, 86, 0):
+                    state["paused"] = not state["paused"]
+                ig.SameLine(ctx, 0.0, 14.0)
+                ig.PushItemWidth(ctx, 200.0)
+                let spd = ig.SliderFloat(ctx, "Sim Speed", state["speed"], 0.1, 4.0)
+                state["speed"] = spd["value"]
+                ig.PopItemWidth(ctx)
+
+                ig.Spacing(ctx)
+                ig.PlotLines(ctx, "CPU %", state["cpu_hist"], str(int(state["cpu_pct"] * 100.0)) + "%", 0.0, 100.0, ds["x"] - 120.0, 90.0)
+                ig.PlotLines(ctx, "FPS", state["fps_hist"], "target 60", 30.0, 80.0, ds["x"] - 120.0, 75.0)
+                ig.PlotHistogram(ctx, "Frame ms", state["buckets"], "histogram", 0.0, 20.0, ds["x"] - 120.0, 75.0)
+
+                ig.SeparatorText(ctx, "Utilization")
+                ig.PushItemWidth(ctx, ds["x"] - 120.0)
+                ig.ProgressBar(ctx, state["cpu_pct"], "CPU " + str(int(state["cpu_pct"] * 100.0)) + "%")
+                ig.ProgressBar(ctx, state["ram_pct"], "RAM " + str(int(state["ram_pct"] * 100.0)) + "%")
+                ig.ProgressBar(ctx, state["gpu_pct"], "GPU " + str(int(state["gpu_pct"] * 100.0)) + "%")
+                ig.PopItemWidth(ctx)
+                ig.EndTabItem(ctx)
+
+            if ig.BeginTabItem(ctx, "Processes", ig.ImGuiTabItemFlags_None):
+                ig.SeparatorText(ctx, "Active Processes (click header to sort)")
+                let tflags = ig.ImGuiTableFlags_Borders | ig.ImGuiTableFlags_RowBg | ig.ImGuiTableFlags_Sortable | ig.ImGuiTableFlags_Resizable
+                if ig.BeginTable(ctx, "ProcTable", 4, tflags):
+                    ig.TableSetupColumnEx(ctx, "PID", 0, 80.0)
+                    ig.TableSetupColumnEx(ctx, "Name", 0, 220.0)
+                    ig.TableSetupColumnEx(ctx, "CPU %", 0, 100.0)
+                    ig.TableSetupColumnEx(ctx, "Memory (MB)", 0, 120.0)
+                    ig.TableHeadersRow(ctx)
+                    let specs = ig.TableGetSortSpecs(ctx)
+                    if specs["dirty"]:
+                        sort_procs(state["procs"], specs["col_index"], specs["ascending"])
+                    for p in state["procs"]:
+                        ig.TableNextRow(ctx)
+                        ig.TableNextColumn(ctx)
+                        ig.Text(ctx, str(p["pid"]))
+                        ig.TableNextColumn(ctx)
+                        ig.Text(ctx, p["name"])
+                        ig.TableNextColumn(ctx)
+                        ig.Text(ctx, str(int(p["cpu"] * 10.0) / 10.0))
+                        ig.TableNextColumn(ctx)
+                        ig.Text(ctx, str(p["mem_mb"]))
+                    ig.EndTable(ctx)
+                ig.EndTabItem(ctx)
+
+            if ig.BeginTabItem(ctx, "Appearance", ig.ImGuiTabItemFlags_None):
+                ig.SeparatorText(ctx, "Theme & Style")
+                let th = ig.Combo(ctx, "Theme", state["theme_idx"], ["Dark", "Light", "Classic"])
+                if th["changed"]:
+                    state["theme_idx"] = th["index"]
+                    if th["index"] == 0:
+                        ig.set_style(ctx, ig.StyleColorsDark())
+                    elif th["index"] == 1:
+                        ig.set_style(ctx, ig.StyleColorsLight())
+                    else:
+                        ig.set_style(ctx, ig.StyleColorsClassic())
+                let cc = ig.ColorEdit4(ctx, "Clear Color", state["clear_col"], ig.ImGuiColorEditFlags_None)
+                state["clear_col"] = cc["color"]
+                let wr = ig.SliderFloat(ctx, "Window Rounding", state["win_round"], 0.0, 12.0)
+                state["win_round"] = wr["value"]
+                let fr = ig.SliderFloat(ctx, "Frame Rounding", state["frame_round"], 0.0, 12.0)
+                state["frame_round"] = fr["value"]
+                let st = ig.GetStyle(ctx)
+                st["window_rounding"] = state["win_round"]
+                st["frame_rounding"] = state["frame_round"]
+                ig.EndTabItem(ctx)
+
+            ig.EndTabBar(ctx)
+    ig.End(ctx)
+
+fn main():
+    let win = ig.win32_create_window("Lumen System Dashboard — Dear ImGui v1.92.9b", 900, 620)
+    let ctx = ig.CreateContext()
+    let gl = ig.ImGui_ImplOpenGL3_Init(ctx, win["hdc"])
+    let state = create_state()
+
+    while state["running"]:
+        if not ig.ImGui_ImplWin32_ProcessEvents(ctx, win):
+            state["running"] = false
+            break
+        ig.ImGui_ImplOpenGL3_NewFrame(ctx, gl)
+        ig.ImGui_ImplWin32_NewFrame(ctx, win)
+        step_simulation(state, ig.GetIO(ctx)["DeltaTime"])
+        ig.NewFrame(ctx)
+        draw_dashboard(ctx, state)
+        let dd = ig.Render(ctx)
+        let cc = state["clear_col"]
+        ig.ImGui_ImplOpenGL3_ClearState(gl, cc["x"], cc["y"], cc["z"], cc["w"])
+        ig.ImGui_ImplOpenGL3_RenderDrawData(dd, gl)
+        ig.ImGui_ImplOpenGL3_SwapBuffersState(gl)
+
+    ig.ImGui_ImplOpenGL3_Shutdown(gl)
+    ig.ImGui_ImplWin32_Shutdown(ctx, win)

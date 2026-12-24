@@ -14,16 +14,49 @@ fn test_upstream_hashes_and_colors():
     assert(ig.hash_str("MyWin", 0) == 0xd1553eaf)
     assert(ig.hash_str("World", ig.hash_str("Hello", 0)) == 0x53e4db1e)
 
-    let st = ig.style_dark()
+    let st = ig.StyleColorsDark()
     let c = st["colors"]
-    assert(ig.color_float4_to_u32(c[ig.COL_TEXT]) == 0xffffffff)
-    assert(ig.color_float4_to_u32(c[ig.COL_WINDOW_BG]) == 0xf00f0f0f)
-    assert(ig.color_float4_to_u32(c[11]) == 0xff7a4a29) # TitleBgActive
-    assert(ig.color_float4_to_u32(c[ig.COL_BUTTON]) == 0x66fa9642)
-    assert(ig.color_float4_to_u32(c[ig.COL_BUTTON_HOVERED]) == 0xfffa9642)
-    assert(ig.color_float4_to_u32(c[ig.COL_FRAME_BG]) == 0x8a7a4a29)
-    assert(ig.color_float4_to_u32(c[18]) == 0xfffa9642) # CheckMark
-    assert(ig.color_float4_to_u32(c[40]) == 0xff00b3e6) # PlotHistogram
+    assert(len(c) == ig.ImGuiCol_COUNT)
+    assert(ig.ImGuiCol_COUNT == 61)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_Text]) == 0xffffffff)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_WindowBg]) == 0xf00f0f0f)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_TitleBgActive]) == 0xff7a4a29)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_Button]) == 0x66fa9642)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_ButtonHovered]) == 0xfffa9642)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_FrameBg]) == 0x8a7a4a29)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_CheckMark]) == 0xfffa9642)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_Tab]) == 0xdc94592e)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_TabSelected]) == 0xffad6933)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_CheckboxSelectedBg]) == 0x72cd7c39)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_PlotHistogram]) == 0xff00b3e6)
+    assert(ig.color_float4_to_u32(c[ig.ImGuiCol_ModalWindowDimBg]) == 0x59cccccc)
+
+    let stl = ig.StyleColorsLight()
+    let cl = stl["colors"]
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_WindowBg]) == 0xfff0f0f0)
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_TitleBgActive]) == 0xffd1d1d1)
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_Tab]) == 0xedd5cbc3)
+    assert(ig.color_float4_to_u32(cl[ig.ImGuiCol_CheckboxSelectedBg]) == 0xfffff7f2)
+
+    let stc = ig.StyleColorsClassic()
+    let cc = stc["colors"]
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_WindowBg]) == 0xd9000000)
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_TitleBgActive]) == 0xdea15252)
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_Button]) == 0x9e9c6659)
+    assert(ig.color_float4_to_u32(cc[ig.ImGuiCol_CheckboxSelectedBg]) == 0x95906a6c)
+
+    # HSV <-> RGB conversion matches Dear ImGui v1.92.9b
+    let hsv = ig.ColorConvertRGBtoHSV(0.26, 0.59, 0.98)
+    let dh = hsv["h"] - 0.590278
+    let ds = hsv["s"] - 0.734694
+    let dv = hsv["v"] - 0.98
+    assert(dh > -0.001 and dh < 0.001)
+    assert(ds > -0.001 and ds < 0.001)
+    assert(dv > -0.001 and dv < 0.001)
+    let rgb = ig.ColorConvertHSVtoRGB(hsv["h"], hsv["s"], hsv["v"])
+    assert((rgb["r"] - 0.26) > -0.001 and (rgb["r"] - 0.26) < 0.001)
+    assert((rgb["g"] - 0.59) > -0.001 and (rgb["g"] - 0.59) < 0.001)
+    assert((rgb["b"] - 0.98) > -0.001 and (rgb["b"] - 0.98) < 0.001)
 
 @test
 fn test_font_atlas_builtin_and_ttf():
@@ -277,3 +310,450 @@ fn test_hostile_and_error_inputs():
     catch e:
         bad_ttf = true
     assert(bad_ttf)
+
+@test
+fn test_drawlist_paths_aa_and_channels():
+    let dl = ig.draw_list_new(0.5, 0.5)
+    let white = ig.col32(255, 255, 255, 255)
+
+    # Rounded rect filled & stroked
+    ig.DrawListAddRectFilled(dl, 10, 10, 100, 60, white, 8.0, ig.ImDrawFlags_RoundCornersTop)
+    let v_after_fill = len(dl["vtx"])
+    assert(v_after_fill > 8)
+
+    # AA line fringe expands vertices (8 vtx, 18 idx per segment)
+    ig.DrawListAddLine(dl, 0, 0, 100, 0, white, 1.0)
+    assert(len(dl["vtx"]) - v_after_fill == 8)
+
+    # Bezier cubic & quadratic + circle
+    let v_before_curves = len(dl["vtx"])
+    ig.DrawListAddBezierCubic(dl, ig.ImVec2(0, 0), ig.ImVec2(10, 50), ig.ImVec2(40, 50), ig.ImVec2(50, 0), white, 1.5, 12)
+    ig.DrawListAddBezierQuadratic(dl, ig.ImVec2(0, 0), ig.ImVec2(25, 40), ig.ImVec2(50, 0), white, 1.5, 8)
+    ig.DrawListAddCircle(dl, 50, 50, 20, white, 16, 1.0)
+    ig.DrawListAddCircleFilled(dl, 50, 50, 12, white, 16)
+    assert(len(dl["vtx"]) > v_before_curves + 100)
+
+    # Stateful Path API
+    ig.DrawListPathClear(dl)
+    ig.DrawListPathLineTo(dl, 10, 10)
+    ig.DrawListPathArcTo(dl, 30, 30, 15, 0.0, 1.57, 6)
+    ig.DrawListPathFillConvex(dl, white)
+
+    # Channels splitter reorders draw commands: channel 1 emitted after channel 0
+    let dl2 = ig.draw_list_new(0.5, 0.5)
+    ig.DrawListChannelsSplit(dl2, 2)
+    ig.DrawListChannelsSetCurrent(dl2, 1)
+    let col_fg = ig.col32(255, 0, 0, 255)
+    ig.DrawListAddRectFilled(dl2, 0, 0, 10, 10, col_fg)
+    ig.DrawListChannelsSetCurrent(dl2, 0)
+    let col_bg = ig.col32(0, 255, 0, 255)
+    ig.DrawListAddRectFilled(dl2, 0, 0, 10, 10, col_bg)
+    ig.DrawListChannelsMerge(dl2)
+    assert(len(dl2["idx"]) == 12)
+    let first_vtx_idx = dl2["idx"][0]
+    let last_vtx_idx = dl2["idx"][6]
+    # Channel 0 (green) must appear before channel 1 (red) after merge
+    assert(dl2["vtx"][first_vtx_idx][4] == col_bg)
+    assert(dl2["vtx"][last_vtx_idx][4] == col_fg)
+
+@test
+fn test_textedit_io_ini_and_pascal_sdk():
+    # imstb_textedit cursor, word jump, selection, multiline & undo/redo
+    let s = "hello world"
+    let te = ig.textedit_state_new(s)
+    ig.textedit_move_left(te, s, true, true)
+    assert(ig.textedit_get_selected(te, s) == "world")
+    s = ig.textedit_insert(te, s, "lumen", 64, false)
+    assert(s == "hello lumen")
+    s = ig.textedit_undo(te, s)
+    assert(s == "hello world")
+    s = ig.textedit_redo(te, s)
+    assert(s == "hello lumen")
+    ig.textedit_select_all(te, s)
+    s = ig.textedit_backspace(te, s)
+    assert(s == "")
+
+    let ml = "line1\nline23\nend"
+    let te2 = ig.textedit_state_new(ml)
+    ig.textedit_move_home(te2, ml, false, true)
+    ig.textedit_move_up(te2, ml, false)
+    ig.textedit_move_end(te2, ml, false, true)
+    ml = ig.textedit_insert(te2, ml, "!", 64, true)
+    assert(ml == "line1\nline23!\nend")
+
+    # PascalCase SDK, StyleVar, Disabled, Group, IO metrics, TexData, Ini persistence
+    let ctx = ig.CreateContext()
+    let io = ig.GetIO(ctx)
+    let alpha_tex = ig.GetTexDataAsAlpha8(ctx["atlas"])
+    let rgba_tex = ig.GetTexDataAsRGBA32(ctx["atlas"])
+    assert(ctx["atlas"]["fonts"][0]["font_size"] == 13.0)
+    assert(alpha_tex["bytes_per_pixel"] == 1)
+    assert(rgba_tex["bytes_per_pixel"] == 4)
+    assert(len(rgba_tex["pixels"]) == len(alpha_tex["pixels"]) * 4)
+
+    ig.SetClipboardText(ctx, "copied")
+    assert(ig.GetClipboardText(ctx) == "copied")
+
+    ig.NewFrame(ctx)
+    ig.SetNextWindowPos(ctx, 24, 36, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 220, 180, ig.ImGuiCond_Always)
+    if ig.Begin(ctx, "IniWin", ig.ImGuiWindowFlags_None):
+        ig.PushStyleVar(ctx, ig.ImGuiStyleVar_Alpha, 0.75)
+        ig.BeginGroup(ctx)
+        ig.Text(ctx, "Grouped")
+        ig.SameLine(ctx)
+        let _ = ig.Button(ctx, "Act")
+        ig.EndGroup(ctx)
+        let rsz = ig.GetItemRectSize(ctx)
+        assert(rsz["x"] > 0.0 and rsz["y"] > 0.0)
+        ig.BeginDisabled(ctx, true)
+        let _ = ig.Button(ctx, "Dis")
+        ig.EndDisabled(ctx)
+        ig.PopStyleVar(ctx, 1)
+    ig.End(ctx)
+    let dd = ig.Render(ctx)
+    assert(dd["total_vtx"] > 0)
+    assert(io["MetricsRenderVertices"] == dd["total_vtx"])
+    assert(io["MetricsRenderIndices"] == dd["total_idx"])
+    assert(io["MetricsActiveWindows"] >= 1)
+
+    let ini = ig.SaveIniSettingsToMemory(ctx)
+    assert(ini.contains("[Window][IniWin]"))
+    assert(ini.contains("Pos=24,36"))
+    assert(ini.contains("Size=220,180"))
+
+    let ctx2 = ig.CreateContext()
+    ig.LoadIniSettingsFromMemory(ctx2, ini)
+    ig.NewFrame(ctx2)
+    if ig.Begin(ctx2, "IniWin", ig.ImGuiWindowFlags_None):
+        ig.Text(ctx2, "Restored")
+    ig.End(ctx2)
+    ig.Render(ctx2)
+    let w = ctx2["windows"]["IniWin"]
+    assert(int(w["x"]) == 24 and int(w["y"]) == 36)
+    assert(int(w["w"]) == 220 and int(w["h"]) == 180)
+
+@test
+fn test_milestone2_widgets_tabs_color_plots_dragdrop_modals():
+    let ctx = ig.CreateContext()
+    ig.set_display_size(ctx, 640, 480)
+
+    # 1. InputText with textedit.lm: Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, CharsDecimal, CharsUppercase
+    let val = "ab"
+    ig.add_mouse_pos(ctx, 40, 50)
+    ig.add_mouse_button(ctx, ig.ImGuiMouseButton_Left, true)
+    ig.NewFrame(ctx)
+    ig.SetNextWindowPos(ctx, 10, 10, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 300, 300, ig.ImGuiCond_Always)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let _ = ig.InputText(ctx, "Txt", val, 64, ig.ImGuiInputTextFlags_CharsUppercase)
+    ig.End(ctx)
+    ig.Render(ctx)
+
+    ig.add_mouse_button(ctx, ig.ImGuiMouseButton_Left, false)
+    ig.add_input_text(ctx, "cd")
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let r_up = ig.InputText(ctx, "Txt", val, 64, ig.ImGuiInputTextFlags_CharsUppercase)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(r_up["value"] == "abCD")
+
+    # Select all + copy + backspace + undo + redo
+    ig.add_key_event(ctx, ig.ImGuiKey_LeftCtrl, true)
+    ig.add_key_event(ctx, ig.ImGuiKey_A, true)
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let _ = ig.InputText(ctx, "Txt", r_up["value"], 64, ig.ImGuiInputTextFlags_None)
+    ig.End(ctx)
+    ig.Render(ctx)
+    ig.add_key_event(ctx, ig.ImGuiKey_A, false)
+    ig.add_key_event(ctx, ig.ImGuiKey_C, true)
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let _ = ig.InputText(ctx, "Txt", r_up["value"], 64, ig.ImGuiInputTextFlags_None)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(ig.GetClipboardText(ctx) == "abCD")
+    ig.add_key_event(ctx, ig.ImGuiKey_C, false)
+    ig.add_key_event(ctx, ig.ImGuiKey_LeftCtrl, false)
+    ig.add_key_event(ctx, ig.ImGuiKey_Backspace, true)
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let r_del = ig.InputText(ctx, "Txt", r_up["value"], 64, ig.ImGuiInputTextFlags_None)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(r_del["value"] == "")
+    ig.add_key_event(ctx, ig.ImGuiKey_Backspace, false)
+    ig.add_key_event(ctx, ig.ImGuiKey_LeftCtrl, true)
+    ig.add_key_event(ctx, ig.ImGuiKey_Z, true)
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let r_undo = ig.InputText(ctx, "Txt", r_del["value"], 64, ig.ImGuiInputTextFlags_None)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(r_undo["value"] == "abCD")
+    ig.add_key_event(ctx, ig.ImGuiKey_Z, false)
+    ig.add_key_event(ctx, ig.ImGuiKey_Y, true)
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let r_redo = ig.InputText(ctx, "Txt", r_undo["value"], 64, ig.ImGuiInputTextFlags_None)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(r_redo["value"] == "")
+    ig.add_key_event(ctx, ig.ImGuiKey_Y, false)
+    ig.add_key_event(ctx, ig.ImGuiKey_LeftCtrl, false)
+
+    # 2. CharsDecimal filter
+    ig.add_input_text(ctx, "1x2.5")
+    ig.NewFrame(ctx)
+    ig.Begin(ctx, "M2Input", ig.ImGuiWindowFlags_None)
+    let r_dec = ig.InputText(ctx, "Txt", "", 64, ig.ImGuiInputTextFlags_CharsDecimal)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(r_dec["value"] == "12.5")
+
+    # 3. Extended widgets, tabs, color picker, plots, modal, tooltip, list clipper, bilinear render
+    let c2 = ig.CreateContext()
+    ig.set_display_size(c2, 480, 360)
+    ig.NewFrame(c2)
+    ig.SetNextWindowPos(c2, 10, 10, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(c2, 460, 340, ig.ImGuiCond_Always)
+    ig.SetNextWindowBgAlpha(c2, 0.9)
+    let opened_tab1 = false
+    let opened_tab2 = false
+    if ig.Begin(c2, "M2All", ig.ImGuiWindowFlags_HorizontalScrollbar):
+        let wp = ig.GetWindowPos(c2)
+        let ws = ig.GetWindowSize(c2)
+        assert(int(wp["x"]) == 10 and int(ws["x"]) == 460)
+        ig.SeparatorText(c2, "Controls")
+        ig.Bullet(c2)
+        let _ = ig.InputTextMultiline(c2, "Notes", "hello\nworld", 128, 160, 48, 0)
+        let _ = ig.InputFloat(c2, "F", 1.5, 0.5, 1.0)
+        let _ = ig.InputInt(c2, "I", 3, 1, 5)
+        let _ = ig.DragFloat(c2, "DF", 0.5, 0.01, 0.0, 1.0)
+        let _ = ig.DragFloat3(c2, "DF3", [1.0, 2.0, 3.0], 0.1, 0.0, 10.0)
+        let _ = ig.SliderFloat2(c2, "SF2", [0.2, 0.8], 0.0, 1.0)
+        let _ = ig.SliderAngle(c2, "Ang", 0.5, -180.0, 180.0)
+        let _ = ig.VSliderFloat(c2, "VS", 20, 60, 0.5, 0.0, 1.0)
+        let _ = ig.ColorButton(c2, "Sw", ig.ImVec4(1.0, 0.3, 0.2, 1.0), 0, 20, 20)
+        let _ = ig.ColorEdit4(c2, "Col", ig.ImVec4(0.2, 0.6, 0.9, 1.0), 0)
+        let _ = ig.ColorPicker4(c2, "Pick", ig.ImVec4(0.9, 0.2, 0.4, 0.8), 0)
+        ig.PlotLines(c2, "Sin", [0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0], "wave", -1.0, 1.0, 160, 40)
+        ig.PlotHistogram(c2, "Hist", [1.0, 3.0, 2.0, 4.0, 2.5], "bars", 0.0, 5.0, 160, 40)
+        if ig.BeginTabBar(c2, "tabs", ig.ImGuiTabBarFlags_None):
+            if ig.BeginTabItem(c2, "First", ig.ImGuiTabItemFlags_None):
+                opened_tab1 = true
+                ig.Text(c2, "Tab 1 body")
+                ig.EndTabItem(c2)
+            if ig.BeginTabItem(c2, "Second", ig.ImGuiTabItemFlags_None):
+                opened_tab2 = true
+                ig.Text(c2, "Tab 2 body")
+                ig.EndTabItem(c2)
+            ig.EndTabBar(c2)
+        ig.OpenPopup(c2, "ConfirmModal")
+        if ig.BeginPopupModal(c2, "ConfirmModal", ig.ImGuiWindowFlags_None):
+            ig.Text(c2, "Modal body")
+            ig.EndPopup(c2)
+        ig.SetTooltip(c2, "Tip!")
+    ig.End(c2)
+    let dd = ig.Render(c2)
+    assert(opened_tab1 and not opened_tab2)
+    assert(dd["total_vtx"] > 200)
+    assert(len(c2["fg_draw_list"]["idx"]) > 0) # ModalWindowDimBg emitted to fg_draw_list
+
+    # Bilinear software render sanity
+    let fb = ig.framebuffer_new(160, 120, ig.col32(0, 0, 0, 255))
+    ig.render_draw_data_ex(fb, dd, c2["atlas"], nil, true)
+    assert(ig.framebuffer_fnv1a(fb) != 0)
+
+    # 4. ImGuiListClipper
+    let clip = ig.ImGuiListClipper_New(1000, 20.0)
+    assert(ig.ImGuiListClipper_Step(clip, 200.0, 100.0))
+    assert(clip["display_start"] == 10)
+    assert(clip["display_end"] == 17)
+    assert(not ig.ImGuiListClipper_Step(clip, 200.0, 100.0))
+
+    # 5. DragDrop source -> target delivery
+    let c3 = ig.CreateContext()
+    ig.set_display_size(c3, 300, 200)
+    ig.add_mouse_pos(c3, 30, 50)
+    ig.add_mouse_button(c3, ig.ImGuiMouseButton_Left, true)
+    ig.NewFrame(c3)
+    ig.SetNextWindowPos(c3, 10, 10, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(c3, 200, 160, ig.ImGuiCond_Always)
+    ig.Begin(c3, "DD", ig.ImGuiWindowFlags_None)
+    let _ = ig.Button(c3, "Src", 80, 24)
+    if ig.BeginDragDropSource(c3, ig.ImGuiDragDropFlags_None):
+        ig.SetDragDropPayload(c3, "ITEM", "sword")
+        ig.EndDragDropSource(c3)
+    let _ = ig.Button(c3, "Dst", 80, 24)
+    ig.End(c3)
+    ig.Render(c3)
+    assert(c3["drag_drop_active"])
+
+    ig.add_mouse_pos(c3, 30, 80)
+    ig.add_mouse_button(c3, ig.ImGuiMouseButton_Left, false)
+    ig.NewFrame(c3)
+    ig.Begin(c3, "DD", ig.ImGuiWindowFlags_None)
+    let _ = ig.Button(c3, "Src", 80, 24)
+    let _ = ig.Button(c3, "Dst", 80, 24)
+    let got_payload = nil
+    if ig.BeginDragDropTarget(c3):
+        let pl = ig.AcceptDragDropPayload(c3, "ITEM")
+        if pl != nil and pl["delivery"]:
+            got_payload = pl["data"]
+        ig.EndDragDropTarget(c3)
+    ig.End(c3)
+    ig.Render(c3)
+    assert(got_payload == "sword")
+
+    # 6. Sortable table header click toggles ascending/descending
+    let c4 = ig.CreateContext()
+    ig.set_display_size(c4, 300, 200)
+    ig.add_mouse_pos(c4, 40, 48)
+    ig.add_mouse_button(c4, ig.ImGuiMouseButton_Left, true)
+    ig.NewFrame(c4)
+    ig.SetNextWindowPos(c4, 10, 10, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(c4, 280, 180, ig.ImGuiCond_Always)
+    ig.Begin(c4, "TblSort", ig.ImGuiWindowFlags_None)
+    ig.BeginTable(c4, "st", 2, ig.ImGuiTableFlags_Borders | ig.ImGuiTableFlags_Sortable | ig.ImGuiTableFlags_Resizable)
+    ig.TableSetupColumnEx(c4, "Name", 0, 120.0)
+    ig.TableSetupColumnEx(c4, "Score", 0, 120.0)
+    ig.TableHeadersRow(c4)
+    ig.TableNextRow(c4)
+    ig.TableSetBgColor(c4, ig.ImGuiTableBgTarget_RowBg0, ig.col32(40, 60, 80, 255))
+    ig.TableNextColumn(c4)
+    ig.Text(c4, "Alice")
+    ig.EndTable(c4)
+    ig.End(c4)
+    ig.Render(c4)
+
+    ig.add_mouse_button(c4, ig.ImGuiMouseButton_Left, false)
+    ig.NewFrame(c4)
+    ig.Begin(c4, "TblSort", ig.ImGuiWindowFlags_None)
+    ig.BeginTable(c4, "st", 2, ig.ImGuiTableFlags_Borders | ig.ImGuiTableFlags_Sortable | ig.ImGuiTableFlags_Resizable)
+    ig.TableSetupColumnEx(c4, "Name", 0, 120.0)
+    ig.TableSetupColumnEx(c4, "Score", 0, 120.0)
+    ig.TableHeadersRow(c4)
+    let specs = ig.TableGetSortSpecs(c4)
+    ig.EndTable(c4)
+    ig.End(c4)
+    ig.Render(c4)
+    assert(specs["col_index"] == 0 and specs["ascending"] and specs["dirty"])
+
+    # 7. SetNextWindowCollapsed + IsWindowHovered
+    let c5 = ig.CreateContext()
+    ig.set_display_size(c5, 300, 200)
+    ig.add_mouse_pos(c5, 50, 50)
+    ig.NewFrame(c5)
+    ig.SetNextWindowPos(c5, 10, 10, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(c5, 200, 150, ig.ImGuiCond_Always)
+    ig.SetNextWindowCollapsed(c5, true, ig.ImGuiCond_Always)
+    let vis = ig.Begin(c5, "Coll", ig.ImGuiWindowFlags_None)
+    assert(not vis)
+    assert(ig.IsWindowHovered(c5))
+    ig.End(c5)
+    ig.Render(c5)
+
+@test
+fn test_milestone3_demo_window_and_themes():
+    let ctx = ig.CreateContext()
+    ig.set_display_size(ctx, 640, 560)
+    let st = ig.demo_state_new()
+    ig.NewFrame(ctx)
+    assert(ig.ShowDemoWindow(ctx, st))
+    let dd = ig.Render(ctx)
+    assert(dd["valid"])
+    assert(dd["total_vtx"] > 400)
+    assert(dd["total_idx"] > 600)
+
+    # Render full ShowDemoWindow frame to software framebuffer & encode PNG/BMP
+    let fb = ig.framebuffer_new(320, 280, ig.col32(28, 33, 41, 255))
+    ig.render_draw_data(fb, dd, ctx["atlas"], nil)
+    let png = ig.to_png(fb)
+    let bmp = ig.to_bmp(fb)
+    assert(png[0] == 137 and png[1] == 80 and png[2] == 78 and png[3] == 71)
+    assert(bmp[0] == 66 and bmp[1] == 77)
+
+    # Verify GPU ortho projection & 20-byte ImDrawVert buffer packing (no GUI required)
+    let ortho = ig.pack_ortho_matrix(800.0, 600.0)
+    assert(ortho["width"] == 800.0 and ortho["height"] == 600.0)
+    let packed = ig.pack_draw_list_buffers(dd["cmd_lists"][0])
+    assert(packed["stride"] == 20)
+    assert(packed["vtx_count"] == len(dd["cmd_lists"][0]["vtx"]))
+    assert(packed["idx_count"] == len(dd["cmd_lists"][0]["idx"]))
+
+@test
+fn test_begin_open_main_menubar_cursor_and_stress():
+    let ctx = ig.CreateContext()
+    ig.set_display_size(ctx, 400, 300)
+
+    # BeginOpen close button click sets open=false
+    let w_open = true
+    ig.add_mouse_pos(ctx, 290, 29)
+    ig.add_mouse_button(ctx, ig.ImGuiMouseButton_Left, true)
+    ig.NewFrame(ctx)
+    if ig.BeginMainMenuBar(ctx):
+        if ig.BeginMenu(ctx, "App"):
+            let _ = ig.MenuItem(ctx, "About")
+            ig.EndMenu(ctx)
+        ig.EndMainMenuBar(ctx)
+    ig.SetNextWindowPos(ctx, 100, 20, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 200, 140, ig.ImGuiCond_Always)
+    let br = ig.BeginOpen(ctx, "Closable", w_open, 0)
+    assert(br["visible"] and br["open"])
+    assert(ig.GetFrameHeight(ctx) == 19.0) # 13.0 + 3.0*2
+    assert(ig.GetFrameHeightWithSpacing(ctx) == 23.0) # 19.0 + 4.0
+    ig.SetCursorPos(ctx, 12, 30)
+    let cp = ig.GetCursorPos(ctx)
+    assert(int(cp["x"]) == 12 and int(cp["y"]) == 30)
+    let sp = ig.GetCursorScreenPos(ctx)
+    assert(int(sp["x"]) == 112 and int(sp["y"]) == 50)
+    ig.AlignTextToFramePadding(ctx)
+    ig.TextWrapped(ctx, "This is a long wrapped line inside a narrow window.")
+    let ts = ig.CalcTextSize(ctx, "Hello")
+    assert(ts["x"] > 0.0 and ts["y"] == 13.0)
+    let avail = ig.GetContentRegionAvail(ctx)
+    assert(avail["x"] > 0.0 and avail["y"] > 0.0)
+    let _ = ig.ColorEdit4(ctx, "Tint", ig.ImVec4(0.2, 0.5, 0.8, 0.5), 0)
+    ig.End(ctx)
+    ig.Render(ctx)
+
+    ig.add_mouse_button(ctx, ig.ImGuiMouseButton_Left, false)
+    ig.NewFrame(ctx)
+    ig.SetNextWindowPos(ctx, 100, 20, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, 200, 140, ig.ImGuiCond_Always)
+    let br2 = ig.BeginOpen(ctx, "Closable", w_open, 0)
+    ig.End(ctx)
+    ig.Render(ctx)
+    assert(not br2["open"])
+
+    # Escape closes open popup
+    let c_pop = ig.CreateContext()
+    ig.set_display_size(c_pop, 300, 200)
+    ig.OpenPopup(c_pop, "EscPop")
+    ig.add_key_event(c_pop, ig.ImGuiKey_Escape, true)
+    ig.NewFrame(c_pop)
+    ig.Begin(c_pop, "Host", 0)
+    assert(not ig.BeginPopup(c_pop, "EscPop"))
+    ig.End(c_pop)
+    ig.Render(c_pop)
+
+    # 500-frame headless stress check: steady vertex counts (no draw-list accumulation leak)
+    let c_str = ig.CreateContext()
+    ig.set_display_size(c_str, 320, 200)
+    let base_vtx = 0
+    for f in 0..500:
+        ig.NewFrame(c_str)
+        ig.SetNextWindowPos(c_str, 10, 10, ig.ImGuiCond_Always)
+        ig.SetNextWindowSize(c_str, 300, 180, ig.ImGuiCond_Always)
+        ig.Begin(c_str, "Stress", 0)
+        ig.Text(c_str, "Frame tick")
+        let _ = ig.Button(c_str, "Click")
+        ig.End(c_str)
+        let dd_s = ig.Render(c_str)
+        if f == 0:
+            base_vtx = dd_s["total_vtx"]
+        else:
+            assert(dd_s["total_vtx"] == base_vtx)

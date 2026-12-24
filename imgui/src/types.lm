@@ -1,110 +1,104 @@
 import bytes
 import math
+import .enums
 
-# Dear ImGui v1.92.9b color indices (ImGuiCol_)
-pub const COL_TEXT = 0
-pub const COL_TEXT_DISABLED = 1
-pub const COL_WINDOW_BG = 2
-pub const COL_CHILD_BG = 3
-pub const COL_POPUP_BG = 4
-pub const COL_BORDER = 5
-pub const COL_BORDER_SHADOW = 6
-pub const COL_FRAME_BG = 7
-pub const COL_FRAME_BG_HOVERED = 8
-pub const COL_FRAME_BG_ACTIVE = 9
-pub const COL_TITLE_BG = 10
-pub const COL_TITLE_BG_ACTIVE = 11
-pub const COL_TITLE_BG_COLLAPSED = 12
-pub const COL_MENU_BAR_BG = 13
-pub const COL_SCROLLBAR_BG = 14
-pub const COL_SCROLLBAR_GRAB = 15
-pub const COL_SCROLLBAR_GRAB_HOVERED = 16
-pub const COL_SCROLLBAR_GRAB_ACTIVE = 17
-pub const COL_CHECK_MARK = 18
-pub const COL_SLIDER_GRAB = 19
-pub const COL_SLIDER_GRAB_ACTIVE = 20
-pub const COL_BUTTON = 21
-pub const COL_BUTTON_HOVERED = 22
-pub const COL_BUTTON_ACTIVE = 23
-pub const COL_HEADER = 24
-pub const COL_HEADER_HOVERED = 25
-pub const COL_HEADER_ACTIVE = 26
-pub const COL_SEPARATOR = 27
-pub const COL_SEPARATOR_HOVERED = 28
-pub const COL_SEPARATOR_ACTIVE = 29
-pub const COL_RESIZE_GRIP = 30
-pub const COL_RESIZE_GRIP_HOVERED = 31
-pub const COL_RESIZE_GRIP_ACTIVE = 32
-pub const COL_INPUT_TEXT_CURSOR = 33
-pub const COL_TABLE_HEADER_BG = 34
-pub const COL_TABLE_BORDER_STRONG = 35
-pub const COL_TABLE_BORDER_LIGHT = 36
-pub const COL_TABLE_ROW_BG = 37
-pub const COL_TABLE_ROW_BG_ALT = 38
-pub const COL_TEXT_SELECTED_BG = 39
-pub const COL_PLOT_HISTOGRAM = 40
-pub const COL_COUNT = 41
+# Re-export legacy COL_* / WIN_* / etc. constants inside types for existing internal callers
+pub const COL_TEXT = enums.ImGuiCol_Text
+pub const COL_TEXT_DISABLED = enums.ImGuiCol_TextDisabled
+pub const COL_WINDOW_BG = enums.ImGuiCol_WindowBg
+pub const COL_CHILD_BG = enums.ImGuiCol_ChildBg
+pub const COL_POPUP_BG = enums.ImGuiCol_PopupBg
+pub const COL_BORDER = enums.ImGuiCol_Border
+pub const COL_BORDER_SHADOW = enums.ImGuiCol_BorderShadow
+pub const COL_FRAME_BG = enums.ImGuiCol_FrameBg
+pub const COL_FRAME_BG_HOVERED = enums.ImGuiCol_FrameBgHovered
+pub const COL_FRAME_BG_ACTIVE = enums.ImGuiCol_FrameBgActive
+pub const COL_TITLE_BG = enums.ImGuiCol_TitleBg
+pub const COL_TITLE_BG_ACTIVE = enums.ImGuiCol_TitleBgActive
+pub const COL_TITLE_BG_COLLAPSED = enums.ImGuiCol_TitleBgCollapsed
+pub const COL_MENU_BAR_BG = enums.ImGuiCol_MenuBarBg
+pub const COL_SCROLLBAR_BG = enums.ImGuiCol_ScrollbarBg
+pub const COL_SCROLLBAR_GRAB = enums.ImGuiCol_ScrollbarGrab
+pub const COL_SCROLLBAR_GRAB_HOVERED = enums.ImGuiCol_ScrollbarGrabHovered
+pub const COL_SCROLLBAR_GRAB_ACTIVE = enums.ImGuiCol_ScrollbarGrabActive
+pub const COL_CHECK_MARK = enums.ImGuiCol_CheckMark
+pub const COL_SLIDER_GRAB = enums.ImGuiCol_SliderGrab
+pub const COL_SLIDER_GRAB_ACTIVE = enums.ImGuiCol_SliderGrabActive
+pub const COL_BUTTON = enums.ImGuiCol_Button
+pub const COL_BUTTON_HOVERED = enums.ImGuiCol_ButtonHovered
+pub const COL_BUTTON_ACTIVE = enums.ImGuiCol_ButtonActive
+pub const COL_HEADER = enums.ImGuiCol_Header
+pub const COL_HEADER_HOVERED = enums.ImGuiCol_HeaderHovered
+pub const COL_HEADER_ACTIVE = enums.ImGuiCol_HeaderActive
+pub const COL_SEPARATOR = enums.ImGuiCol_Separator
+pub const COL_SEPARATOR_HOVERED = enums.ImGuiCol_SeparatorHovered
+pub const COL_SEPARATOR_ACTIVE = enums.ImGuiCol_SeparatorActive
+pub const COL_RESIZE_GRIP = enums.ImGuiCol_ResizeGrip
+pub const COL_RESIZE_GRIP_HOVERED = enums.ImGuiCol_ResizeGripHovered
+pub const COL_RESIZE_GRIP_ACTIVE = enums.ImGuiCol_ResizeGripActive
+pub const COL_INPUT_TEXT_CURSOR = enums.ImGuiCol_InputTextCursor
+pub const COL_PLOT_HISTOGRAM = enums.ImGuiCol_PlotHistogram
+pub const COL_TABLE_HEADER_BG = enums.ImGuiCol_TableHeaderBg
+pub const COL_TABLE_BORDER_STRONG = enums.ImGuiCol_TableBorderStrong
+pub const COL_TABLE_BORDER_LIGHT = enums.ImGuiCol_TableBorderLight
+pub const COL_TABLE_ROW_BG = enums.ImGuiCol_TableRowBg
+pub const COL_TABLE_ROW_BG_ALT = enums.ImGuiCol_TableRowBgAlt
+pub const COL_TEXT_SELECTED_BG = enums.ImGuiCol_TextSelectedBg
+pub const COL_COUNT = enums.ImGuiCol_COUNT
 
-# Window flags (bitmask subset matching ImGuiWindowFlags_)
-pub const WIN_NONE = 0
-pub const WIN_NO_TITLE_BAR = 1
-pub const WIN_NO_RESIZE = 2
-pub const WIN_NO_MOVE = 4
-pub const WIN_NO_SCROLLBAR = 8
-pub const WIN_NO_COLLAPSE = 32
-pub const WIN_AUTO_RESIZE = 64
-pub const WIN_NO_BACKGROUND = 128
-pub const WIN_MENU_BAR = 1024
-pub const WIN_HORIZONTAL_SCROLLBAR = 2048
-pub const WIN_CHILD = 16777216
-pub const WIN_POPUP = 67108864
+pub const WIN_NONE = enums.WIN_NONE
+pub const WIN_NO_TITLE_BAR = enums.WIN_NO_TITLE_BAR
+pub const WIN_NO_RESIZE = enums.WIN_NO_RESIZE
+pub const WIN_NO_MOVE = enums.WIN_NO_MOVE
+pub const WIN_NO_SCROLLBAR = enums.WIN_NO_SCROLLBAR
+pub const WIN_NO_COLLAPSE = enums.WIN_NO_COLLAPSE
+pub const WIN_AUTO_RESIZE = enums.WIN_AUTO_RESIZE
+pub const WIN_NO_BACKGROUND = enums.WIN_NO_BACKGROUND
+pub const WIN_MENU_BAR = enums.WIN_MENU_BAR
+pub const WIN_HORIZONTAL_SCROLLBAR = enums.WIN_HORIZONTAL_SCROLLBAR
+pub const WIN_CHILD = enums.WIN_CHILD
+pub const WIN_POPUP = enums.WIN_POPUP
 
-# SetNextWindowCond
-pub const COND_ALWAYS = 1
-pub const COND_ONCE = 2
-pub const COND_FIRST_USE_EVER = 4
+pub const COND_ALWAYS = enums.COND_ALWAYS
+pub const COND_ONCE = enums.COND_ONCE
+pub const COND_FIRST_USE_EVER = enums.COND_FIRST_USE_EVER
 
-# TreeNode flags
-pub const TREE_NONE = 0
-pub const TREE_SELECTED = 1
-pub const TREE_FRAMED = 2
-pub const TREE_DEFAULT_OPEN = 32
-pub const TREE_LEAF = 256
+pub const TREE_NONE = enums.TREE_NONE
+pub const TREE_SELECTED = enums.TREE_SELECTED
+pub const TREE_FRAMED = enums.TREE_FRAMED
+pub const TREE_DEFAULT_OPEN = enums.TREE_DEFAULT_OPEN
+pub const TREE_LEAF = enums.TREE_LEAF
 
-# Table flags
-pub const TABLE_NONE = 0
-pub const TABLE_RESIZABLE = 1
-pub const TABLE_ROW_BG = 64
-pub const TABLE_BORDERS_INNER_H = 128
-pub const TABLE_BORDERS_OUTER_H = 256
-pub const TABLE_BORDERS_INNER_V = 512
-pub const TABLE_BORDERS_OUTER_V = 1024
-pub const TABLE_BORDERS_H = 384
-pub const TABLE_BORDERS_V = 1536
-pub const TABLE_BORDERS = 1920
+pub const TABLE_NONE = enums.TABLE_NONE
+pub const TABLE_RESIZABLE = enums.TABLE_RESIZABLE
+pub const TABLE_ROW_BG = enums.TABLE_ROW_BG
+pub const TABLE_BORDERS_INNER_H = enums.TABLE_BORDERS_INNER_H
+pub const TABLE_BORDERS_OUTER_H = enums.TABLE_BORDERS_OUTER_H
+pub const TABLE_BORDERS_INNER_V = enums.TABLE_BORDERS_INNER_V
+pub const TABLE_BORDERS_OUTER_V = enums.TABLE_BORDERS_OUTER_V
+pub const TABLE_BORDERS_H = enums.TABLE_BORDERS_H
+pub const TABLE_BORDERS_V = enums.TABLE_BORDERS_V
+pub const TABLE_BORDERS = enums.TABLE_BORDERS
 
-# Key codes (compact subset)
-pub const KEY_TAB = 512
-pub const KEY_LEFT_ARROW = 513
-pub const KEY_RIGHT_ARROW = 514
-pub const KEY_UP_ARROW = 515
-pub const KEY_DOWN_ARROW = 516
-pub const KEY_HOME = 519
-pub const KEY_END = 520
-pub const KEY_DELETE = 522
-pub const KEY_BACKSPACE = 523
-pub const KEY_ENTER = 525
-pub const KEY_ESCAPE = 526
+pub const KEY_TAB = enums.KEY_TAB
+pub const KEY_LEFT_ARROW = enums.KEY_LEFT_ARROW
+pub const KEY_RIGHT_ARROW = enums.KEY_RIGHT_ARROW
+pub const KEY_UP_ARROW = enums.KEY_UP_ARROW
+pub const KEY_DOWN_ARROW = enums.KEY_DOWN_ARROW
+pub const KEY_HOME = enums.KEY_HOME
+pub const KEY_END = enums.KEY_END
+pub const KEY_DELETE = enums.KEY_DELETE
+pub const KEY_BACKSPACE = enums.KEY_BACKSPACE
+pub const KEY_ENTER = enums.KEY_ENTER
+pub const KEY_ESCAPE = enums.KEY_ESCAPE
 
-# Mouse buttons
-pub const MOUSE_LEFT = 0
-pub const MOUSE_RIGHT = 1
-pub const MOUSE_MIDDLE = 2
+pub const MOUSE_LEFT = enums.MOUSE_LEFT
+pub const MOUSE_RIGHT = enums.MOUSE_RIGHT
+pub const MOUSE_MIDDLE = enums.MOUSE_MIDDLE
 
-# InputText flags
-pub const INPUT_NONE = 0
-pub const INPUT_READ_ONLY = 16384
-pub const INPUT_PASSWORD = 16
+pub const INPUT_NONE = enums.INPUT_NONE
+pub const INPUT_READ_ONLY = enums.INPUT_READ_ONLY
+pub const INPUT_PASSWORD = enums.INPUT_PASSWORD
 
 pub fn vec2(x, y) -> map:
     return {"x": float(x), "y": float(y)}
@@ -178,7 +172,6 @@ pub fn col32(r: i64, g: i64, b: i64, a: i64) -> i64:
     return rr | (gg << 8) | (bb << 16) | (aa << 24)
 
 pub fn color_float4_to_u32(c: map) -> i64:
-    # Matches IM_F32_TO_INT8_SAT: (int)(ImSaturate(v) * 255.0f + 0.5f)
     let r = int(clamp_f(c["x"], 0.0, 1.0) * 255.0 + 0.5)
     let g = int(clamp_f(c["y"], 0.0, 1.0) * 255.0 + 0.5)
     let b = int(clamp_f(c["z"], 0.0, 1.0) * 255.0 + 0.5)
@@ -207,7 +200,57 @@ pub fn color_lerp(a: map, b: map, t) -> map:
         "w": a["w"] + (b["w"] - a["w"]) * ft,
     }
 
-# Exact CRC32C (Castagnoli, poly 0x82F63B78) matching Dear ImGui v1.92.9b ImHashStr/ImHashData
+# Exact Dear ImGui v1.92.9b ColorConvertRGBtoHSV / ColorConvertHSVtoRGB
+pub fn color_rgb_to_hsv(r, g, b) -> map:
+    let fr = float(r)
+    let fg = float(g)
+    let fb = float(b)
+    let k = 0.0
+    if fg < fb:
+        let tmp = fg
+        fg = fb
+        fb = tmp
+        k = -1.0
+    if fr < fg:
+        let tmp = fr
+        fr = fg
+        fg = tmp
+        k = -2.0 / 6.0 - k
+    let mn = fg
+    if fb < mn:
+        mn = fb
+    let chroma = fr - mn
+    let h = k + (fg - fb) / (6.0 * chroma + 1.0e-20)
+    if h < 0.0:
+        h = -h
+    let s = chroma / (fr + 1.0e-20)
+    return {"h": h, "s": s, "v": fr}
+
+pub fn color_hsv_to_rgb(h, s, v) -> map:
+    let fs = float(s)
+    let fv = float(v)
+    if fs == 0.0:
+        return {"r": fv, "g": fv, "b": fv}
+    let fh = float(h)
+    let ip = math.floor(fh)
+    fh = (fh - ip) / (60.0 / 360.0)
+    let i = int(fh)
+    let f = fh - float(i)
+    let p = fv * (1.0 - fs)
+    let q = fv * (1.0 - fs * f)
+    let t = fv * (1.0 - fs * (1.0 - f))
+    if i == 0:
+        return {"r": fv, "g": t, "b": p}
+    if i == 1:
+        return {"r": q, "g": fv, "b": p}
+    if i == 2:
+        return {"r": p, "g": fv, "b": t}
+    if i == 3:
+        return {"r": p, "g": q, "b": fv}
+    if i == 4:
+        return {"r": t, "g": p, "b": fv}
+    return {"r": fv, "g": p, "b": q}
+
 fn crc32c_step(crc: i64, byte_val: i64) -> i64:
     let c = (crc ^ (byte_val & 255)) & 0xFFFFFFFF
     for _ in 0..8:
@@ -242,113 +285,259 @@ pub fn hash_int(v: i64, seed: i64) -> i64:
     return (~crc) & 0xFFFFFFFF
 
 pub fn find_rendered_text_end(label: str) -> str:
-    # Strip trailing "##..." or "###..." display hidden suffix
     let idx = label.find("##")
     if idx >= 0:
         return label[0:idx]
     return label
 
-pub fn style_dark() -> map:
+fn base_style() -> map:
     let colors = []
-    for _ in 0..COL_COUNT:
+    for _ in 0..enums.ImGuiCol_COUNT:
         colors.push(vec4(0.0, 0.0, 0.0, 1.0))
-
-    # Exact values from Dear ImGui v1.92.9b imgui_draw.cpp StyleColorsDark
-    colors[COL_TEXT] = vec4(1.00, 1.00, 1.00, 1.00)
-    colors[COL_TEXT_DISABLED] = vec4(0.50, 0.50, 0.50, 1.00)
-    colors[COL_WINDOW_BG] = vec4(0.06, 0.06, 0.06, 0.94)
-    colors[COL_CHILD_BG] = vec4(0.00, 0.00, 0.00, 0.00)
-    colors[COL_POPUP_BG] = vec4(0.08, 0.08, 0.08, 0.94)
-    colors[COL_BORDER] = vec4(0.43, 0.43, 0.50, 0.50)
-    colors[COL_BORDER_SHADOW] = vec4(0.00, 0.00, 0.00, 0.00)
-    colors[COL_FRAME_BG] = vec4(0.16, 0.29, 0.48, 0.54)
-    colors[COL_FRAME_BG_HOVERED] = vec4(0.26, 0.59, 0.98, 0.40)
-    colors[COL_FRAME_BG_ACTIVE] = vec4(0.26, 0.59, 0.98, 0.67)
-    colors[COL_TITLE_BG] = vec4(0.04, 0.04, 0.04, 1.00)
-    colors[COL_TITLE_BG_ACTIVE] = vec4(0.16, 0.29, 0.48, 1.00)
-    colors[COL_TITLE_BG_COLLAPSED] = vec4(0.00, 0.00, 0.00, 0.51)
-    colors[COL_MENU_BAR_BG] = vec4(0.14, 0.14, 0.14, 1.00)
-    colors[COL_SCROLLBAR_BG] = vec4(0.02, 0.02, 0.02, 0.53)
-    colors[COL_SCROLLBAR_GRAB] = vec4(0.31, 0.31, 0.31, 1.00)
-    colors[COL_SCROLLBAR_GRAB_HOVERED] = vec4(0.41, 0.41, 0.41, 1.00)
-    colors[COL_SCROLLBAR_GRAB_ACTIVE] = vec4(0.51, 0.51, 0.51, 1.00)
-    colors[COL_CHECK_MARK] = vec4(0.26, 0.59, 0.98, 1.00)
-    colors[COL_SLIDER_GRAB] = vec4(0.24, 0.52, 0.88, 1.00)
-    colors[COL_SLIDER_GRAB_ACTIVE] = vec4(0.26, 0.59, 0.98, 1.00)
-    colors[COL_BUTTON] = vec4(0.26, 0.59, 0.98, 0.40)
-    colors[COL_BUTTON_HOVERED] = vec4(0.26, 0.59, 0.98, 1.00)
-    colors[COL_BUTTON_ACTIVE] = vec4(0.06, 0.53, 0.98, 1.00)
-    colors[COL_HEADER] = vec4(0.26, 0.59, 0.98, 0.31)
-    colors[COL_HEADER_HOVERED] = vec4(0.26, 0.59, 0.98, 0.80)
-    colors[COL_HEADER_ACTIVE] = vec4(0.26, 0.59, 0.98, 1.00)
-    colors[COL_SEPARATOR] = vec4(0.43, 0.43, 0.50, 0.50)
-    colors[COL_SEPARATOR_HOVERED] = vec4(0.10, 0.40, 0.75, 0.78)
-    colors[COL_SEPARATOR_ACTIVE] = vec4(0.10, 0.40, 0.75, 1.00)
-    colors[COL_RESIZE_GRIP] = vec4(0.26, 0.59, 0.98, 0.20)
-    colors[COL_RESIZE_GRIP_HOVERED] = vec4(0.26, 0.59, 0.98, 0.67)
-    colors[COL_RESIZE_GRIP_ACTIVE] = vec4(0.26, 0.59, 0.98, 0.95)
-    colors[COL_INPUT_TEXT_CURSOR] = vec4(1.00, 1.00, 1.00, 1.00)
-    colors[COL_TABLE_HEADER_BG] = vec4(0.19, 0.19, 0.20, 1.00)
-    colors[COL_TABLE_BORDER_STRONG] = vec4(0.31, 0.31, 0.35, 1.00)
-    colors[COL_TABLE_BORDER_LIGHT] = vec4(0.23, 0.23, 0.25, 1.00)
-    colors[COL_TABLE_ROW_BG] = vec4(0.00, 0.00, 0.00, 0.00)
-    colors[COL_TABLE_ROW_BG_ALT] = vec4(1.00, 1.00, 1.00, 0.06)
-    colors[COL_TEXT_SELECTED_BG] = vec4(0.26, 0.59, 0.98, 0.35)
-    colors[COL_PLOT_HISTOGRAM] = vec4(0.90, 0.70, 0.00, 1.00)
-
     return {
         "alpha": 1.0,
+        "disabled_alpha": 0.60,
         "window_padding": vec2(8.0, 8.0),
+        "window_rounding": 0.0,
         "window_border_size": 1.0,
+        "window_border_hover_padding": 4.0,
         "window_min_size": vec2(32.0, 32.0),
+        "window_title_align": vec2(0.0, 0.5),
+        "child_rounding": 0.0,
         "child_border_size": 1.0,
+        "popup_rounding": 0.0,
         "popup_border_size": 1.0,
         "frame_padding": vec2(4.0, 3.0),
+        "frame_rounding": 0.0,
         "frame_border_size": 0.0,
         "item_spacing": vec2(8.0, 4.0),
         "item_inner_spacing": vec2(4.0, 4.0),
         "cell_padding": vec2(4.0, 2.0),
         "indent_spacing": 21.0,
         "scrollbar_size": 14.0,
+        "scrollbar_rounding": 9.0,
         "scrollbar_padding": 2.0,
         "grab_min_size": 12.0,
-        "window_rounding": 0.0,
-        "frame_rounding": 0.0,
+        "grab_rounding": 0.0,
+        "image_rounding": 0.0,
+        "image_border_size": 0.0,
+        "tab_rounding": 5.0,
+        "tab_border_size": 0.0,
+        "tab_bar_border_size": 1.0,
+        "tab_bar_overline_size": 1.0,
+        "tree_lines_size": 1.0,
+        "tree_lines_rounding": 0.0,
+        "button_text_align": vec2(0.5, 0.5),
+        "selectable_text_align": vec2(0.0, 0.0),
+        "separator_size": 1.0,
+        "separator_text_border_size": 3.0,
+        "separator_text_align": vec2(0.0, 0.5),
+        "separator_text_padding": vec2(20.0, 3.0),
+        "color_marker_size": 3.0,
+        "display_window_padding": vec2(19.0, 19.0),
+        "display_safe_area_padding": vec2(3.0, 3.0),
         "colors": colors,
     }
 
-pub fn style_light() -> map:
-    let st = style_dark()
+# Exact Dear ImGui v1.92.9b StyleColorsDark (all 61 entries)
+pub fn style_dark() -> map:
+    let st = base_style()
     let c = st["colors"]
-    c[COL_TEXT] = vec4(0.00, 0.00, 0.00, 1.00)
-    c[COL_TEXT_DISABLED] = vec4(0.60, 0.60, 0.60, 1.00)
-    c[COL_WINDOW_BG] = vec4(0.94, 0.94, 0.94, 1.00)
-    c[COL_POPUP_BG] = vec4(1.00, 1.00, 1.00, 0.98)
-    c[COL_BORDER] = vec4(0.00, 0.00, 0.00, 0.30)
-    c[COL_FRAME_BG] = vec4(1.00, 1.00, 1.00, 1.00)
-    c[COL_FRAME_BG_HOVERED] = vec4(0.26, 0.59, 0.98, 0.40)
-    c[COL_FRAME_BG_ACTIVE] = vec4(0.26, 0.59, 0.98, 0.67)
-    c[COL_TITLE_BG] = vec4(0.96, 0.96, 0.96, 1.00)
-    c[COL_TITLE_BG_ACTIVE] = vec4(0.82, 0.82, 0.82, 1.00)
-    c[COL_MENU_BAR_BG] = vec4(0.86, 0.86, 0.86, 1.00)
-    c[COL_SCROLLBAR_BG] = vec4(0.98, 0.98, 0.98, 0.53)
-    c[COL_SCROLLBAR_GRAB] = vec4(0.69, 0.69, 0.69, 0.80)
-    c[COL_SCROLLBAR_GRAB_HOVERED] = vec4(0.49, 0.49, 0.49, 0.80)
-    c[COL_SCROLLBAR_GRAB_ACTIVE] = vec4(0.49, 0.49, 0.49, 1.00)
-    c[COL_CHECK_MARK] = vec4(0.26, 0.59, 0.98, 1.00)
-    c[COL_SLIDER_GRAB] = vec4(0.26, 0.59, 0.98, 0.78)
-    c[COL_SLIDER_GRAB_ACTIVE] = vec4(0.46, 0.54, 0.80, 0.60)
-    c[COL_BUTTON] = vec4(0.26, 0.59, 0.98, 0.40)
-    c[COL_BUTTON_HOVERED] = vec4(0.26, 0.59, 0.98, 1.00)
-    c[COL_BUTTON_ACTIVE] = vec4(0.06, 0.53, 0.98, 1.00)
-    c[COL_HEADER] = vec4(0.26, 0.59, 0.98, 0.31)
-    c[COL_HEADER_HOVERED] = vec4(0.26, 0.59, 0.98, 0.80)
-    c[COL_HEADER_ACTIVE] = vec4(0.26, 0.59, 0.98, 1.00)
-    c[COL_INPUT_TEXT_CURSOR] = vec4(0.00, 0.00, 0.00, 1.00)
-    c[COL_TABLE_HEADER_BG] = vec4(0.78, 0.87, 0.98, 1.00)
-    c[COL_TABLE_BORDER_STRONG] = vec4(0.57, 0.57, 0.64, 1.00)
-    c[COL_TABLE_BORDER_LIGHT] = vec4(0.68, 0.68, 0.74, 1.00)
-    c[COL_TABLE_ROW_BG_ALT] = vec4(0.30, 0.30, 0.30, 0.09)
+    c[enums.ImGuiCol_Text] = vec4(1.00, 1.00, 1.00, 1.00)
+    c[enums.ImGuiCol_TextDisabled] = vec4(0.50, 0.50, 0.50, 1.00)
+    c[enums.ImGuiCol_WindowBg] = vec4(0.06, 0.06, 0.06, 0.94)
+    c[enums.ImGuiCol_ChildBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_PopupBg] = vec4(0.08, 0.08, 0.08, 0.94)
+    c[enums.ImGuiCol_Border] = vec4(0.43, 0.43, 0.50, 0.50)
+    c[enums.ImGuiCol_BorderShadow] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_FrameBg] = vec4(0.16, 0.29, 0.48, 0.54)
+    c[enums.ImGuiCol_FrameBgHovered] = vec4(0.26, 0.59, 0.98, 0.40)
+    c[enums.ImGuiCol_FrameBgActive] = vec4(0.26, 0.59, 0.98, 0.67)
+    c[enums.ImGuiCol_TitleBg] = vec4(0.04, 0.04, 0.04, 1.00)
+    c[enums.ImGuiCol_TitleBgActive] = vec4(0.16, 0.29, 0.48, 1.00)
+    c[enums.ImGuiCol_TitleBgCollapsed] = vec4(0.00, 0.00, 0.00, 0.51)
+    c[enums.ImGuiCol_MenuBarBg] = vec4(0.14, 0.14, 0.14, 1.00)
+    c[enums.ImGuiCol_ScrollbarBg] = vec4(0.02, 0.02, 0.02, 0.53)
+    c[enums.ImGuiCol_ScrollbarGrab] = vec4(0.31, 0.31, 0.31, 1.00)
+    c[enums.ImGuiCol_ScrollbarGrabHovered] = vec4(0.41, 0.41, 0.41, 1.00)
+    c[enums.ImGuiCol_ScrollbarGrabActive] = vec4(0.51, 0.51, 0.51, 1.00)
+    c[enums.ImGuiCol_CheckMark] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_CheckboxSelectedBg] = color_lerp(c[enums.ImGuiCol_FrameBg], c[enums.ImGuiCol_FrameBgHovered], 0.65)
+    c[enums.ImGuiCol_SliderGrab] = vec4(0.24, 0.52, 0.88, 1.00)
+    c[enums.ImGuiCol_SliderGrabActive] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_Button] = vec4(0.26, 0.59, 0.98, 0.40)
+    c[enums.ImGuiCol_ButtonHovered] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_ButtonActive] = vec4(0.06, 0.53, 0.98, 1.00)
+    c[enums.ImGuiCol_Header] = vec4(0.26, 0.59, 0.98, 0.31)
+    c[enums.ImGuiCol_HeaderHovered] = vec4(0.26, 0.59, 0.98, 0.80)
+    c[enums.ImGuiCol_HeaderActive] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_Separator] = c[enums.ImGuiCol_Border]
+    c[enums.ImGuiCol_SeparatorHovered] = vec4(0.10, 0.40, 0.75, 0.78)
+    c[enums.ImGuiCol_SeparatorActive] = vec4(0.10, 0.40, 0.75, 1.00)
+    c[enums.ImGuiCol_ResizeGrip] = vec4(0.26, 0.59, 0.98, 0.20)
+    c[enums.ImGuiCol_ResizeGripHovered] = vec4(0.26, 0.59, 0.98, 0.67)
+    c[enums.ImGuiCol_ResizeGripActive] = vec4(0.26, 0.59, 0.98, 0.95)
+    c[enums.ImGuiCol_InputTextCursor] = c[enums.ImGuiCol_Text]
+    c[enums.ImGuiCol_TabHovered] = c[enums.ImGuiCol_HeaderHovered]
+    c[enums.ImGuiCol_Tab] = color_lerp(c[enums.ImGuiCol_Header], c[enums.ImGuiCol_TitleBgActive], 0.80)
+    c[enums.ImGuiCol_TabSelected] = color_lerp(c[enums.ImGuiCol_HeaderActive], c[enums.ImGuiCol_TitleBgActive], 0.60)
+    c[enums.ImGuiCol_TabSelectedOverline] = c[enums.ImGuiCol_HeaderActive]
+    c[enums.ImGuiCol_TabDimmed] = color_lerp(c[enums.ImGuiCol_Tab], c[enums.ImGuiCol_TitleBg], 0.80)
+    c[enums.ImGuiCol_TabDimmedSelected] = color_lerp(c[enums.ImGuiCol_TabSelected], c[enums.ImGuiCol_TitleBg], 0.40)
+    c[enums.ImGuiCol_TabDimmedSelectedOverline] = vec4(0.50, 0.50, 0.50, 0.00)
+    c[enums.ImGuiCol_PlotLines] = vec4(0.61, 0.61, 0.61, 1.00)
+    c[enums.ImGuiCol_PlotLinesHovered] = vec4(1.00, 0.43, 0.35, 1.00)
+    c[enums.ImGuiCol_PlotHistogram] = vec4(0.90, 0.70, 0.00, 1.00)
+    c[enums.ImGuiCol_PlotHistogramHovered] = vec4(1.00, 0.60, 0.00, 1.00)
+    c[enums.ImGuiCol_TableHeaderBg] = vec4(0.19, 0.19, 0.20, 1.00)
+    c[enums.ImGuiCol_TableBorderStrong] = vec4(0.31, 0.31, 0.35, 1.00)
+    c[enums.ImGuiCol_TableBorderLight] = vec4(0.23, 0.23, 0.25, 1.00)
+    c[enums.ImGuiCol_TableRowBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_TableRowBgAlt] = vec4(1.00, 1.00, 1.00, 0.06)
+    c[enums.ImGuiCol_TextLink] = c[enums.ImGuiCol_HeaderActive]
+    c[enums.ImGuiCol_TextSelectedBg] = vec4(0.26, 0.59, 0.98, 0.35)
+    c[enums.ImGuiCol_TreeLines] = c[enums.ImGuiCol_Border]
+    c[enums.ImGuiCol_DragDropTarget] = vec4(1.00, 1.00, 0.00, 0.90)
+    c[enums.ImGuiCol_DragDropTargetBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_UnsavedMarker] = vec4(1.00, 1.00, 1.00, 1.00)
+    c[enums.ImGuiCol_NavCursor] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_NavWindowingHighlight] = vec4(1.00, 1.00, 1.00, 0.70)
+    c[enums.ImGuiCol_NavWindowingDimBg] = vec4(0.80, 0.80, 0.80, 0.20)
+    c[enums.ImGuiCol_ModalWindowDimBg] = vec4(0.80, 0.80, 0.80, 0.35)
+    return st
+
+# Exact Dear ImGui v1.92.9b StyleColorsClassic (all 61 entries)
+pub fn style_classic() -> map:
+    let st = base_style()
+    let c = st["colors"]
+    c[enums.ImGuiCol_Text] = vec4(0.90, 0.90, 0.90, 1.00)
+    c[enums.ImGuiCol_TextDisabled] = vec4(0.60, 0.60, 0.60, 1.00)
+    c[enums.ImGuiCol_WindowBg] = vec4(0.00, 0.00, 0.00, 0.85)
+    c[enums.ImGuiCol_ChildBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_PopupBg] = vec4(0.11, 0.11, 0.14, 0.92)
+    c[enums.ImGuiCol_Border] = vec4(0.50, 0.50, 0.50, 0.50)
+    c[enums.ImGuiCol_BorderShadow] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_FrameBg] = vec4(0.43, 0.43, 0.43, 0.39)
+    c[enums.ImGuiCol_FrameBgHovered] = vec4(0.47, 0.47, 0.69, 0.40)
+    c[enums.ImGuiCol_FrameBgActive] = vec4(0.42, 0.41, 0.64, 0.69)
+    c[enums.ImGuiCol_TitleBg] = vec4(0.27, 0.27, 0.54, 0.83)
+    c[enums.ImGuiCol_TitleBgActive] = vec4(0.32, 0.32, 0.63, 0.87)
+    c[enums.ImGuiCol_TitleBgCollapsed] = vec4(0.40, 0.40, 0.80, 0.20)
+    c[enums.ImGuiCol_MenuBarBg] = vec4(0.40, 0.40, 0.55, 0.80)
+    c[enums.ImGuiCol_ScrollbarBg] = vec4(0.20, 0.25, 0.30, 0.60)
+    c[enums.ImGuiCol_ScrollbarGrab] = vec4(0.40, 0.40, 0.80, 0.30)
+    c[enums.ImGuiCol_ScrollbarGrabHovered] = vec4(0.40, 0.40, 0.80, 0.40)
+    c[enums.ImGuiCol_ScrollbarGrabActive] = vec4(0.41, 0.39, 0.80, 0.60)
+    c[enums.ImGuiCol_CheckMark] = vec4(0.90, 0.90, 0.90, 0.50)
+    c[enums.ImGuiCol_CheckboxSelectedBg] = color_lerp(c[enums.ImGuiCol_FrameBg], c[enums.ImGuiCol_FrameBgActive], 0.65)
+    c[enums.ImGuiCol_SliderGrab] = vec4(1.00, 1.00, 1.00, 0.30)
+    c[enums.ImGuiCol_SliderGrabActive] = vec4(0.41, 0.39, 0.80, 0.60)
+    c[enums.ImGuiCol_Button] = vec4(0.35, 0.40, 0.61, 0.62)
+    c[enums.ImGuiCol_ButtonHovered] = vec4(0.40, 0.48, 0.71, 0.79)
+    c[enums.ImGuiCol_ButtonActive] = vec4(0.46, 0.54, 0.80, 1.00)
+    c[enums.ImGuiCol_Header] = vec4(0.40, 0.40, 0.90, 0.45)
+    c[enums.ImGuiCol_HeaderHovered] = vec4(0.45, 0.45, 0.90, 0.80)
+    c[enums.ImGuiCol_HeaderActive] = vec4(0.53, 0.53, 0.87, 0.80)
+    c[enums.ImGuiCol_Separator] = vec4(0.50, 0.50, 0.50, 0.60)
+    c[enums.ImGuiCol_SeparatorHovered] = vec4(0.60, 0.60, 0.70, 1.00)
+    c[enums.ImGuiCol_SeparatorActive] = vec4(0.70, 0.70, 0.90, 1.00)
+    c[enums.ImGuiCol_ResizeGrip] = vec4(1.00, 1.00, 1.00, 0.10)
+    c[enums.ImGuiCol_ResizeGripHovered] = vec4(0.78, 0.82, 1.00, 0.60)
+    c[enums.ImGuiCol_ResizeGripActive] = vec4(0.78, 0.82, 1.00, 0.90)
+    c[enums.ImGuiCol_InputTextCursor] = c[enums.ImGuiCol_Text]
+    c[enums.ImGuiCol_TabHovered] = c[enums.ImGuiCol_HeaderHovered]
+    c[enums.ImGuiCol_Tab] = color_lerp(c[enums.ImGuiCol_Header], c[enums.ImGuiCol_TitleBgActive], 0.80)
+    c[enums.ImGuiCol_TabSelected] = color_lerp(c[enums.ImGuiCol_HeaderActive], c[enums.ImGuiCol_TitleBgActive], 0.60)
+    c[enums.ImGuiCol_TabSelectedOverline] = c[enums.ImGuiCol_HeaderActive]
+    c[enums.ImGuiCol_TabDimmed] = color_lerp(c[enums.ImGuiCol_Tab], c[enums.ImGuiCol_TitleBg], 0.80)
+    c[enums.ImGuiCol_TabDimmedSelected] = color_lerp(c[enums.ImGuiCol_TabSelected], c[enums.ImGuiCol_TitleBg], 0.40)
+    c[enums.ImGuiCol_TabDimmedSelectedOverline] = vec4(0.53, 0.53, 0.87, 0.00)
+    c[enums.ImGuiCol_PlotLines] = vec4(1.00, 1.00, 1.00, 1.00)
+    c[enums.ImGuiCol_PlotLinesHovered] = vec4(0.90, 0.70, 0.00, 1.00)
+    c[enums.ImGuiCol_PlotHistogram] = vec4(0.90, 0.70, 0.00, 1.00)
+    c[enums.ImGuiCol_PlotHistogramHovered] = vec4(1.00, 0.60, 0.00, 1.00)
+    c[enums.ImGuiCol_TableHeaderBg] = vec4(0.27, 0.27, 0.38, 1.00)
+    c[enums.ImGuiCol_TableBorderStrong] = vec4(0.31, 0.31, 0.45, 1.00)
+    c[enums.ImGuiCol_TableBorderLight] = vec4(0.26, 0.26, 0.28, 1.00)
+    c[enums.ImGuiCol_TableRowBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_TableRowBgAlt] = vec4(1.00, 1.00, 1.00, 0.07)
+    c[enums.ImGuiCol_TextLink] = c[enums.ImGuiCol_HeaderActive]
+    c[enums.ImGuiCol_TextSelectedBg] = vec4(0.00, 0.00, 1.00, 0.35)
+    c[enums.ImGuiCol_TreeLines] = c[enums.ImGuiCol_Border]
+    c[enums.ImGuiCol_DragDropTarget] = vec4(1.00, 1.00, 0.00, 0.90)
+    c[enums.ImGuiCol_DragDropTargetBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_UnsavedMarker] = vec4(0.90, 0.90, 0.90, 1.00)
+    c[enums.ImGuiCol_NavCursor] = c[enums.ImGuiCol_HeaderHovered]
+    c[enums.ImGuiCol_NavWindowingHighlight] = vec4(1.00, 1.00, 1.00, 0.70)
+    c[enums.ImGuiCol_NavWindowingDimBg] = vec4(0.80, 0.80, 0.80, 0.20)
+    c[enums.ImGuiCol_ModalWindowDimBg] = vec4(0.20, 0.20, 0.20, 0.35)
+    return st
+
+# Exact Dear ImGui v1.92.9b StyleColorsLight (all 61 entries)
+pub fn style_light() -> map:
+    let st = base_style()
+    let c = st["colors"]
+    c[enums.ImGuiCol_Text] = vec4(0.00, 0.00, 0.00, 1.00)
+    c[enums.ImGuiCol_TextDisabled] = vec4(0.60, 0.60, 0.60, 1.00)
+    c[enums.ImGuiCol_WindowBg] = vec4(0.94, 0.94, 0.94, 1.00)
+    c[enums.ImGuiCol_ChildBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_PopupBg] = vec4(1.00, 1.00, 1.00, 0.98)
+    c[enums.ImGuiCol_Border] = vec4(0.00, 0.00, 0.00, 0.30)
+    c[enums.ImGuiCol_BorderShadow] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_FrameBg] = vec4(1.00, 1.00, 1.00, 1.00)
+    c[enums.ImGuiCol_FrameBgHovered] = vec4(0.26, 0.59, 0.98, 0.40)
+    c[enums.ImGuiCol_FrameBgActive] = vec4(0.26, 0.59, 0.98, 0.67)
+    c[enums.ImGuiCol_TitleBg] = vec4(0.96, 0.96, 0.96, 1.00)
+    c[enums.ImGuiCol_TitleBgActive] = vec4(0.82, 0.82, 0.82, 1.00)
+    c[enums.ImGuiCol_TitleBgCollapsed] = vec4(1.00, 1.00, 1.00, 0.51)
+    c[enums.ImGuiCol_MenuBarBg] = vec4(0.86, 0.86, 0.86, 1.00)
+    c[enums.ImGuiCol_ScrollbarBg] = vec4(0.98, 0.98, 0.98, 0.53)
+    c[enums.ImGuiCol_ScrollbarGrab] = vec4(0.69, 0.69, 0.69, 0.80)
+    c[enums.ImGuiCol_ScrollbarGrabHovered] = vec4(0.49, 0.49, 0.49, 0.80)
+    c[enums.ImGuiCol_ScrollbarGrabActive] = vec4(0.49, 0.49, 0.49, 1.00)
+    c[enums.ImGuiCol_CheckMark] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_CheckboxSelectedBg] = vec4(0.95, 0.97, 1.00, 1.00)
+    c[enums.ImGuiCol_SliderGrab] = vec4(0.26, 0.59, 0.98, 0.78)
+    c[enums.ImGuiCol_SliderGrabActive] = vec4(0.46, 0.54, 0.80, 0.60)
+    c[enums.ImGuiCol_Button] = vec4(0.26, 0.59, 0.98, 0.40)
+    c[enums.ImGuiCol_ButtonHovered] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_ButtonActive] = vec4(0.06, 0.53, 0.98, 1.00)
+    c[enums.ImGuiCol_Header] = vec4(0.26, 0.59, 0.98, 0.31)
+    c[enums.ImGuiCol_HeaderHovered] = vec4(0.26, 0.59, 0.98, 0.80)
+    c[enums.ImGuiCol_HeaderActive] = vec4(0.26, 0.59, 0.98, 1.00)
+    c[enums.ImGuiCol_Separator] = vec4(0.39, 0.39, 0.39, 0.62)
+    c[enums.ImGuiCol_SeparatorHovered] = vec4(0.14, 0.44, 0.80, 0.78)
+    c[enums.ImGuiCol_SeparatorActive] = vec4(0.14, 0.44, 0.80, 1.00)
+    c[enums.ImGuiCol_ResizeGrip] = vec4(0.35, 0.35, 0.35, 0.17)
+    c[enums.ImGuiCol_ResizeGripHovered] = vec4(0.26, 0.59, 0.98, 0.67)
+    c[enums.ImGuiCol_ResizeGripActive] = vec4(0.26, 0.59, 0.98, 0.95)
+    c[enums.ImGuiCol_InputTextCursor] = c[enums.ImGuiCol_Text]
+    c[enums.ImGuiCol_TabHovered] = c[enums.ImGuiCol_HeaderHovered]
+    c[enums.ImGuiCol_Tab] = color_lerp(c[enums.ImGuiCol_Header], c[enums.ImGuiCol_TitleBgActive], 0.90)
+    c[enums.ImGuiCol_TabSelected] = color_lerp(c[enums.ImGuiCol_HeaderActive], c[enums.ImGuiCol_TitleBgActive], 0.60)
+    c[enums.ImGuiCol_TabSelectedOverline] = c[enums.ImGuiCol_HeaderActive]
+    c[enums.ImGuiCol_TabDimmed] = color_lerp(c[enums.ImGuiCol_Tab], c[enums.ImGuiCol_TitleBg], 0.80)
+    c[enums.ImGuiCol_TabDimmedSelected] = color_lerp(c[enums.ImGuiCol_TabSelected], c[enums.ImGuiCol_TitleBg], 0.40)
+    c[enums.ImGuiCol_TabDimmedSelectedOverline] = vec4(0.26, 0.59, 1.00, 0.00)
+    c[enums.ImGuiCol_PlotLines] = vec4(0.39, 0.39, 0.39, 1.00)
+    c[enums.ImGuiCol_PlotLinesHovered] = vec4(1.00, 0.43, 0.35, 1.00)
+    c[enums.ImGuiCol_PlotHistogram] = vec4(0.90, 0.70, 0.00, 1.00)
+    c[enums.ImGuiCol_PlotHistogramHovered] = vec4(1.00, 0.45, 0.00, 1.00)
+    c[enums.ImGuiCol_TableHeaderBg] = vec4(0.78, 0.87, 0.98, 1.00)
+    c[enums.ImGuiCol_TableBorderStrong] = vec4(0.57, 0.57, 0.64, 1.00)
+    c[enums.ImGuiCol_TableBorderLight] = vec4(0.68, 0.68, 0.74, 1.00)
+    c[enums.ImGuiCol_TableRowBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_TableRowBgAlt] = vec4(0.30, 0.30, 0.30, 0.09)
+    c[enums.ImGuiCol_TextLink] = c[enums.ImGuiCol_HeaderActive]
+    c[enums.ImGuiCol_TextSelectedBg] = vec4(0.26, 0.59, 0.98, 0.35)
+    c[enums.ImGuiCol_TreeLines] = c[enums.ImGuiCol_Border]
+    c[enums.ImGuiCol_DragDropTarget] = vec4(0.26, 0.59, 0.98, 0.95)
+    c[enums.ImGuiCol_DragDropTargetBg] = vec4(0.00, 0.00, 0.00, 0.00)
+    c[enums.ImGuiCol_UnsavedMarker] = vec4(0.00, 0.00, 0.00, 1.00)
+    c[enums.ImGuiCol_NavCursor] = c[enums.ImGuiCol_HeaderHovered]
+    c[enums.ImGuiCol_NavWindowingHighlight] = vec4(0.70, 0.70, 0.70, 0.70)
+    c[enums.ImGuiCol_NavWindowingDimBg] = vec4(0.20, 0.20, 0.20, 0.20)
+    c[enums.ImGuiCol_ModalWindowDimBg] = vec4(0.20, 0.20, 0.20, 0.35)
     return st
 
 pub fn format_float(v, precision: i64) -> str:

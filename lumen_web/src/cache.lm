@@ -1,0 +1,148 @@
+# Pluggable cache & session storage providers:
+# Bounded in-memory TTL cache, SQLite persistent cache, and SQLite persistent session store.
+
+import json
+import sqlite
+import uuid
+
+# --- Bounded In-Memory TTL Cache ---
+pub fn memory_cache_new(max_entries: i64) -> map:
+    let cap = max_entries
+    if cap < 1:
+        cap = 1024
+    return {
+        "kind": "memory",
+        "max_entries": cap,
+        "entries": {},
+        "order": [],
+    }
+
+pub fn cache_prune(store: map, now_sec: i64) -> i64:
+    if store["kind"] == "sqlite":
+        let db = store["db"]
+        sqlite.exec_params(db, "DELETE FROM lw_cache WHERE expires_at > 0 AND expires_at <= ?", [now_sec])
+        return 0
+    let removed = 0
+    let kept = []
+    for k in store["order"]:
+        if store["entries"].has(k):
+            let rec = store["entries"][k]
+            if rec["expires_at"] > 0 and rec["expires_at"] <= now_sec:
+                store["entries"].remove(k)
+                removed = removed + 1
+            else:
+                kept.push(k)
+    store["order"] = kept
+    return removed
+
+pub fn cache_get(store: map, key: str, now_sec: i64):
+    if store["kind"] == "sqlite":
+        let rows = sqlite.query_params(store["db"], "SELECT val, expires_at FROM lw_cache WHERE k = ?", [key])
+        if len(rows) == 0:
+            return nil
+        let row = rows[0]
+        let exp = int(row["expires_at"])
+        if exp > 0 and exp <= now_sec:
+            sqlite.exec_params(store["db"], "DELETE FROM lw_cache WHERE k = ?", [key])
+            return nil
+        return json.parse(str(row["val"]))
+    if not store["entries"].has(key):
+        return nil
+    let rec = store["entries"][key]
+    if rec["expires_at"] > 0 and rec["expires_at"] <= now_sec:
+        store["entries"].remove(key)
+        return nil
+    return rec["val"]
+
+pub fn cache_set(store: map, key: str, val, ttl_sec: i64, now_sec: i64):
+    let exp = 0
+    if ttl_sec > 0:
+        exp = now_sec + ttl_sec
+    if store["kind"] == "sqlite":
+        let enc = json.stringify(val)
+        sqlite.exec_params(store["db"], "INSERT OR REPLACE INTO lw_cache(k, val, expires_at) VALUES (?, ?, ?)", [key, enc, exp])
+        return
+    if not store["entries"].has(key):
+        if len(store["order"]) >= store["max_entries"]:
+            let old_k = store["order"][0]
+            let next_ord = []
+            for i in 1..len(store["order"]):
+                next_ord.push(store["order"][i])
+            store["order"] = next_ord
+            if store["entries"].has(old_k):
+                store["entries"].remove(old_k)
+        store["order"].push(key)
+    store["entries"][key] = {"val": val, "expires_at": exp}
+
+pub fn cache_del(store: map, key: str):
+    if store["kind"] == "sqlite":
+        sqlite.exec_params(store["db"], "DELETE FROM lw_cache WHERE k = ?", [key])
+        return
+    if store["entries"].has(key):
+        store["entries"].remove(key)
+
+pub fn cache_clear(store: map):
+    if store["kind"] == "sqlite":
+        sqlite.exec(store["db"], "DELETE FROM lw_cache")
+        return
+    store["entries"] = {}
+    store["order"] = []
+
+# --- SQLite Persistent Cache ---
+pub fn sqlite_cache_new(db_path: str) -> map:
+    if not sqlite.available():
+        raise "lumen_web: sqlite runtime library not available"
+    let db = sqlite.open(db_path)
+    if not sqlite.exec(db, "CREATE TABLE IF NOT EXISTS lw_cache(k TEXT PRIMARY KEY, val TEXT NOT NULL, expires_at INTEGER NOT NULL)"):
+        let msg = sqlite.error(db)
+        sqlite.close(db)
+        raise "lumen_web: sqlite_cache init failed: " + msg
+    return {"kind": "sqlite", "db": db}
+
+pub fn sqlite_cache_close(store: map):
+    if store["kind"] == "sqlite" and store["db"] != nil:
+        sqlite.close(store["db"])
+        store["db"] = nil
+
+# --- SQLite Persistent Session Store ---
+pub fn sqlite_session_store_new(db_path: str) -> map:
+    if not sqlite.available():
+        raise "lumen_web: sqlite runtime library not available"
+    let db = sqlite.open(db_path)
+    if not sqlite.exec(db, "CREATE TABLE IF NOT EXISTS lw_sessions(sid TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL)"):
+        let msg = sqlite.error(db)
+        sqlite.close(db)
+        raise "lumen_web: sqlite_session_store init failed: " + msg
+    return {"kind": "sqlite_session", "db": db}
+
+pub fn sqlite_session_create(store: map, data: map, ttl_sec: i64, now_sec: i64) -> str:
+    let sid = uuid.v4()
+    sqlite.exec_params(store["db"], "INSERT INTO lw_sessions(sid, data, expires_at) VALUES (?, ?, ?)", [sid, json.stringify(data), now_sec + ttl_sec])
+    return sid
+
+pub fn sqlite_session_get(store: map, sid: str, now_sec: i64):
+    let rows = sqlite.query_params(store["db"], "SELECT data, expires_at FROM lw_sessions WHERE sid = ?", [sid])
+    if len(rows) == 0:
+        return nil
+    let row = rows[0]
+    if now_sec > int(row["expires_at"]):
+        sqlite.exec_params(store["db"], "DELETE FROM lw_sessions WHERE sid = ?", [sid])
+        return nil
+    return json.parse(str(row["data"]))
+
+pub fn sqlite_session_renew(store: map, sid: str, ttl_sec: i64, now_sec: i64) -> bool:
+    let rows = sqlite.query_params(store["db"], "SELECT sid FROM lw_sessions WHERE sid = ?", [sid])
+    if len(rows) == 0:
+        return false
+    return sqlite.exec_params(store["db"], "UPDATE lw_sessions SET expires_at = ? WHERE sid = ?", [now_sec + ttl_sec, sid])
+
+pub fn sqlite_session_destroy(store: map, sid: str):
+    sqlite.exec_params(store["db"], "DELETE FROM lw_sessions WHERE sid = ?", [sid])
+
+pub fn sqlite_session_prune(store: map, now_sec: i64):
+    sqlite.exec_params(store["db"], "DELETE FROM lw_sessions WHERE expires_at <= ?", [now_sec])
+
+pub fn sqlite_session_close(store: map):
+    if store["db"] != nil:
+        sqlite.close(store["db"])
+        store["db"] = nil

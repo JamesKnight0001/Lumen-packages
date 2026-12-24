@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About — Lumen Web Starter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>Lumen Web Starter</span>
+    </div>
+    <nav class="nav">
+      <a href="/">Tasks</a>
+      <a class="active" href="/about">About</a>
+      <a href="/docs">OpenAPI Docs</a>
+      <a href="/api/info">JSON Info</a>
+      <a href="/health">Health</a>
+      <a href="/metrics">Metrics</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h1>How This Example Works</h1>
+      <p class="subtitle">Everything is served by a single zero-dependency Lumen program: <code>examples/website_app.lm</code>.</p>
+      <div class="arch-grid">
+        <div class="arch-box">
+          <h3>Static Website</h3>
+          <p><code>examples/website/</code> is served via <code>web.static_handler</code> with MIME detection, ETag/<code>304</code> caching, HTTP Range support, and directory-traversal protection.</p>
+        </div>
+        <div class="arch-box">
+          <h3>Validated REST API</h3>
+          <p><code>/api/info</code> and <code>/api/items</code> return structured JSON. <code>POST /api/items</code> enforces schema validation via <code>web.mw_validate</code> and returns <code>422</code> on invalid input.</p>
+        </div>
+        <div class="arch-box">
+          <h3>Docs &amp; Observability</h3>
+          <p><code>/openapi.json</code> and <code>/docs</code> are generated from the router. <code>/health</code>, <code>/ready</code>, <code>/live</code>, and <code>/metrics</code> expose probes and Prometheus histograms.</p>
+        </div>
+      </div>
+      <div class="actions">
+        <a class="btn-primary link-btn" href="/">Back to Task Board</a>
+        <a class="btn-ghost link-btn" href="/docs">Open API Docs</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

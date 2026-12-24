@@ -1,0 +1,324 @@
+# Pure Lumen Dear ImGui v1.92.9b Example: Notes App
+# Features: menu bar, theme switcher, search/tag/pinned filters, split sidebar + editor,
+# accent color bar, multiline editor with undo/redo/clipboard, delete confirmation modal,
+# and live line/word/character counts.
+# Run: lumen run examples\notes_app.lm
+
+import imgui as ig
+
+fn tag_filters() -> list:
+    return ["All", "Work", "Personal", "Ideas", "Todo"]
+
+fn note_tags() -> list:
+    return ["Work", "Personal", "Ideas", "Todo"]
+
+fn make_note(id: i64, title: str, tag_idx: i64, pinned: bool, col: map, body: str) -> map:
+    return {
+        "id": id,
+        "title": title,
+        "tag_idx": tag_idx,
+        "pinned": pinned,
+        "color": col,
+        "body": body,
+    }
+
+fn create_initial_state() -> map:
+    let notes = [
+        make_note(
+            1,
+            "Welcome to Lumen Notes",
+            1,
+            true,
+            ig.ImVec4(0.26, 0.59, 0.98, 1.0),
+            "This notes app is built in pure Lumen\nusing the 1:1 Dear ImGui v1.92.9b port.\n\nTry:\n- Search and filter by tag or pinned\n- Edit title, tag, and accent color\n- Ctrl+A / C / V / X / Z / Y in the editor\n- Theme menu: Dark, Light, Classic"
+        ),
+        make_note(
+            2,
+            "Release Checklist",
+            3,
+            true,
+            ig.ImVec4(0.95, 0.62, 0.18, 1.0),
+            "[x] Verify all 19 packages\n[x] Add Win32 + OpenGL3 cffi backends\n[x] Ship ShowDemoWindow\n[ ] Add notes & dashboard examples\n[ ] Review README docs"
+        ),
+        make_note(
+            3,
+            "Architecture Ideas",
+            2,
+            false,
+            ig.ImVec4(0.35, 0.80, 0.45, 1.0),
+            "Ideas for future packages:\n- SQLite query explorer\n- Shader preview pane\n- Markdown live side-by-side preview\n- CSV/table inspector with sorting"
+        ),
+        make_note(
+            4,
+            "Sprint Notes",
+            0,
+            false,
+            ig.ImVec4(0.76, 0.45, 0.92, 1.0),
+            "Sync topics:\n1. Dynamic cffi.dlopen works across all\n   4 backends without extra linker flags.\n2. Software renderer outputs BMP & PNG\n   for deterministic headless tests."
+        ),
+    ]
+    return {
+        "notes": notes,
+        "next_id": 5,
+        "selected_id": 1,
+        "search": "",
+        "filter_tag": 0,
+        "pinned_only": false,
+        "theme_idx": 0,
+        "running": true,
+        "pending_delete": false,
+    }
+
+fn count_words(text: str) -> i64:
+    if len(text) == 0:
+        return 0
+    let parts = text.replace("\n", " ").replace("\t", " ").split(" ")
+    let n = 0
+    for p in parts:
+        if len(p) > 0:
+            n = n + 1
+    return n
+
+fn count_lines(text: str) -> i64:
+    if len(text) == 0:
+        return 1
+    return len(text.split("\n"))
+
+fn find_note_index(notes: list, note_id: i64) -> i64:
+    for i in 0..len(notes):
+        if notes[i]["id"] == note_id:
+            return i
+    return -1
+
+fn matches_filter(note: map, search: str, filter_tag: i64, pinned_only: bool) -> bool:
+    if pinned_only and not note["pinned"]:
+        return false
+    if filter_tag > 0 and note["tag_idx"] != (filter_tag - 1):
+        return false
+    let q = search.trim().lower()
+    if len(q) > 0:
+        let hay = (note["title"] + " " + note["body"]).lower()
+        if not hay.contains(q):
+            return false
+    return true
+
+fn add_new_note(state: map):
+    let nid = state["next_id"]
+    state["next_id"] = nid + 1
+    let n = make_note(nid, "Untitled Note " + str(nid), 1, false, ig.ImVec4(0.26, 0.59, 0.98, 1.0), "")
+    state["notes"].push(n)
+    state["selected_id"] = nid
+
+fn duplicate_selected(state: map):
+    let idx = find_note_index(state["notes"], state["selected_id"])
+    if idx < 0:
+        return
+    let src = state["notes"][idx]
+    let nid = state["next_id"]
+    state["next_id"] = nid + 1
+    let col = ig.ImVec4(src["color"]["x"], src["color"]["y"], src["color"]["z"], 1.0)
+    let copy = make_note(nid, src["title"] + " (Copy)", src["tag_idx"], src["pinned"], col, src["body"])
+    state["notes"].push(copy)
+    state["selected_id"] = nid
+
+fn delete_selected(state: map):
+    let idx = find_note_index(state["notes"], state["selected_id"])
+    if idx < 0:
+        return
+    let next_notes = []
+    for i in 0..len(state["notes"]):
+        if i != idx:
+            next_notes.push(state["notes"][i])
+    state["notes"] = next_notes
+    if len(next_notes) > 0:
+        state["selected_id"] = next_notes[0]["id"]
+    else:
+        state["selected_id"] = -1
+
+fn apply_theme(ctx: map, theme_idx: i64):
+    if theme_idx == 0:
+        ig.set_style(ctx, ig.StyleColorsDark())
+    elif theme_idx == 1:
+        ig.set_style(ctx, ig.StyleColorsLight())
+    else:
+        ig.set_style(ctx, ig.StyleColorsClassic())
+
+fn draw_notes_ui(ctx: map, state: map):
+    let io = ig.GetIO(ctx)
+    let ds = io["DisplaySize"]
+    let wflags = ig.ImGuiWindowFlags_MenuBar | ig.ImGuiWindowFlags_NoResize | ig.ImGuiWindowFlags_NoMove | ig.ImGuiWindowFlags_NoCollapse
+    ig.SetNextWindowPos(ctx, 0, 0, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, ds["x"], ds["y"], ig.ImGuiCond_Always)
+
+    if ig.Begin(ctx, "Lumen Notes", wflags):
+        if ig.BeginMenuBar(ctx):
+            if ig.BeginMenu(ctx, "File"):
+                if ig.MenuItem(ctx, "New Note", "Ctrl+N", false):
+                    add_new_note(state)
+                if ig.MenuItem(ctx, "Duplicate", "", false):
+                    duplicate_selected(state)
+                if ig.MenuItem(ctx, "Delete Note", "Del", false):
+                    if find_note_index(state["notes"], state["selected_id"]) >= 0:
+                        state["pending_delete"] = true
+                if ig.MenuItem(ctx, "Quit", "Alt+F4", false):
+                    state["running"] = false
+                ig.EndMenu(ctx)
+            if ig.BeginMenu(ctx, "Theme"):
+                if ig.MenuItem(ctx, "Dark", "", state["theme_idx"] == 0):
+                    state["theme_idx"] = 0
+                    apply_theme(ctx, 0)
+                if ig.MenuItem(ctx, "Light", "", state["theme_idx"] == 1):
+                    state["theme_idx"] = 1
+                    apply_theme(ctx, 1)
+                if ig.MenuItem(ctx, "Classic", "", state["theme_idx"] == 2):
+                    state["theme_idx"] = 2
+                    apply_theme(ctx, 2)
+                ig.EndMenu(ctx)
+            ig.EndMenuBar(ctx)
+
+        # Toolbar row
+        if ig.Button(ctx, "+ New", 74, 0):
+            add_new_note(state)
+        ig.SameLine(ctx, 0.0, 8.0)
+        if ig.Button(ctx, "Delete", 74, 0):
+            if find_note_index(state["notes"], state["selected_id"]) >= 0:
+                state["pending_delete"] = true
+        ig.SameLine(ctx, 0.0, 14.0)
+        ig.PushItemWidth(ctx, 200.0)
+        let sr = ig.InputText(ctx, "Search", state["search"], 128, 0)
+        state["search"] = sr["value"]
+        ig.PopItemWidth(ctx)
+        ig.SameLine(ctx, 0.0, 14.0)
+        ig.PushItemWidth(ctx, 110.0)
+        let tf = ig.Combo(ctx, "Tag", state["filter_tag"], tag_filters())
+        state["filter_tag"] = tf["index"]
+        ig.PopItemWidth(ctx)
+        ig.SameLine(ctx, 0.0, 14.0)
+        let po = ig.Checkbox(ctx, "Pinned only", state["pinned_only"])
+        state["pinned_only"] = po["value"]
+
+        if state["pending_delete"]:
+            ig.OpenPopup(ctx, "Delete Note?")
+            state["pending_delete"] = false
+
+        if ig.BeginPopupModal(ctx, "Delete Note?", ig.ImGuiWindowFlags_AlwaysAutoResize):
+            ig.Text(ctx, "Delete the selected note permanently?")
+            ig.Spacing(ctx)
+            if ig.Button(ctx, "Confirm Delete", 120, 0):
+                delete_selected(state)
+                ig.CloseCurrentPopup(ctx)
+            ig.SameLine(ctx, 0.0, 8.0)
+            if ig.Button(ctx, "Cancel", 80, 0):
+                ig.CloseCurrentPopup(ctx)
+            ig.EndPopup(ctx)
+
+        ig.Separator(ctx)
+
+        # Split pane layout
+        let body_h = ds["y"] - 92.0
+        if body_h < 120.0:
+            body_h = 120.0
+        let sidebar_w = 240.0
+        let editor_w = ds["x"] - sidebar_w - 30.0
+        if editor_w < 200.0:
+            editor_w = 200.0
+
+        # Left sidebar: matching note list (pinned first)
+        if ig.BeginChild(ctx, "Sidebar", sidebar_w, body_h, true, 0):
+            let matched = []
+            for n in state["notes"]:
+                if n["pinned"] and matches_filter(n, state["search"], state["filter_tag"], state["pinned_only"]):
+                    matched.push(n)
+            for n in state["notes"]:
+                if (not n["pinned"]) and matches_filter(n, state["search"], state["filter_tag"], state["pinned_only"]):
+                    matched.push(n)
+            ig.TextDisabled(ctx, str(len(matched)) + " / " + str(len(state["notes"])) + " notes")
+            ig.Separator(ctx)
+            if len(matched) == 0:
+                ig.TextDisabled(ctx, "No matching notes.")
+            else:
+                let tags = note_tags()
+                for n in matched:
+                    let prefix = "    "
+                    if n["pinned"]:
+                        prefix = "[*] "
+                    let label = prefix + n["title"] + "  [" + tags[n["tag_idx"]] + "]##note_" + str(n["id"])
+                    if ig.Selectable(ctx, label, n["id"] == state["selected_id"]):
+                        state["selected_id"] = n["id"]
+            ig.EndChild(ctx)
+
+        ig.SameLine(ctx, 0.0, 10.0)
+
+        # Right pane: note editor
+        if ig.BeginChild(ctx, "Editor", editor_w, body_h, true, 0):
+            let idx = find_note_index(state["notes"], state["selected_id"])
+            if idx < 0:
+                ig.TextDisabled(ctx, "Select a note or click '+ New' to start writing.")
+            else:
+                let note = state["notes"][idx]
+                let dl = ig.GetWindowDrawList(ctx)
+                let wp = ig.GetWindowPos(ctx)
+                let ws = ig.GetWindowSize(ctx)
+                let accent = ig.ColorConvertFloat4ToU32(note["color"])
+                ig.DrawListAddRectFilled(dl, wp["x"], wp["y"], wp["x"] + ws["x"], wp["y"] + 4.0, accent)
+                ig.Spacing(ctx)
+
+                ig.PushID(ctx, "note_editor_" + str(note["id"]))
+                ig.PushItemWidth(ctx, editor_w - 86.0)
+                let tr = ig.InputText(ctx, "Title", note["title"], 128, 0)
+                note["title"] = tr["value"]
+                ig.PopItemWidth(ctx)
+
+                ig.PushItemWidth(ctx, 130.0)
+                let tg = ig.Combo(ctx, "Tag", note["tag_idx"], note_tags())
+                note["tag_idx"] = tg["index"]
+                ig.PopItemWidth(ctx)
+                ig.SameLine(ctx, 0.0, 16.0)
+                let pn = ig.Checkbox(ctx, "Pinned", note["pinned"])
+                note["pinned"] = pn["value"]
+                ig.SameLine(ctx, 0.0, 16.0)
+                let ce = ig.ColorEdit3(ctx, "Accent", note["color"], ig.ImGuiColorEditFlags_None)
+                note["color"] = ce["color"]
+
+                ig.Separator(ctx)
+
+                let ml_h = body_h - 140.0
+                if ml_h < 100.0:
+                    ml_h = 100.0
+                let br = ig.InputTextMultiline(ctx, "Body", note["body"], 8192, editor_w - 24.0, ml_h, 0)
+                note["body"] = br["value"]
+
+                ig.Separator(ctx)
+                let lines = count_lines(note["body"])
+                let words = count_words(note["body"])
+                let chars = len(note["body"])
+                ig.TextDisabled(ctx, str(lines) + " lines  |  " + str(words) + " words  |  " + str(chars) + " chars")
+                ig.PopID(ctx)
+            ig.EndChild(ctx)
+
+    ig.End(ctx)
+
+fn main():
+    let win = ig.win32_create_window("Lumen Notes — Dear ImGui v1.92.9b", 960, 640)
+    let ctx = ig.CreateContext()
+    let gl = ig.ImGui_ImplOpenGL3_Init(ctx, win["hdc"])
+    let state = create_initial_state()
+
+    while state["running"]:
+        if not ig.ImGui_ImplWin32_ProcessEvents(ctx, win):
+            state["running"] = false
+            break
+        ig.ImGui_ImplOpenGL3_NewFrame(ctx, gl)
+        ig.ImGui_ImplWin32_NewFrame(ctx, win)
+        ig.NewFrame(ctx)
+        draw_notes_ui(ctx, state)
+        let dd = ig.Render(ctx)
+        if state["theme_idx"] == 1:
+            ig.ImGui_ImplOpenGL3_ClearState(gl, 0.92, 0.93, 0.95, 1.0)
+        else:
+            ig.ImGui_ImplOpenGL3_ClearState(gl, 0.08, 0.09, 0.11, 1.0)
+        ig.ImGui_ImplOpenGL3_RenderDrawData(dd, gl)
+        ig.ImGui_ImplOpenGL3_SwapBuffersState(gl)
+
+    ig.ImGui_ImplOpenGL3_Shutdown(gl)
+    ig.ImGui_ImplWin32_Shutdown(ctx, win)

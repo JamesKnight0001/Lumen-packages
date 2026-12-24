@@ -1,0 +1,285 @@
+# Pure-Lumen Win32 platform backend (matching backends/imgui_impl_win32.cpp).
+# Uses dynamic cffi.dlopen / dlsym / call_raw (workaround for Lumen 0.90.0 bug:
+# plan/workbench/packages/bugs/2026-12-24-submodule-extern-dll-not-linked.md).
+# Pre-allocates reusable cbufs and closes DLL handles cleanly on shutdown.
+
+import cffi
+import .enums
+import .context
+
+const CS_HREDRAW = 2
+const CS_VREDRAW = 1
+const CS_OWNDC = 32
+const WS_OVERLAPPEDWINDOW = 0x00CF0000
+const WS_VISIBLE = 0x10000000
+const CW_USEDEFAULT = -2147483648
+const IDC_ARROW = 32512
+const PM_REMOVE = 1
+const WM_QUIT = 18
+const WM_CHAR = 258
+const WM_KEYDOWN = 256
+const WM_KEYUP = 257
+const WM_MOUSEWHEEL = 522
+const WM_LBUTTONDOWN = 513
+const WM_LBUTTONUP = 514
+const WM_RBUTTONDOWN = 516
+const WM_RBUTTONUP = 517
+const WM_MBUTTONDOWN = 519
+const WM_MBUTTONUP = 520
+
+const VK_BACK = 8
+const VK_TAB = 9
+const VK_RETURN = 13
+const VK_SHIFT = 16
+const VK_CONTROL = 17
+const VK_MENU = 18
+const VK_ESCAPE = 27
+const VK_END = 35
+const VK_HOME = 36
+const VK_LEFT = 37
+const VK_UP = 38
+const VK_RIGHT = 39
+const VK_DOWN = 40
+const VK_DELETE = 46
+
+fn req_sym(lib: i64, name: str) -> i64:
+    let sym = cffi.dlsym(lib, name)
+    if sym == 0:
+        raise "imgui: missing Win32 symbol " + name
+    return sym
+
+fn win32_load_api() -> map:
+    let k32 = cffi.dlopen("kernel32.dll")
+    if k32 == 0:
+        raise "imgui: failed to load kernel32.dll"
+    let u32 = cffi.dlopen("user32.dll")
+    if u32 == 0:
+        raise "imgui: failed to load user32.dll"
+    return {
+        "k32": k32,
+        "u32": u32,
+        "GetModuleHandleA": req_sym(k32, "GetModuleHandleA"),
+        "GetProcAddress": req_sym(k32, "GetProcAddress"),
+        "QueryPerformanceCounter": req_sym(k32, "QueryPerformanceCounter"),
+        "QueryPerformanceFrequency": req_sym(k32, "QueryPerformanceFrequency"),
+        "RegisterClassExA": req_sym(u32, "RegisterClassExA"),
+        "CreateWindowExA": req_sym(u32, "CreateWindowExA"),
+        "ShowWindow": req_sym(u32, "ShowWindow"),
+        "UpdateWindow": req_sym(u32, "UpdateWindow"),
+        "PeekMessageA": req_sym(u32, "PeekMessageA"),
+        "TranslateMessage": req_sym(u32, "TranslateMessage"),
+        "DispatchMessageA": req_sym(u32, "DispatchMessageA"),
+        "GetClientRect": req_sym(u32, "GetClientRect"),
+        "GetCursorPos": req_sym(u32, "GetCursorPos"),
+        "ScreenToClient": req_sym(u32, "ScreenToClient"),
+        "IsWindow": req_sym(u32, "IsWindow"),
+        "GetDC": req_sym(u32, "GetDC"),
+        "ReleaseDC": req_sym(u32, "ReleaseDC"),
+        "DestroyWindow": req_sym(u32, "DestroyWindow"),
+        "LoadCursorA": req_sym(u32, "LoadCursorA"),
+        "GetAsyncKeyState": req_sym(u32, "GetAsyncKeyState"),
+    }
+
+fn vk_to_imgui_key(vk: i64) -> i64:
+    if vk == VK_TAB:
+        return enums.ImGuiKey_Tab
+    if vk == VK_LEFT:
+        return enums.ImGuiKey_LeftArrow
+    if vk == VK_RIGHT:
+        return enums.ImGuiKey_RightArrow
+    if vk == VK_UP:
+        return enums.ImGuiKey_UpArrow
+    if vk == VK_DOWN:
+        return enums.ImGuiKey_DownArrow
+    if vk == VK_HOME:
+        return enums.ImGuiKey_Home
+    if vk == VK_END:
+        return enums.ImGuiKey_End
+    if vk == VK_DELETE:
+        return enums.ImGuiKey_Delete
+    if vk == VK_BACK:
+        return enums.ImGuiKey_Backspace
+    if vk == VK_RETURN:
+        return enums.ImGuiKey_Enter
+    if vk == VK_ESCAPE:
+        return enums.ImGuiKey_Escape
+    if vk == VK_CONTROL:
+        return enums.ImGuiKey_LeftCtrl
+    if vk == VK_SHIFT:
+        return enums.ImGuiKey_LeftShift
+    if vk == VK_MENU:
+        return enums.ImGuiKey_LeftAlt
+    if vk == 65:
+        return enums.ImGuiKey_A
+    if vk == 67:
+        return enums.ImGuiKey_C
+    if vk == 86:
+        return enums.ImGuiKey_V
+    if vk == 88:
+        return enums.ImGuiKey_X
+    if vk == 89:
+        return enums.ImGuiKey_Y
+    if vk == 90:
+        return enums.ImGuiKey_Z
+    return 0
+
+fn qpc_now_buf(api: map, b) -> i64:
+    cffi.call_raw(api["QueryPerformanceCounter"], [cffi.addr(b)], 0)
+    return cffi.get_i64(b, 0)
+
+fn qpf_freq_buf(api: map, b) -> i64:
+    cffi.call_raw(api["QueryPerformanceFrequency"], [cffi.addr(b)], 0)
+    return cffi.get_i64(b, 0)
+
+fn win32_close_api(api: map):
+    if api.has("u32") and api["u32"] != 0:
+        cffi.dlclose(api["u32"])
+        api["u32"] = 0
+    if api.has("k32") and api["k32"] != 0:
+        cffi.dlclose(api["k32"])
+        api["k32"] = 0
+
+pub fn win32_create_window(title: str, width: i64, height: i64) -> map:
+    let api = win32_load_api()
+    let hinst = cffi.call_raw(api["GetModuleHandleA"], [0], 0)
+    let u32_name = "user32.dll"
+    let def_wp_name = "DefWindowProcA"
+    let real_u32 = cffi.call_raw(api["GetModuleHandleA"], [cffi.str_ptr(u32_name)], 0)
+    let def_wp = 0
+    if real_u32 != 0:
+        def_wp = cffi.call_raw(api["GetProcAddress"], [real_u32, cffi.str_ptr(def_wp_name)], 0)
+    if def_wp == 0:
+        raise "imgui: failed to resolve DefWindowProcA"
+
+    let cls = "LumenImGuiWin32Class"
+    let wc = cffi.cbuf(80)
+    cffi.set_i32(wc, 0, 80)
+    cffi.set_i32(wc, 4, CS_HREDRAW | CS_VREDRAW | CS_OWNDC)
+    cffi.set_ptr(wc, 8, def_wp)
+    cffi.set_ptr(wc, 24, hinst)
+    let arrow = cffi.call_raw(api["LoadCursorA"], [0, IDC_ARROW], 0)
+    cffi.set_ptr(wc, 40, arrow)
+    cffi.set_ptr(wc, 64, cffi.str_ptr(cls))
+    cffi.call_raw(api["RegisterClassExA"], [cffi.addr(wc)], 0)
+
+    let win_title = title
+    let hwnd = cffi.call_raw(api["CreateWindowExA"], [
+        0, cffi.str_ptr(cls), cffi.str_ptr(win_title),
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+        0, 0, hinst, 0
+    ], 0)
+    if hwnd == 0:
+        raise "imgui: CreateWindowExA failed"
+    let hdc = cffi.call_raw(api["GetDC"], [hwnd], 0)
+    cffi.call_raw(api["ShowWindow"], [hwnd, 5], 0)
+    cffi.call_raw(api["UpdateWindow"], [hwnd], 0)
+    let qpc_buf = cffi.cbuf(8)
+    return {
+        "api": api,
+        "hwnd": hwnd,
+        "hdc": hdc,
+        "qpc_buf": qpc_buf,
+        "freq": qpf_freq_buf(api, qpc_buf),
+        "last_time": qpc_now_buf(api, qpc_buf),
+        "msg_buf": cffi.cbuf(48),
+        "rect_buf": cffi.cbuf(16),
+        "pt_buf": cffi.cbuf(8),
+    }
+
+pub fn impl_win32_init(ctx: map, hwnd: i64) -> map:
+    let _ = ctx
+    let api = win32_load_api()
+    let qpc_buf = cffi.cbuf(8)
+    return {
+        "api": api,
+        "hwnd": hwnd,
+        "qpc_buf": qpc_buf,
+        "freq": qpf_freq_buf(api, qpc_buf),
+        "last_time": qpc_now_buf(api, qpc_buf),
+        "msg_buf": cffi.cbuf(48),
+        "rect_buf": cffi.cbuf(16),
+        "pt_buf": cffi.cbuf(8),
+    }
+
+pub fn impl_win32_process_events(ctx: map, win: map) -> bool:
+    let api = win["api"]
+    let hwnd = win["hwnd"]
+    if cffi.call_raw(api["IsWindow"], [hwnd], 0) == 0:
+        return false
+    let msg = win["msg_buf"]
+    let msg_addr = cffi.addr(msg)
+    let running = true
+    while cffi.call_raw(api["PeekMessageA"], [msg_addr, 0, 0, 0, PM_REMOVE], 0) != 0:
+        let m = cffi.get_i32(msg, 8)
+        let wp = cffi.get_i64(msg, 16)
+        if m == WM_QUIT:
+            running = false
+        elif m == WM_CHAR:
+            context.add_input_char(ctx, wp & 0xFFFF)
+        elif m == WM_KEYDOWN:
+            let k = vk_to_imgui_key(wp & 0xFF)
+            if k != 0:
+                context.add_key_event(ctx, k, true)
+        elif m == WM_KEYUP:
+            let k = vk_to_imgui_key(wp & 0xFF)
+            if k != 0:
+                context.add_key_event(ctx, k, false)
+        elif m == WM_MOUSEWHEEL:
+            let hi = (wp >> 16) & 0xFFFF
+            if hi >= 32768:
+                hi = hi - 65536
+            context.add_mouse_wheel(ctx, 0.0, float(hi) / 120.0)
+        elif m == WM_LBUTTONDOWN:
+            context.add_mouse_button(ctx, 0, true)
+        elif m == WM_LBUTTONUP:
+            context.add_mouse_button(ctx, 0, false)
+        elif m == WM_RBUTTONDOWN:
+            context.add_mouse_button(ctx, 1, true)
+        elif m == WM_RBUTTONUP:
+            context.add_mouse_button(ctx, 1, false)
+        elif m == WM_MBUTTONDOWN:
+            context.add_mouse_button(ctx, 2, true)
+        elif m == WM_MBUTTONUP:
+            context.add_mouse_button(ctx, 2, false)
+        cffi.call_raw(api["TranslateMessage"], [msg_addr], 0)
+        cffi.call_raw(api["DispatchMessageA"], [msg_addr], 0)
+    return running
+
+pub fn impl_win32_new_frame(ctx: map, win: map):
+    let api = win["api"]
+    let hwnd = win["hwnd"]
+    let rb = win["rect_buf"]
+    if cffi.call_raw(api["GetClientRect"], [hwnd, cffi.addr(rb)], 0) != 0:
+        let cw = cffi.get_i32(rb, 8) - cffi.get_i32(rb, 0)
+        let ch = cffi.get_i32(rb, 12) - cffi.get_i32(rb, 4)
+        if cw > 0 and ch > 0:
+            context.set_display_size(ctx, float(cw), float(ch))
+    let now = qpc_now_buf(api, win["qpc_buf"])
+    let freq = win["freq"]
+    if freq > 0:
+        let dt = float(now - win["last_time"]) / float(freq)
+        if dt > 0.0 and dt < 0.25:
+            ctx["delta_time"] = dt
+            ctx["io"]["DeltaTime"] = dt
+    win["last_time"] = now
+    let pt = win["pt_buf"]
+    let pt_addr = cffi.addr(pt)
+    if cffi.call_raw(api["GetCursorPos"], [pt_addr], 0) != 0:
+        cffi.call_raw(api["ScreenToClient"], [hwnd, pt_addr], 0)
+        context.add_mouse_pos(ctx, float(cffi.get_i32(pt, 0)), float(cffi.get_i32(pt, 4)))
+    ctx["io"]["KeyCtrl"] = (cffi.call_raw(api["GetAsyncKeyState"], [VK_CONTROL], 0) & 0x8000) != 0
+    ctx["io"]["KeyShift"] = (cffi.call_raw(api["GetAsyncKeyState"], [VK_SHIFT], 0) & 0x8000) != 0
+    ctx["io"]["KeyAlt"] = (cffi.call_raw(api["GetAsyncKeyState"], [VK_MENU], 0) & 0x8000) != 0
+
+pub fn impl_win32_shutdown(ctx: map, win: map):
+    let _ = ctx
+    let api = win["api"]
+    if win.has("hdc") and win["hdc"] != 0 and api["u32"] != 0:
+        cffi.call_raw(api["ReleaseDC"], [win["hwnd"], win["hdc"]], 0)
+        win["hdc"] = 0
+    if win["hwnd"] != 0 and api["u32"] != 0:
+        if cffi.call_raw(api["IsWindow"], [win["hwnd"]], 0) != 0:
+            cffi.call_raw(api["DestroyWindow"], [win["hwnd"]], 0)
+        win["hwnd"] = 0
+    win32_close_api(api)

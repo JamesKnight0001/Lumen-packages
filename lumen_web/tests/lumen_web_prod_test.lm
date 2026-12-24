@@ -1,0 +1,385 @@
+import bytes
+import compress
+import datetime
+import fs
+import json
+import net
+import os
+import lumen_web as web
+
+fn temp_root() -> str:
+    return fs.temp_dir()
+
+@test
+fn test_config_logging_tracing_and_prometheus():
+    let base = web.config_new("production")
+    assert(base["env"] == "production" and base["max_connections"] == 1024)
+    let cli = web.config_from_cli(["--host=0.0.0.0", "--port=9090", "--hot_reload=false", "--workers=4"])
+    let merged = web.config_merge(base, cli)
+    assert(merged["host"] == "0.0.0.0" and merged["port"] == 9090 and merged["workers"] == 4)
+    let v = web.config_validate(merged)
+    assert(v["ok"])
+    web.config_update(merged, {"port": 9100})
+    assert(merged["port"] == 9100)
+
+    # Config file parsing (JSON / TOML / YAML)
+    let tmp = temp_root() + "/lweb_cfg_" + str(datetime.now_ms())
+    fs.mkdir_all(tmp)
+    let jpath = tmp + "/app.json"
+    fs.write_text(jpath, "{\"name\": \"FromJSON\", \"port\": 7777}")
+    let tpath = tmp + "/app.toml"
+    fs.write_text(tpath, "name = \"FromTOML\"\nport = 8888\n")
+    let ypath = tmp + "/app.yaml"
+    fs.write_text(ypath, "name: FromYAML\nport: 6666\n")
+    assert(web.config_from_file(jpath)["port"] == 7777)
+    assert(web.config_from_file(tpath)["port"] == 8888)
+    assert(web.config_from_file(ypath)["port"] == 6666)
+    fs.remove_all(tmp)
+
+    # Structured logging (json, text, combined)
+    let sink = []
+    let lg_json = web.logger_new("info", "json", sink)
+    web.log_event(lg_json, web.LOG_DEBUG, "ignored", nil)
+    assert(len(sink) == 0)
+    web.log_event(lg_json, web.LOG_INFO, "started", {"port": 8080})
+    assert(len(sink) == 1 and json.parse(sink[0])["msg"] == "started")
+    let lg_comb = web.logger_new("info", "combined", sink)
+    let req = web.request_new("GET", "/hello", {"user-agent": "lweb-test"}, "")
+    req["remote_addr"] = "127.0.0.1"
+    web.log_access(lg_comb, req, web.text(200, "ok"), 12)
+    assert(sink[1].contains("GET /hello") and sink[1].contains("200"))
+
+    # W3C tracing & OpenTelemetry span export
+    let tr = web.tracer_new("svc-test")
+    let parent_hdr = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    let sp = web.trace_start_span(tr, "GET /orders", parent_hdr)
+    web.trace_set_attr(sp, "http.status_code", 200)
+    let tp = web.trace_header(sp)
+    assert(tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-"))
+    web.trace_end_span(sp)
+    let otel = web.otel_export_spans(tr)
+    let spans = otel["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert(len(spans) == 1 and spans[0]["traceId"] == "4bf92f3577b34da6a3ce929d0e0e4736")
+
+    # Prometheus latency histogram + active conns + bytes
+    let m = web.metrics_new()
+    web.metrics_conn_open(m)
+    web.metrics_record(m, "/api", 200, 15, 100, 400)
+    web.metrics_record(m, "/api", 500, 120, 50, 20)
+    let prom = web.prometheus_export(m)
+    assert(prom.contains("lumen_web_active_connections 1"))
+    assert(prom.contains("lumen_web_bytes_in_total 150"))
+    assert(prom.contains("lumen_web_bytes_out_total 420"))
+    assert(prom.contains("lumen_web_request_duration_ms_bucket{le=\"50\"} 1"))
+    web.metrics_conn_close(m)
+    assert(web.prometheus_export(m).contains("lumen_web_active_connections 0"))
+
+@test
+fn test_cache_and_sqlite_sessions():
+    let mc = web.memory_cache_new(2)
+    web.cache_set(mc, "a", {"v": 1}, 60, 1000)
+    web.cache_set(mc, "b", {"v": 2}, 10, 1000)
+    assert(web.cache_get(mc, "a", 1005)["v"] == 1)
+    assert(web.cache_get(mc, "b", 1020) == nil)
+    web.cache_set(mc, "c", {"v": 3}, 60, 1000)
+    web.cache_set(mc, "d", {"v": 4}, 60, 1000) # evicts oldest
+    assert(web.cache_get(mc, "d", 1005)["v"] == 4)
+    assert(web.cache_prune(mc, 2000) >= 1)
+
+    let sc = web.sqlite_cache_new(":memory:")
+    web.cache_set(sc, "k1", {"hello": "sqlite"}, 30, 1000)
+    assert(web.cache_get(sc, "k1", 1010)["hello"] == "sqlite")
+    assert(web.cache_get(sc, "k1", 1050) == nil)
+    web.cache_set(sc, "k2", "persist", 60, 1000)
+    web.cache_del(sc, "k2")
+    assert(web.cache_get(sc, "k2", 1005) == nil)
+    web.sqlite_cache_close(sc)
+
+    let ss = web.sqlite_session_store_new(":memory:")
+    let sid = web.sqlite_session_create(ss, {"uid": 99, "roles": ["editor"]}, 60, 1000)
+    assert(web.sqlite_session_get(ss, sid, 1030)["uid"] == 99)
+    assert(web.sqlite_session_renew(ss, sid, 120, 1050))
+    assert(web.sqlite_session_get(ss, sid, 1100)["uid"] == 99)
+    web.sqlite_session_destroy(ss, sid)
+    assert(web.sqlite_session_get(ss, sid, 1105) == nil)
+    let s2 = web.sqlite_session_create(ss, {"tmp": true}, 5, 1000)
+    web.sqlite_session_prune(ss, 2000)
+    assert(web.sqlite_session_get(ss, s2, 2000) == nil)
+    web.sqlite_session_close(ss)
+
+@test
+fn test_http_dates_xml_pagination_body_and_schema():
+    let d = web.format_http_date(0)
+    assert(d == "Thu, 01 Jan 1970 00:00:00 GMT")
+
+    let req = web.request_new("GET", "/x", {"x-forwarded-for": "203.0.113.5, 10.0.0.1"}, "")
+    req["remote_addr"] = "10.0.0.1"
+    assert(web.resolve_client_ip(req, ["10.0.0.1"]) == "203.0.113.5")
+    assert(web.resolve_client_ip(req, []) == "10.0.0.1")
+
+    assert(web.negotiate_content_type("application/xml;q=0.5, application/json;q=0.9", ["application/xml", "application/json"]) == "application/json")
+    assert(web.negotiate_content_type("text/plain;q=0.9, application/xml;q=0.1", ["application/xml", "text/plain"]) == "text/plain")
+
+    let xml_str = web.xml_stringify("user", {"name": "A&B", "age": 30})
+    assert(xml_str.contains("<name>A&amp;B</name>") and xml_str.contains("<age>30</age>"))
+    let xreq = web.request_new("POST", "/xml", {"content-type": "application/xml"}, xml_str)
+    let xparsed = web.parse_xml_body(xreq)
+    assert(xparsed != nil)
+
+    let pg = web.paginate([1, 2, 3, 4, 5], 2, 2, "/items")
+    assert(pg["total_pages"] == 3 and len(pg["items"]) == 2 and pg["items"][0] == 3)
+    assert(pg["link_header"].contains("rel=\"next\"") and pg["link_header"].contains("rel=\"prev\""))
+
+    let reg = web.serializer_registry_new()
+    let sres = web.serialize_for_request(reg, web.request_new("GET", "/", {"accept": "application/xml"}, ""), 200, {"ok": true})
+    assert(sres["headers"]["content-type"].contains("application/xml") and sres["body"].contains("<ok>true</ok>"))
+
+    assert(web.sanitize_filename("../../evil/dir\\file?.txt") == "file_.txt")
+    let mp_body = "--B\r\nContent-Disposition: form-data; name=\"f1\"; filename=\"../a.txt\"\r\n\r\nhello\r\n--B\r\nContent-Disposition: form-data; name=\"f2\"; filename=\"b.txt\"\r\n\r\nworld\r\n--B--\r\n"
+    let mp_req = web.request_new("POST", "/up", {"content-type": "multipart/form-data; boundary=B"}, mp_body)
+    let mp_limited = false
+    try:
+        web.parse_multipart_ex(mp_req, 1, 1024)
+    catch e:
+        mp_limited = true
+    assert(mp_limited)
+
+    let schema = {
+        "title": {"type": "str", "required": true},
+        "tag": {"type": "str", "default": "general"},
+        "scores": {"type": "list", "items": {"type": "int", "min": 0}},
+    }
+    let vr = web.validate_schema({"title": "hi", "scores": [1, 2]}, schema)
+    assert(vr["ok"] and vr["value"]["tag"] == "general")
+    let vbad = web.validate_schema({"title": "hi", "scores": [1, -5]}, schema)
+    assert(not vbad["ok"])
+    assert(web.validate_response_schema(web.json_resp(200, {"title": "ok", "scores": [5]}), schema)["ok"])
+
+@test
+fn test_auth_pkce_signed_cookies_and_custom_policies():
+    let tok = web.jwt_sign({"sub": "u1", "iss": "lumen", "aud": "web", "nbf": 1000}, "sec", 600, 1000)
+    assert(web.jwt_verify_ex(tok, "sec", {"iss": "lumen", "aud": "web"}, 1100)["sub"] == "u1")
+    assert(web.jwt_verify_ex(tok, "sec", {"iss": "other"}, 1100) == nil)
+    assert(web.jwt_verify_ex(tok, "sec", {"aud": "other"}, 1100) == nil)
+    assert(web.jwt_verify_ex(tok, "sec", nil, 900) == nil) # before nbf
+
+    let signed = web.cookie_sign("sess-123", "hmac-key")
+    assert(web.cookie_verify(signed, "hmac-key") == "sess-123")
+    assert(web.cookie_verify(signed + "x", "hmac-key") == nil)
+    assert(web.cookie_verify(signed, "wrong-key") == nil)
+
+    let ch = web.oauth2_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    assert(len(ch) > 20)
+    let auth_url = web.oauth2_auth_url({
+        "auth_url": "https://auth.example.com/authorize",
+        "client_id": "cli1",
+        "redirect_uri": "http://localhost/cb",
+    }, "st1", "openid profile", ch)
+    assert(auth_url.contains("code_challenge=" + ch) and auth_url.contains("code_challenge_method=S256"))
+
+    let fired = []
+    fn custom_prov(req: map):
+        if req["headers"].has("x-token") and req["headers"]["x-token"] == "ok":
+            return {"sub": "custom", "tier": "pro"}
+        return nil
+    fn on_ok(req: map, u: map):
+        let _ = req
+        fired.push("ok:" + u["sub"])
+    fn on_fail(req: map):
+        let _ = req
+        fired.push("fail")
+    fn pro_only(req: map) -> bool:
+        return req["state"]["user"]["tier"] == "pro"
+    let app = web.app_new(nil)
+    fn h_pro(req: map) -> map:
+        return web.text(200, req["state"]["user"]["sub"])
+    web.get(app, "/pro", h_pro, {"middleware": [web.mw_custom_auth(custom_prov, {"on_auth": on_ok, "on_fail": on_fail}), web.mw_policy(pro_only)]})
+    let tc = web.test_client(app)
+    assert(web.tc_get(tc, "/pro")["status"] == 401)
+    assert(web.tc_get(tc, "/pro", {"x-token": "ok"})["status"] == 200)
+    assert(fired[0] == "fail" and fired[1] == "ok:custom")
+
+@test
+fn test_router_templates_static_middleware_and_lb():
+    let r = web.router_new()
+    let v2 = web.version_group(r, "v2", [])
+    fn h_ok(req: map) -> map:
+        return web.json_resp(200, req["params"])
+    web.add_route(v2, "GET", "/score/:val:float", h_ok, {"summary": "Score", "security": ["bearerAuth"], "request_schema": {"type": "object"}})
+    web.add_route(v2, "GET", "/item/:id:uuid", h_ok, nil)
+    web.add_route(v2, "GET", "/slug/:s:alpha", h_ok, nil)
+    fn cond_beta(req: map) -> bool:
+        return req["headers"].has("x-beta")
+    web.add_route(r, "GET", "/beta", h_ok, {"when": cond_beta})
+    assert(web.match_route(r, "GET", "/api/v2/score/3.14", "")["status"] == 200)
+    assert(web.match_route(r, "GET", "/api/v2/item/550e8400-e29b-41d4-a716-446655440000", "")["status"] == 200)
+    assert(web.match_route(r, "GET", "/api/v2/slug/hello-world", "")["status"] == 200)
+    assert(web.match_route_ex(r, "GET", "/beta", "", web.request_new("GET", "/beta", {}, ""))["status"] == 404)
+    assert(web.match_route_ex(r, "GET", "/beta", "", web.request_new("GET", "/beta", {"x-beta": "1"}, ""))["status"] == 200)
+    let oas = web.generate_openapi(r, "Prod", "2.0")
+    assert(oas["components"].has("securitySchemes"))
+
+    # Templates: elif, loop meta, numeric cmp, custom filter/fn, super()
+    let eng = web.template_engine_new("", false)
+    fn flt_bang(v) -> str:
+        return str(v) + "!"
+    fn fn_add(args: list) -> i64:
+        return int(args[0]) + int(args[1])
+    web.template_register_filter(eng, "bang", flt_bang)
+    web.template_register_fn(eng, "add", fn_add)
+    web.template_register(eng, "b.html", "[{% block m %}BASE{% endblock %}]")
+    let out = web.template_render_str("{% extends \"b.html\" %}{% block m %}{{ super() }}:{% if n > 5 %}hi{% elif n == 5 %}mid{% else %}lo{% endif %}:{% for x in xs %}{{ loop.index }}{{ x | capitalize }}{% if not loop.last %},{% endif %}{% endfor %}:{{ \"ok\" | bang }}:{{ add(2, 3) }}{% endblock %}", {"n": 5, "xs": ["ada", "bob"]}, eng)
+    assert(out == "[BASE:mid:1Ada,2Bob:ok!:5]")
+
+    # Static: suffix range, download, chunks, hybrid VFS+disk, vhost
+    let vfs = web.vfs_new()
+    web.vfs_add(vfs, "/d.txt", "0123456789", "text/plain")
+    let vh = web.vfs_handler(vfs, nil)
+    let rsuf = vh(web.request_new("GET", "/d.txt", {"range": "bytes=-4"}, ""))
+    assert(rsuf["status"] == 206 and bytes.to_str(rsuf["body_bytes"]) == "6789")
+    let tmp = temp_root() + "/lweb_st_" + str(datetime.now_ms())
+    fs.mkdir_all(tmp)
+    let fp = tmp + "/disk.txt"
+    fs.write_text(fp, "from-disk")
+    let dl = web.serve_download(fp, "report.txt", web.request_new("GET", "/dl", {}, ""))
+    assert(dl["status"] == 200 and dl["headers"]["content-disposition"].contains("attachment; filename=\"report.txt\""))
+    assert(len(web.stream_file_chunks(fp, 4)) == 3)
+    let hyb = web.hybrid_static_handler(vfs, tmp, nil)
+    assert(hyb(web.request_new("GET", "/d.txt", {}, ""))["status"] == 200)
+    assert(hyb(web.request_new("GET", "/disk.txt", {}, ""))["status"] == 200)
+    fs.remove_all(tmp)
+
+    # Middleware: compose, when, zstd/gzip/deflate, cache, validate (422)
+    let mc = web.memory_cache_new(64)
+    let hits = [0]
+    let app = web.app_new(nil)
+    fn h_cached(req: map) -> map:
+        let _ = req
+        hits[0] = hits[0] + 1
+        return web.text(200, "payload-" + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    fn h_val(req: map) -> map:
+        let _ = req
+        return web.json_resp(200, {"accepted": true})
+    web.get(app, "/c", h_cached, {"middleware": [web.mw_compress_ex({"min_bytes": 16, "prefer": ["zstd", "gzip", "deflate"]}), web.mw_cache(mc, 60)]})
+    web.post(app, "/v", h_val, {"middleware": [web.mw_validate({"name": {"type": "str", "required": true}})]})
+    let tc = web.test_client(app)
+    let rz = web.tc_get(tc, "/c", {"accept-encoding": "zstd, gzip"})
+    assert(rz["headers"]["content-encoding"] == "gzip" or rz["headers"]["content-encoding"] == "zstd")
+    if rz["headers"]["content-encoding"] == "zstd":
+        assert(bytes.to_str(compress.zstd_decompress(rz["body_bytes"])).starts_with("payload-"))
+    else:
+        assert(bytes.to_str(compress.gunzip(rz["body_bytes"])).starts_with("payload-"))
+    let rz2 = web.tc_get(tc, "/c", {"accept-encoding": "zstd, gzip"})
+    assert(rz2["status"] == 200 and hits[0] == 1)
+    let rg = web.tc_get(tc, "/c", {"accept-encoding": "gzip"})
+    assert(rg["headers"]["content-encoding"] == "gzip")
+    let rd = web.tc_get(tc, "/c", {"accept-encoding": "deflate"})
+    assert(rd["headers"]["content-encoding"] == "deflate")
+    assert(bytes.to_str(compress.inflate(rd["body_bytes"])).starts_with("payload-"))
+    assert(web.tc_post(tc, "/v", "{}")["status"] == 422)
+    assert(web.tc_post(tc, "/v", "{\"name\":\"Ada\"}")["status"] == 200)
+
+    # Load balancer strategies
+    let lb = web.lb_new("round_robin", [{"url": "http://u1"}, {"url": "http://u2"}, {"url": "http://u3"}])
+    assert(web.lb_next(lb) == 0 and web.lb_next(lb) == 1 and web.lb_next(lb) == 2)
+    web.lb_set_health(lb, 1, false)
+    assert(web.lb_next(lb) == 2 and web.lb_next(lb) == 0)
+    let lb_lc = web.lb_new("least_connections", [{"url": "http://a"}, {"url": "http://b"}])
+    let i0 = web.lb_next(lb_lc)
+    let i1 = web.lb_next(lb_lc)
+    assert(i0 != i1)
+    web.lb_release(lb_lc, i0)
+    web.lb_release(lb_lc, i1)
+
+@test
+fn test_ws_deflate_sse_broker_long_poll_and_live_concurrency():
+    # WS subprotocol + permessage-deflate handshake + compressed frame round-trip
+    let hs = web.ws_handshake_response_ex(web.request_new("GET", "/ws", {
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "sec-websocket-protocol": "chat, json",
+        "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+    }, ""), {"subprotocols": ["json", "xml"], "deflate": true})
+    assert(hs["status"] == 101)
+    assert(hs["headers"]["sec-websocket-protocol"] == "json")
+    assert(hs["headers"]["sec-websocket-extensions"].contains("permessage-deflate"))
+
+    let msg_bytes = bytes.from_str("hello compressed websocket payload hello compressed websocket payload")
+    let cf = web.ws_encode_frame_ex(web.WS_TEXT, msg_bytes, true, [1, 2, 3, 4], true, true)
+    let df = web.ws_decode_frame(cf)
+    assert(df["compressed"] and df["text"] == "hello compressed websocket payload hello compressed websocket payload")
+    let f1 = web.ws_decode_frame(web.ws_encode_frame_ex(web.WS_TEXT, bytes.from_str("hel"), false, [], false, false))
+    let f2 = web.ws_decode_frame(web.ws_encode_frame_ex(web.WS_CONT, bytes.from_str("lo"), false, [], false, true))
+    assert(web.ws_reassemble_frames([f1, f2])["text"] == "hello")
+
+    # SSE broker & long polling
+    let broker = web.sse_broker_new()
+    web.sse_subscribe(broker, "news", "s1")
+    web.sse_publish(broker, "news", "alert", "ok")
+    assert(len(web.sse_drain(broker, "news", "s1")) == 1)
+    assert(len(web.sse_drain(broker, "news", "s1")) == 0)
+    let lp = web.long_poll_new()
+    web.long_poll_publish(lp, "jobs", {"id": 7})
+    assert(web.long_poll_take(lp, "jobs")[0]["id"] == 7)
+    assert(len(web.long_poll_take(lp, "jobs")) == 0)
+
+    # Plugins, custom error pages, cookie-jar test_client & lifecycle events
+    let events = []
+    let app = web.app_new(nil)
+    fn my_plugin(a: map, opts: map?):
+        let _ = opts
+        fn h_plug(req: map) -> map:
+            let _ = req
+            let r = web.text(200, "plugged")
+            web.set_cookie(r, "jar", "kept", {"path": "/"})
+            return r
+        web.get(a, "/plug", h_plug)
+    fn h_404(req: map, res: map) -> map:
+        let _ = req
+        let _ = res
+        return web.html(404, "<h1>custom 404</h1>")
+    fn h_echo_jar(req: map) -> map:
+        return web.text(200, req["cookies"]["jar"])
+    fn ev_hook(arg):
+        events.push(str(arg))
+    web.app_plugin(app, my_plugin, nil)
+    web.app_error_page(app, 404, h_404)
+    web.app_on(app, "custom_ev", ev_hook)
+    web.app_emit(app, "custom_ev", "ping")
+    web.get(app, "/jar", h_echo_jar)
+    let tc = web.test_client(app)
+    assert(web.tc_get(tc, "/plug")["body"] == "plugged")
+    assert(web.tc_get(tc, "/jar")["body"] == "kept")
+    assert(web.tc_get(tc, "/missing")["body"] == "<h1>custom 404</h1>")
+    assert(events[0] == "ping")
+
+    # Live loopback TCP: 2 sequential HTTP/1.1 Keep-Alive requests on ONE socket
+    let live = web.app_new(nil)
+    fn h_n(req: map) -> map:
+        return web.text(200, "n=" + str(req["params"]["n"]))
+    web.get(live, "/n/:n:int", h_n)
+    let b = web.server_bind("127.0.0.1", 0)
+    let c1 = net.connect("127.0.0.1", b["port"])
+    net.send(c1, "GET /n/1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\nGET /n/2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    let handled = web.serve_socket_n(live, b["sock"], 2)
+    assert(handled == 2)
+    let resp_ka = net.recv(c1, 4096)
+    net.close(c1)
+    assert(resp_ka.contains("n=1") and resp_ka.contains("n=2"))
+
+    # Live loopback TCP: 2 concurrent clients served by single poll_many loop
+    let ca = net.connect("127.0.0.1", b["port"])
+    let cb = net.connect("127.0.0.1", b["port"])
+    net.send(ca, "GET /n/10 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    net.send(cb, "GET /n/20 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    let handled2 = web.serve_socket_n(live, b["sock"], 2)
+    assert(handled2 == 2)
+    let ra = net.recv(ca, 4096)
+    let rb = net.recv(cb, 4096)
+    net.close(ca)
+    net.close(cb)
+    net.close(b["sock"])
+    assert((ra.contains("n=10") and rb.contains("n=20")) or (ra.contains("n=20") and rb.contains("n=10")))
+
+    # Benchmark sanity check
+    let br = web.bench_route(live, web.request_new("GET", "/n/7", {"host": "bench"}, ""), 100)
+    assert(br["iterations"] == 100 and br["req_per_sec"] > 0.0)

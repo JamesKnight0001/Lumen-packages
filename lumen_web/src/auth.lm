@@ -1,0 +1,301 @@
+# Authentication & authorization:
+# Basic auth, Bearer token, API key, HS256 JWT (HMAC-SHA256 + ct_eq), Sessions, and RBAC.
+
+import bytes
+import crypto
+import http
+import json
+import time
+import uuid
+import .http_proto
+import .cache
+
+fn b64url_encode(data_bytes: list) -> str:
+    let s = bytes.b64_encode(data_bytes)
+    s = s.replace("+", "-").replace("/", "_")
+    while s.ends_with("="):
+        s = s[0:len(s) - 1]
+    return s
+
+fn b64url_decode_str(s: str) -> str:
+    let padded = s.replace("-", "+").replace("_", "/")
+    while (len(padded) % 4) != 0:
+        padded = padded + "="
+    return bytes.b64_decode(padded)
+
+pub fn parse_basic_auth(req: map):
+    if not req["headers"].has("authorization"):
+        return nil
+    let auth = req["headers"]["authorization"]
+    if not auth.starts_with("Basic "):
+        return nil
+    let decoded = bytes.b64_decode(auth[6:len(auth)].trim())
+    let colon = decoded.find(":")
+    if colon < 0:
+        return nil
+    return {"user": decoded[0:colon], "password": decoded[colon + 1:len(decoded)]}
+
+pub fn parse_bearer_token(req: map) -> str:
+    if not req["headers"].has("authorization"):
+        return ""
+    let auth = req["headers"]["authorization"]
+    if not auth.starts_with("Bearer "):
+        return ""
+    return auth[7:len(auth)].trim()
+
+pub fn mw_api_key(valid_keys: list, header_name: str):
+    let hk = header_name.lower()
+    fn handle(req: map, next) -> map:
+        let key = ""
+        if req["headers"].has(hk):
+            key = req["headers"][hk]
+        elif req["query"].has("api_key"):
+            key = req["query"]["api_key"]
+        if len(key) == 0:
+            return http_proto.resp_error(401, "missing API key")
+        let ok = false
+        for vk in valid_keys:
+            if crypto.ct_eq(key, vk):
+                ok = true
+        if not ok:
+            return http_proto.resp_error(403, "invalid API key")
+        req["state"]["api_key"] = key
+        return next(req)
+    return handle
+
+pub fn jwt_sign(payload: map, secret: str, exp_sec: i64, now_sec: i64) -> str:
+    let hdr = {"alg": "HS256", "typ": "JWT"}
+    let claims = {}
+    for k in payload.keys():
+        claims[k] = payload[k]
+    if exp_sec > 0:
+        claims["iat"] = now_sec
+        claims["exp"] = now_sec + exp_sec
+    let h64 = b64url_encode(bytes.from_str(json.stringify(hdr)))
+    let p64 = b64url_encode(bytes.from_str(json.stringify(claims)))
+    let signing_input = h64 + "." + p64
+    let sig_hex = crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str(signing_input))
+    let s64 = b64url_encode(bytes.from_hex(sig_hex))
+    return signing_input + "." + s64
+
+pub fn jwt_verify_ex(token: str, secret: str, opts: map?, now_sec: i64):
+    let parts = token.split(".")
+    if len(parts) != 3:
+        return nil
+    let signing_input = parts[0] + "." + parts[1]
+    let sig_hex = crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str(signing_input))
+    let expected = b64url_encode(bytes.from_hex(sig_hex))
+    if not crypto.ct_eq(parts[2], expected):
+        return nil
+    let hdr_str = b64url_decode_str(parts[0])
+    let hdr = json.parse(hdr_str)
+    if hdr == nil or not hdr.has("alg") or hdr["alg"] != "HS256":
+        return nil
+    let claims_str = b64url_decode_str(parts[1])
+    let claims = json.parse(claims_str)
+    if claims == nil:
+        return nil
+    if claims.has("exp") and now_sec > int(claims["exp"]):
+        return nil
+    if claims.has("nbf") and now_sec < int(claims["nbf"]):
+        return nil
+    if opts != nil:
+        if opts.has("iss"):
+            if not claims.has("iss") or str(claims["iss"]) != str(opts["iss"]):
+                return nil
+        if opts.has("aud"):
+            if not claims.has("aud") or str(claims["aud"]) != str(opts["aud"]):
+                return nil
+    return claims
+
+pub fn jwt_verify(token: str, secret: str, now_sec: i64):
+    return jwt_verify_ex(token, secret, nil, now_sec)
+
+# --- HMAC-signed cookies ---
+pub fn cookie_sign(value: str, secret: str) -> str:
+    let sig = crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str(value))
+    return value + "." + sig
+
+pub fn cookie_verify(signed: str, secret: str):
+    let dot = signed.find(".")
+    if dot <= 0:
+        return nil
+    let last_dot = dot
+    let pos = dot + 1
+    while pos < len(signed):
+        let nxt = signed[pos:len(signed)].find(".")
+        if nxt < 0:
+            break
+        last_dot = pos + nxt
+        pos = last_dot + 1
+    let val = signed[0:last_dot]
+    let sig = signed[last_dot + 1:len(signed)]
+    let expected = crypto.hmac_sha256(bytes.from_str(secret), bytes.from_str(val))
+    if not crypto.ct_eq(sig, expected):
+        return nil
+    return val
+
+# --- OAuth 2.0 / OIDC PKCE helpers ---
+pub fn oauth2_pkce_challenge(code_verifier: str) -> str:
+    let h_hex = crypto.sha256(bytes.from_str(code_verifier))
+    return b64url_encode(bytes.from_hex(h_hex))
+
+pub fn oauth2_auth_url(cfg: map, state: str, scopes: str, code_challenge: str) -> str:
+    let base = str(cfg["auth_url"])
+    let sep = "?"
+    if base.contains("?"):
+        sep = "&"
+    let u = base + sep + "response_type=code"
+    u = u + "&client_id=" + http.url_encode(str(cfg["client_id"]))
+    u = u + "&redirect_uri=" + http.url_encode(str(cfg["redirect_uri"]))
+    u = u + "&scope=" + http.url_encode(scopes)
+    u = u + "&state=" + http.url_encode(state)
+    if len(code_challenge) > 0:
+        u = u + "&code_challenge=" + http.url_encode(code_challenge) + "&code_challenge_method=S256"
+    return u
+
+pub fn oauth2_exchange_code(cfg: map, code: str, code_verifier: str):
+    let body = "grant_type=authorization_code"
+    body = body + "&code=" + http.url_encode(code)
+    body = body + "&client_id=" + http.url_encode(str(cfg["client_id"]))
+    body = body + "&redirect_uri=" + http.url_encode(str(cfg["redirect_uri"]))
+    if cfg.has("client_secret") and len(str(cfg["client_secret"])) > 0:
+        body = body + "&client_secret=" + http.url_encode(str(cfg["client_secret"]))
+    if len(code_verifier) > 0:
+        body = body + "&code_verifier=" + http.url_encode(code_verifier)
+    let resp = http.request_ex("POST", str(cfg["token_url"]), {"content-type": "application/x-www-form-urlencoded"}, body, 5000)
+    if resp == nil or not resp.has("body"):
+        return nil
+    return json.parse(str(resp["body"]))
+
+pub fn mw_jwt_auth(secret: str):
+    fn handle(req: map, next) -> map:
+        let tok = parse_bearer_token(req)
+        if len(tok) == 0:
+            return http_proto.resp_error(401, "missing bearer token")
+        let claims = jwt_verify(tok, secret, time.now() / 1000)
+        if claims == nil:
+            return http_proto.resp_error(401, "invalid or expired JWT")
+        req["state"]["user"] = claims
+        return next(req)
+    return handle
+
+pub fn session_store_new() -> map:
+    return {"sessions": {}}
+
+pub fn session_create(store: map, data: map, ttl_sec: i64, now_sec: i64) -> str:
+    let sid = uuid.v4()
+    store["sessions"][sid] = {"data": data, "expires_at": now_sec + ttl_sec}
+    return sid
+
+pub fn session_get(store: map, sid: str, now_sec: i64):
+    if not store["sessions"].has(sid):
+        return nil
+    let rec = store["sessions"][sid]
+    if now_sec > rec["expires_at"]:
+        store["sessions"].remove(sid)
+        return nil
+    return rec["data"]
+
+pub fn session_renew(store: map, sid: str, ttl_sec: i64, now_sec: i64) -> bool:
+    if store.has("kind") and store["kind"] == "sqlite_session":
+        return cache.sqlite_session_renew(store, sid, ttl_sec, now_sec)
+    if not store["sessions"].has(sid):
+        return false
+    store["sessions"][sid]["expires_at"] = now_sec + ttl_sec
+    return true
+
+pub fn session_prune(store: map, now_sec: i64):
+    if store.has("kind") and store["kind"] == "sqlite_session":
+        cache.sqlite_session_prune(store, now_sec)
+        return
+    let dead = []
+    for k in store["sessions"].keys():
+        if now_sec > store["sessions"][k]["expires_at"]:
+            dead.push(k)
+    for k in dead:
+        store["sessions"].remove(k)
+
+pub fn session_destroy(store: map, sid: str):
+    if store.has("kind") and store["kind"] == "sqlite_session":
+        cache.sqlite_session_destroy(store, sid)
+        return
+    if store["sessions"].has(sid):
+        store["sessions"].remove(sid)
+
+pub fn mw_session_ex(store: map, cookie_name: str, sign_secret: str):
+    fn handle(req: map, next) -> map:
+        if req["cookies"].has(cookie_name):
+            let raw_sid = req["cookies"][cookie_name]
+            let sid = raw_sid
+            if len(sign_secret) > 0:
+                let verified = cookie_verify(raw_sid, sign_secret)
+                if verified == nil:
+                    return next(req)
+                sid = verified
+            let now_s = time.now() / 1000
+            let data = nil
+            if store.has("kind") and store["kind"] == "sqlite_session":
+                data = cache.sqlite_session_get(store, sid, now_s)
+            else:
+                data = session_get(store, sid, now_s)
+            if data != nil:
+                req["state"]["session"] = data
+                req["state"]["session_id"] = sid
+        return next(req)
+    return handle
+
+pub fn mw_session(store: map, cookie_name: str):
+    return mw_session_ex(store, cookie_name, "")
+
+pub fn mw_custom_auth(provider_fn, hooks: map?):
+    fn handle(req: map, next) -> map:
+        let user = provider_fn(req)
+        if user == nil:
+            if hooks != nil:
+                if hooks.has("on_failure"):
+                    hooks["on_failure"](req)
+                elif hooks.has("on_fail"):
+                    hooks["on_fail"](req)
+            return http_proto.resp_error(401, "unauthorized")
+        req["state"]["user"] = user
+        if hooks != nil:
+            if hooks.has("on_success"):
+                hooks["on_success"](req, user)
+            elif hooks.has("on_auth"):
+                hooks["on_auth"](req, user)
+        return next(req)
+    return handle
+
+pub fn mw_policy(policy_fn):
+    fn handle(req: map, next) -> map:
+        if not policy_fn(req):
+            return http_proto.resp_error(403, "policy denied")
+        return next(req)
+    return handle
+
+pub fn mw_require_role(role: str):
+    fn handle(req: map, next) -> map:
+        if not req["state"].has("user"):
+            return http_proto.resp_error(401, "authentication required")
+        let user = req["state"]["user"]
+        if not user.has("roles"):
+            return http_proto.resp_error(403, "missing role: " + role)
+        for r in user["roles"]:
+            if str(r) == role:
+                return next(req)
+        return http_proto.resp_error(403, "forbidden: requires role " + role)
+    return handle
+
+pub fn mw_require_permission(perm: str):
+    fn handle(req: map, next) -> map:
+        if not req["state"].has("user"):
+            return http_proto.resp_error(401, "authentication required")
+        let user = req["state"]["user"]
+        if not user.has("permissions"):
+            return http_proto.resp_error(403, "missing permission: " + perm)
+        for p in user["permissions"]:
+            if str(p) == perm:
+                return next(req)
+        return http_proto.resp_error(403, "forbidden: requires permission " + perm)
+    return handle

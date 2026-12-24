@@ -1,0 +1,245 @@
+# Structured logging, W3C distributed tracing (OpenTelemetry-compatible export),
+# and Prometheus metrics with latency histograms, active connections, and byte counters.
+
+import crypto
+import datetime
+import json
+import time
+
+pub const LOG_DEBUG = 10
+pub const LOG_INFO = 20
+pub const LOG_WARN = 30
+pub const LOG_ERROR = 40
+
+pub fn log_level_code(name: str) -> i64:
+    let n = name.lower()
+    if n == "debug":
+        return LOG_DEBUG
+    if n == "warn" or n == "warning":
+        return LOG_WARN
+    if n == "error":
+        return LOG_ERROR
+    return LOG_INFO
+
+fn level_name(code: i64) -> str:
+    if code <= LOG_DEBUG:
+        return "debug"
+    if code <= LOG_INFO:
+        return "info"
+    if code <= LOG_WARN:
+        return "warn"
+    return "error"
+
+pub fn logger_new(level_name_str: str, fmt: str, sink: list) -> map:
+    return {
+        "level": log_level_code(level_name_str),
+        "format": fmt.lower(),
+        "sink": sink,
+    }
+
+pub fn log_event(logger: map, level: i64, message: str, fields: map?):
+    if level < logger["level"]:
+        return
+    let ts = datetime.now_utc()
+    let lvl = level_name(level)
+    let rec = {"ts": ts, "level": lvl, "msg": message}
+    if fields != nil:
+        for k in fields.keys():
+            rec[k] = fields[k]
+    if logger["format"] == "json":
+        logger["sink"].push(json.stringify(rec))
+    else:
+        let line = "[" + str(ts) + "] " + lvl.upper() + " " + message
+        if fields != nil:
+            for k in fields.keys():
+                line = line + " " + k + "=" + str(fields[k])
+        logger["sink"].push(line)
+
+pub fn log_access(logger: map, req: map, res: map, latency_ms: i64):
+    if logger["format"] == "combined":
+        let ip = req["remote_addr"]
+        if len(ip) == 0:
+            ip = "-"
+        let ua = "-"
+        if req["headers"].has("user-agent"):
+            ua = req["headers"]["user-agent"]
+        let line = ip + " - - [" + str(datetime.now_utc()) + "] \"" + req["method"] + " " + req["target"] + " " + req["version"] + "\" " + str(res["status"]) + " " + str(len(res["body"])) + " " + str(latency_ms) + "ms \"" + ua + "\""
+        logger["sink"].push(line)
+    else:
+        log_event(logger, LOG_INFO, "http_access", {
+            "method": req["method"],
+            "path": req["path"],
+            "status": res["status"],
+            "ms": latency_ms,
+            "bytes": len(res["body"]),
+        })
+
+pub fn log_error(logger: map, req: map?, err_msg: str):
+    let fields = {"error": err_msg}
+    if req != nil:
+        fields["method"] = req["method"]
+        fields["path"] = req["path"]
+    log_event(logger, LOG_ERROR, "http_error", fields)
+
+# --- W3C Trace Context & OpenTelemetry-compatible spans ---
+fn rand_hex_len(n_bytes: i64) -> str:
+    return crypto.random_hex(n_bytes)
+
+pub fn tracer_new(service_name: str) -> map:
+    return {
+        "service": service_name,
+        "spans": [],
+        "max_spans": 4096,
+    }
+
+pub fn trace_parse_parent(traceparent: str):
+    let parts = traceparent.trim().split("-")
+    if len(parts) != 4:
+        return nil
+    if parts[0] != "00" or len(parts[1]) != 32 or len(parts[2]) != 16:
+        return nil
+    return {
+        "version": parts[0],
+        "trace_id": parts[1],
+        "parent_span_id": parts[2],
+        "flags": parts[3],
+    }
+
+pub fn trace_start_span(tracer: map, name: str, parent_hdr: str) -> map:
+    let parsed = trace_parse_parent(parent_hdr)
+    let trace_id = ""
+    let parent_span_id = ""
+    let flags = "01"
+    if parsed != nil:
+        trace_id = parsed["trace_id"]
+        parent_span_id = parsed["parent_span_id"]
+        flags = parsed["flags"]
+    else:
+        trace_id = rand_hex_len(16)
+    let span = {
+        "name": name,
+        "service": tracer["service"],
+        "trace_id": trace_id,
+        "span_id": rand_hex_len(8),
+        "parent_span_id": parent_span_id,
+        "flags": flags,
+        "start_ns": datetime.monotonic_ns(),
+        "start_ms": time.now(),
+        "end_ns": 0,
+        "duration_ms": 0.0,
+        "attrs": {},
+        "tracer": tracer,
+    }
+    return span
+
+pub fn trace_set_attr(span: map, key: str, val):
+    span["attrs"][key] = val
+
+pub fn trace_header(span: map) -> str:
+    return "00-" + span["trace_id"] + "-" + span["span_id"] + "-" + span["flags"]
+
+pub fn trace_end_span(span: map):
+    let end_ns = datetime.monotonic_ns()
+    span["end_ns"] = end_ns
+    span["duration_ms"] = (end_ns - span["start_ns"]) * 1.0 / 1000000.0
+    let tr = span["tracer"]
+    if len(tr["spans"]) >= tr["max_spans"]:
+        let trimmed = []
+        let half = tr["max_spans"] / 2
+        for i in half..len(tr["spans"]):
+            trimmed.push(tr["spans"][i])
+        tr["spans"] = trimmed
+    tr["spans"].push({
+        "name": span["name"],
+        "traceId": span["trace_id"],
+        "spanId": span["span_id"],
+        "parentSpanId": span["parent_span_id"],
+        "startTimeUnixNano": span["start_ms"] * 1000000,
+        "durationMs": span["duration_ms"],
+        "attributes": span["attrs"],
+        "service": span["service"],
+    })
+
+pub fn otel_export_spans(tracer: map) -> map:
+    return {
+        "resourceSpans": [{
+            "resource": {"attributes": {"service.name": tracer["service"]}},
+            "scopeSpans": [{"scope": {"name": "lumen_web"}, "spans": tracer["spans"]}],
+        }],
+    }
+
+# --- Prometheus Metrics (counters, gauges, latency histograms) ---
+pub fn metrics_new() -> map:
+    return {
+        "requests_total": 0,
+        "errors_total": 0,
+        "active_connections": 0,
+        "bytes_in_total": 0,
+        "bytes_out_total": 0,
+        "by_status": {},
+        "by_route": {},
+        "latency_ms_sum": 0,
+        "latency_count": 0,
+        "buckets_le": [5, 10, 25, 50, 100, 250, 500, 1000, 5000],
+        "bucket_counts": [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+
+pub fn metrics_conn_open(m: map):
+    m["active_connections"] = m["active_connections"] + 1
+
+pub fn metrics_conn_close(m: map):
+    if m["active_connections"] > 0:
+        m["active_connections"] = m["active_connections"] - 1
+
+pub fn metrics_record(m: map, route: str, status: i64, latency_ms: i64, bytes_in: i64, bytes_out: i64):
+    m["requests_total"] = m["requests_total"] + 1
+    m["latency_ms_sum"] = m["latency_ms_sum"] + latency_ms
+    m["latency_count"] = m["latency_count"] + 1
+    m["bytes_in_total"] = m["bytes_in_total"] + bytes_in
+    m["bytes_out_total"] = m["bytes_out_total"] + bytes_out
+    if status >= 500:
+        m["errors_total"] = m["errors_total"] + 1
+    let sk = str(status)
+    if m["by_status"].has(sk):
+        m["by_status"][sk] = m["by_status"][sk] + 1
+    else:
+        m["by_status"][sk] = 1
+    if len(route) > 0:
+        if m["by_route"].has(route):
+            m["by_route"][route] = m["by_route"][route] + 1
+        else:
+            m["by_route"][route] = 1
+    let les = m["buckets_le"]
+    let cnts = m["bucket_counts"]
+    for i in 0..len(les):
+        if latency_ms <= les[i]:
+            cnts[i] = cnts[i] + 1
+
+pub fn prometheus_export(m: map) -> str:
+    let out = "# HELP lumen_web_requests_total Total HTTP requests handled\n"
+    out = out + "# TYPE lumen_web_requests_total counter\n"
+    out = out + "lumen_web_requests_total " + str(m["requests_total"]) + "\n"
+    out = out + "# HELP lumen_web_errors_total Total HTTP 5xx responses\n"
+    out = out + "# TYPE lumen_web_errors_total counter\n"
+    out = out + "lumen_web_errors_total " + str(m["errors_total"]) + "\n"
+    out = out + "# HELP lumen_web_active_connections Currently open TCP connections\n"
+    out = out + "# TYPE lumen_web_active_connections gauge\n"
+    out = out + "lumen_web_active_connections " + str(m["active_connections"]) + "\n"
+    out = out + "# HELP lumen_web_bytes_in_total Total request bytes received\n"
+    out = out + "# TYPE lumen_web_bytes_in_total counter\n"
+    out = out + "lumen_web_bytes_in_total " + str(m["bytes_in_total"]) + "\n"
+    out = out + "# HELP lumen_web_bytes_out_total Total response bytes sent\n"
+    out = out + "# TYPE lumen_web_bytes_out_total counter\n"
+    out = out + "lumen_web_bytes_out_total " + str(m["bytes_out_total"]) + "\n"
+    out = out + "# HELP lumen_web_request_duration_ms Request latency histogram in ms\n"
+    out = out + "# TYPE lumen_web_request_duration_ms histogram\n"
+    let les = m["buckets_le"]
+    let cnts = m["bucket_counts"]
+    for i in 0..len(les):
+        out = out + "lumen_web_request_duration_ms_bucket{le=\"" + str(les[i]) + "\"} " + str(cnts[i]) + "\n"
+    out = out + "lumen_web_request_duration_ms_bucket{le=\"+Inf\"} " + str(m["latency_count"]) + "\n"
+    out = out + "lumen_web_request_duration_ms_sum " + str(m["latency_ms_sum"]) + "\n"
+    out = out + "lumen_web_request_duration_ms_count " + str(m["latency_count"]) + "\n"
+    for sk in m["by_status"].keys():
+        out = out + "lumen_web_responses_total{status=\"" + sk + "\"} " + str(m["by_status"][sk]) + "\n"
+    return out

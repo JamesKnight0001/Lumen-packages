@@ -112,10 +112,10 @@
     {
       "name": "imgui",
       "version": "0.1.0",
-      "description": "Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b with font atlas, widgets, and software BMP/PNG renderer",
+      "description": "Pure Lumen 1:1 Dear ImGui v1.92.9b port: exact PascalCase SDK, DrawList AA/paths/channels, TextEdit, widgets, tables, tabs, plots, ShowDemoWindow, Win32+OpenGL3 cffi backends, software BMP/PNG renderer",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/types.lm", "src/draw.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/render.lm"],
-      "sha256": "d1232c3a4ae9d55c05aa4dc3d4aee0c0f4fa4e5c7739ec570d7cf7964339e488",
+      "files": ["src/lib.lm", "src/enums.lm", "src/types.lm", "src/draw.lm", "src/textedit.lm", "src/proggy_font.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/widgets_extra.lm", "src/tabs.lm", "src/demo_window.lm", "src/backend_win32.lm", "src/backend_opengl3.lm", "src/render.lm"],
+      "sha256": "d8cbec304f75a4e74e4fb10c452475c3ba99699d3624651bf615c3fcd2f836c6",
       "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
     },
     {
@@ -171,6 +171,15 @@
       "files": ["src/lib.lm", "src/bpe.lm", "src/pretok.lm"],
       "sha256": "d41f832a1c3bae0fd06f80135f359a9e16dbc285f39928d01b19ed9cb5757ef5",
       "keywords": ["tiktoken", "bpe", "tokenizer", "llm", "nlp"]
+    },
+    {
+      "name": "lumen_web",
+      "version": "0.2.0",
+      "description": "Production pure-Lumen web framework: concurrent Keep-Alive & multithreaded HTTP/1.1 server, router, OpenAPI, middleware, config/logging/tracing/OTel/Prometheus, memory & SQLite cache/sessions, JWT/OAuth2-PKCE/RBAC, templates, hybrid VFS/static, HTTP client/reverse proxy/load balancer, SSE broker, long polling, and RFC 6455 WebSockets (+ deflate)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/config.lm", "src/logging.lm", "src/cache.lm", "src/http_proto.lm", "src/router.lm", "src/middleware.lm", "src/auth.lm", "src/template.lm", "src/static_files.lm", "src/body.lm", "src/client.lm", "src/ws.lm", "src/server.lm"],
+      "sha256": "4d1e738914820c730cde06d75b5dd5a78f388a097d4cec8042143fc71c9e15fc",
+      "keywords": ["web", "http", "server", "router", "rest", "openapi", "websocket", "templates", "proxy", "oauth2", "prometheus", "otel"]
     }
   ]
 }

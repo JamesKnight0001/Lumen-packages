@@ -1,0 +1,235 @@
+# Configuration management for Lumen Web:
+# environment defaults, TOML/YAML/JSON file loading, env vars, CLI flags, merge, and validation.
+
+import encoding
+import fs
+import json
+import os
+import path
+import thread
+
+pub fn config_new(env_name: str) -> map:
+    let env = env_name.trim().lower()
+    if len(env) == 0:
+        env = "development"
+    let log_level = "info"
+    let hot_reload = false
+    let max_conns = 256
+    let hsts = "max-age=31536000; includeSubDomains"
+    if env == "development":
+        log_level = "debug"
+        hot_reload = true
+        hsts = ""
+    elif env == "testing":
+        log_level = "warn"
+        hot_reload = false
+        hsts = ""
+    elif env == "production":
+        log_level = "info"
+        hot_reload = false
+        max_conns = 1024
+    let cpus = thread.cpu_count()
+    if cpus < 1:
+        cpus = 1
+    return {
+        "name": "Lumen Web App",
+        "env": env,
+        "host": "127.0.0.1",
+        "port": 8080,
+        "workers": cpus,
+        "log_level": log_level,
+        "log_format": "json",
+        "hot_reload": hot_reload,
+        "template_dir": "",
+        "static_dir": "",
+        "max_connections": max_conns,
+        "recv_timeout_ms": 5000,
+        "keep_alive_timeout_ms": 15000,
+        "max_header_bytes": 65536,
+        "max_body_bytes": 10485760,
+        "max_headers": 100,
+        "trusted_proxies": [],
+        "hsts": hsts,
+        "limits": {
+            "max_header_bytes": 65536,
+            "max_body_bytes": 10485760,
+            "max_headers": 100,
+        },
+    }
+
+pub fn config_merge(base: map, over: map) -> map:
+    let out = {}
+    for k in base.keys():
+        out[k] = base[k]
+    for k in over.keys():
+        if k == "limits" and type(over[k]) == "map" and out.has("limits") and type(out["limits"]) == "map":
+            let nl = {}
+            for lk in out["limits"].keys():
+                nl[lk] = out["limits"][lk]
+            for lk in over["limits"].keys():
+                nl[lk] = over["limits"][lk]
+            out["limits"] = nl
+        else:
+            out[k] = over[k]
+    if out.has("max_header_bytes"):
+        out["limits"]["max_header_bytes"] = int(out["max_header_bytes"])
+    if out.has("max_body_bytes"):
+        out["limits"]["max_body_bytes"] = int(out["max_body_bytes"])
+    if out.has("max_headers"):
+        out["limits"]["max_headers"] = int(out["max_headers"])
+    return out
+
+pub fn config_from_file(file_path: str) -> map:
+    if not fs.exists(file_path):
+        raise "lumen_web: config file not found: " + file_path
+    let raw = fs.read_text(file_path)
+    let ext = path.ext(file_path).lower()
+    if ext == ".toml":
+        let parsed = encoding.toml_parse(raw)
+        if type(parsed) != "map":
+            raise "lumen_web: invalid TOML config: " + file_path
+        return parsed
+    if ext == ".yaml" or ext == ".yml":
+        let parsed = encoding.yaml_parse(raw)
+        if type(parsed) != "map":
+            raise "lumen_web: invalid YAML config: " + file_path
+        return parsed
+    if ext == ".json":
+        let parsed = json.parse(raw)
+        if type(parsed) != "map":
+            raise "lumen_web: invalid JSON config: " + file_path
+        return parsed
+    raise "lumen_web: unsupported config format: " + ext
+
+fn env_or_empty(key: str) -> str:
+    let v = os.getenv(key)
+    if v == nil:
+        return ""
+    return str(v)
+
+pub fn config_from_env(prefix: str) -> map:
+    let p = prefix
+    if len(p) > 0 and not p.ends_with("_"):
+        p = p + "_"
+    let out = {}
+    let v_host = env_or_empty(p + "HOST")
+    if len(v_host) > 0:
+        out["host"] = v_host
+    let v_port = env_or_empty(p + "PORT")
+    if len(v_port) > 0:
+        out["port"] = int(v_port)
+    let v_env = env_or_empty(p + "ENV")
+    if len(v_env) > 0:
+        out["env"] = v_env.lower()
+    let v_workers = env_or_empty(p + "WORKERS")
+    if len(v_workers) > 0:
+        out["workers"] = int(v_workers)
+    let v_log = env_or_empty(p + "LOG_LEVEL")
+    if len(v_log) > 0:
+        out["log_level"] = v_log.lower()
+    let v_body = env_or_empty(p + "MAX_BODY_BYTES")
+    if len(v_body) > 0:
+        out["max_body_bytes"] = int(v_body)
+    let v_tmo = env_or_empty(p + "TIMEOUT_MS")
+    if len(v_tmo) > 0:
+        out["recv_timeout_ms"] = int(v_tmo)
+    let v_conns = env_or_empty(p + "MAX_CONNECTIONS")
+    if len(v_conns) > 0:
+        out["max_connections"] = int(v_conns)
+    return out
+
+pub fn config_from_cli(argv: list) -> map:
+    let out = {}
+    let i = 0
+    let n = len(argv)
+    while i < n:
+        let a = str(argv[i])
+        if a == "--host" and i + 1 < n:
+            out["host"] = str(argv[i + 1])
+            i = i + 2
+        elif a == "--port" and i + 1 < n:
+            out["port"] = int(argv[i + 1])
+            i = i + 2
+        elif a == "--env" and i + 1 < n:
+            out["env"] = str(argv[i + 1]).lower()
+            i = i + 2
+        elif a == "--workers" and i + 1 < n:
+            out["workers"] = int(argv[i + 1])
+            i = i + 2
+        elif a == "--log-level" and i + 1 < n:
+            out["log_level"] = str(argv[i + 1]).lower()
+            i = i + 2
+        elif a == "--timeout" and i + 1 < n:
+            out["recv_timeout_ms"] = int(argv[i + 1])
+            i = i + 2
+        elif a == "--max-connections" and i + 1 < n:
+            out["max_connections"] = int(argv[i + 1])
+            i = i + 2
+        elif a == "--hot-reload":
+            out["hot_reload"] = true
+            i = i + 1
+        elif a.starts_with("--port="):
+            out["port"] = int(a[7:len(a)])
+            i = i + 1
+        elif a.starts_with("--host="):
+            out["host"] = a[7:len(a)]
+            i = i + 1
+        elif a.starts_with("--env="):
+            out["env"] = a[6:len(a)].lower()
+            i = i + 1
+        elif a.starts_with("--workers="):
+            out["workers"] = int(a[10:len(a)])
+            i = i + 1
+        elif a.starts_with("--log-level="):
+            out["log_level"] = a[12:len(a)].lower()
+            i = i + 1
+        elif a.starts_with("--timeout="):
+            out["recv_timeout_ms"] = int(a[10:len(a)])
+            i = i + 1
+        elif a.starts_with("--max-connections="):
+            out["max_connections"] = int(a[18:len(a)])
+            i = i + 1
+        elif a.starts_with("--hot-reload="):
+            out["hot_reload"] = a[13:len(a)].lower() == "true"
+            i = i + 1
+        elif a.starts_with("--hot_reload="):
+            out["hot_reload"] = a[13:len(a)].lower() == "true"
+            i = i + 1
+        else:
+            i = i + 1
+    return out
+
+pub fn config_validate(cfg: map) -> map:
+    let errors = []
+    if cfg.has("port"):
+        let p = int(cfg["port"])
+        if p < 0 or p > 65535:
+            errors.push("port must be in 0..65535")
+    if cfg.has("workers") and int(cfg["workers"]) < 1:
+        errors.push("workers must be >= 1")
+    if cfg.has("max_connections") and int(cfg["max_connections"]) < 1:
+        errors.push("max_connections must be >= 1")
+    if cfg.has("recv_timeout_ms") and int(cfg["recv_timeout_ms"]) < 0:
+        errors.push("recv_timeout_ms must be >= 0")
+    if cfg.has("max_header_bytes") and int(cfg["max_header_bytes"]) < 256:
+        errors.push("max_header_bytes must be >= 256")
+    if cfg.has("max_body_bytes") and int(cfg["max_body_bytes"]) < 0:
+        errors.push("max_body_bytes must be >= 0")
+    if cfg.has("env"):
+        let e = str(cfg["env"])
+        if e != "development" and e != "testing" and e != "staging" and e != "production":
+            errors.push("env must be development, testing, staging, or production")
+    if cfg.has("log_level"):
+        let ll = str(cfg["log_level"])
+        if ll != "debug" and ll != "info" and ll != "warn" and ll != "error":
+            errors.push("log_level must be debug, info, warn, or error")
+    return {"ok": len(errors) == 0, "errors": errors}
+
+pub fn config_update(cfg: map, patch: map) -> map:
+    let next = config_merge(cfg, patch)
+    let v = config_validate(next)
+    if not v["ok"]:
+        raise "lumen_web: invalid config update: " + json.stringify(v["errors"])
+    for k in next.keys():
+        cfg[k] = next[k]
+    return cfg
