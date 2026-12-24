@@ -1,0 +1,298 @@
+# Pure-Lumen OpenGL backend (matching backends/imgui_impl_opengl3.cpp draw submission).
+# 100% dynamic cffi.dlopen / dlsym / call_raw with zero static link deps and zero float args to call_raw.
+# Submits Dear ImGui's real 20-byte interleaved ImDrawVert buffers via vertex arrays + glLoadMatrixf.
+
+import cffi
+
+const GL_TRIANGLES = 0x0004
+const GL_BLEND = 0x0BE2
+const GL_CULL_FACE = 0x0B44
+const GL_DEPTH_TEST = 0x0B71
+const GL_SCISSOR_TEST = 0x0C11
+const GL_TEXTURE_2D = 0x0DE1
+const GL_SRC_ALPHA = 0x0302
+const GL_ONE_MINUS_SRC_ALPHA = 0x0303
+const GL_PROJECTION = 0x1701
+const GL_MODELVIEW = 0x1700
+const GL_RGBA = 0x1908
+const GL_UNSIGNED_BYTE = 0x1401
+const GL_UNSIGNED_INT = 0x1405
+const GL_FLOAT = 0x1406
+const GL_TEXTURE_MIN_FILTER = 0x2801
+const GL_TEXTURE_MAG_FILTER = 0x2800
+const GL_LINEAR = 0x2601
+const GL_COLOR_BUFFER_BIT = 0x00004000
+const GL_VERTEX_ARRAY = 0x8074
+const GL_COLOR_ARRAY = 0x8076
+const GL_TEXTURE_COORD_ARRAY = 0x8078
+
+const PFD_DRAW_TO_WINDOW = 0x00000004
+const PFD_SUPPORT_OPENGL = 0x00000020
+const PFD_DOUBLEBUFFER = 0x00000001
+const PFD_TYPE_RGBA = 0
+
+pub const IM_DRAW_VERT_SIZE = 20
+
+fn gl_req_sym(lib: i64, name: str) -> i64:
+    let sym = cffi.dlsym(lib, name)
+    if sym == 0:
+        raise "imgui: missing OpenGL/GDI symbol " + name
+    return sym
+
+fn gl_load_api() -> map:
+    let gdi = cffi.dlopen("gdi32.dll")
+    if gdi == 0:
+        raise "imgui: failed to load gdi32.dll"
+    let gl = cffi.dlopen("opengl32.dll")
+    if gl == 0:
+        raise "imgui: failed to load opengl32.dll"
+    return {
+        "gdi": gdi,
+        "gl": gl,
+        "ChoosePixelFormat": gl_req_sym(gdi, "ChoosePixelFormat"),
+        "SetPixelFormat": gl_req_sym(gdi, "SetPixelFormat"),
+        "SwapBuffers": gl_req_sym(gdi, "SwapBuffers"),
+        "wglCreateContext": gl_req_sym(gl, "wglCreateContext"),
+        "wglMakeCurrent": gl_req_sym(gl, "wglMakeCurrent"),
+        "wglDeleteContext": gl_req_sym(gl, "wglDeleteContext"),
+        "glViewport": gl_req_sym(gl, "glViewport"),
+        "glEnable": gl_req_sym(gl, "glEnable"),
+        "glDisable": gl_req_sym(gl, "glDisable"),
+        "glBlendFunc": gl_req_sym(gl, "glBlendFunc"),
+        "glScissor": gl_req_sym(gl, "glScissor"),
+        "glMatrixMode": gl_req_sym(gl, "glMatrixMode"),
+        "glPushMatrix": gl_req_sym(gl, "glPushMatrix"),
+        "glPopMatrix": gl_req_sym(gl, "glPopMatrix"),
+        "glLoadIdentity": gl_req_sym(gl, "glLoadIdentity"),
+        "glLoadMatrixf": gl_req_sym(gl, "glLoadMatrixf"),
+        "glGenTextures": gl_req_sym(gl, "glGenTextures"),
+        "glBindTexture": gl_req_sym(gl, "glBindTexture"),
+        "glTexParameteri": gl_req_sym(gl, "glTexParameteri"),
+        "glTexImage2D": gl_req_sym(gl, "glTexImage2D"),
+        "glDeleteTextures": gl_req_sym(gl, "glDeleteTextures"),
+        "glEnableClientState": gl_req_sym(gl, "glEnableClientState"),
+        "glDisableClientState": gl_req_sym(gl, "glDisableClientState"),
+        "glVertexPointer": gl_req_sym(gl, "glVertexPointer"),
+        "glTexCoordPointer": gl_req_sym(gl, "glTexCoordPointer"),
+        "glColorPointer": gl_req_sym(gl, "glColorPointer"),
+        "glDrawElements": gl_req_sym(gl, "glDrawElements"),
+        "glClear": gl_req_sym(gl, "glClear"),
+    }
+
+# Column-major 4x4 orthographic matrix mapping (0,0)..(w,h) -> (-1,1)..(1,-1) as 16 f32s.
+pub fn pack_ortho_matrix(w, h) -> map:
+    let fw = float(w)
+    let fh = float(h)
+    if fw <= 0.0 or fh <= 0.0:
+        raise "imgui: invalid ortho viewport dimensions"
+    let m = cffi.cbuf(64)
+    cffi.set_f32(m, 0, 2.0 / fw)
+    cffi.set_f32(m, 20, -2.0 / fh)
+    cffi.set_f32(m, 40, -1.0)
+    cffi.set_f32(m, 48, -1.0)
+    cffi.set_f32(m, 52, 1.0)
+    cffi.set_f32(m, 60, 1.0)
+    return {"buf": m, "width": fw, "height": fh}
+
+# Packs a draw list into Dear ImGui's exact 20-byte ImDrawVert layout [pos.xy: f32, uv.xy: f32, col: u32]
+# and a tightly packed u32 index buffer.
+pub fn pack_draw_list_buffers(dl: map) -> map:
+    let vtx = dl["vtx"]
+    let idx = dl["idx"]
+    let nv = len(vtx)
+    let ni = len(idx)
+    let vbuf = cffi.cbuf(nv * IM_DRAW_VERT_SIZE)
+    for i in 0..nv:
+        let v = vtx[i]
+        let off = i * IM_DRAW_VERT_SIZE
+        cffi.set_f32(vbuf, off, float(v[0]))
+        cffi.set_f32(vbuf, off + 4, float(v[1]))
+        cffi.set_f32(vbuf, off + 8, float(v[2]))
+        cffi.set_f32(vbuf, off + 12, float(v[3]))
+        cffi.set_i32(vbuf, off + 16, v[4])
+    let ibuf = cffi.cbuf(ni * 4)
+    for i in 0..ni:
+        cffi.set_i32(ibuf, i * 4, idx[i])
+    return {"vbuf": vbuf, "ibuf": ibuf, "vtx_count": nv, "idx_count": ni, "stride": IM_DRAW_VERT_SIZE}
+
+pub fn gl_create_context(hdc: i64) -> i64:
+    let api = gl_load_api()
+    let pfd = cffi.cbuf(40)
+    cffi.set_i16(pfd, 0, 40)
+    cffi.set_i16(pfd, 2, 1)
+    cffi.set_i32(pfd, 4, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER)
+    cffi.set_i8(pfd, 8, PFD_TYPE_RGBA)
+    cffi.set_i8(pfd, 9, 32)
+    cffi.set_i8(pfd, 23, 24)
+    cffi.set_i8(pfd, 24, 8)
+    let fmt = cffi.call_raw(api["ChoosePixelFormat"], [hdc, cffi.addr(pfd)], 0)
+    if fmt == 0:
+        raise "imgui: ChoosePixelFormat failed"
+    if cffi.call_raw(api["SetPixelFormat"], [hdc, fmt, cffi.addr(pfd)], 0) == 0:
+        raise "imgui: SetPixelFormat failed"
+    let hglrc = cffi.call_raw(api["wglCreateContext"], [hdc], 0)
+    if hglrc == 0:
+        raise "imgui: wglCreateContext failed"
+    cffi.call_raw(api["wglMakeCurrent"], [hdc, hglrc], 0)
+    return hglrc
+
+pub fn impl_opengl3_init(ctx: map, hdc: i64) -> map:
+    let _ = ctx
+    let api = gl_load_api()
+    let hglrc = gl_create_context(hdc)
+    return {"api": api, "hdc": hdc, "hglrc": hglrc, "font_tex": 0}
+
+pub fn impl_opengl3_create_fonts_texture(ctx: map, gl_state: map):
+    let api = gl_state["api"]
+    let atlas = ctx["atlas"]
+    let aw = atlas["width"]
+    let ah = atlas["height"]
+    let rgba = atlas["rgba"]
+    let buf = cffi.cbuf(len(rgba))
+    for i in 0..len(rgba):
+        let v = rgba[i]
+        if v >= 128:
+            v = v - 256
+        cffi.set_i8(buf, i, v)
+    let id_buf = cffi.cbuf(4)
+    cffi.call_raw(api["glGenTextures"], [1, cffi.addr(id_buf)], 3)
+    let tex_id = cffi.get_i32(id_buf, 0)
+    cffi.call_raw(api["glBindTexture"], [GL_TEXTURE_2D, tex_id], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR], 3)
+    cffi.call_raw(api["glTexImage2D"], [GL_TEXTURE_2D, 0, GL_RGBA, aw, ah, 0, GL_RGBA, GL_UNSIGNED_BYTE, cffi.addr(buf)], 3)
+    gl_state["font_tex"] = tex_id
+
+pub fn impl_opengl3_destroy_fonts_texture(gl_state: map):
+    if gl_state["font_tex"] != 0:
+        let api = gl_state["api"]
+        let id_buf = cffi.cbuf(4)
+        cffi.set_i32(id_buf, 0, gl_state["font_tex"])
+        cffi.call_raw(api["glDeleteTextures"], [1, cffi.addr(id_buf)], 3)
+        gl_state["font_tex"] = 0
+
+pub fn impl_opengl3_new_frame(ctx: map, gl_state: map):
+    if gl_state["font_tex"] == 0:
+        impl_opengl3_create_fonts_texture(ctx, gl_state)
+
+fn draw_fullscreen_clear_quad(api: map, r, g, b, a):
+    let ri = int(float(r) * 255.0 + 0.5)
+    let gi = int(float(g) * 255.0 + 0.5)
+    let bi = int(float(b) * 255.0 + 0.5)
+    let ai = int(float(a) * 255.0 + 0.5)
+    let col = (ai << 24) | (bi << 16) | (gi << 8) | ri
+    let vbuf = cffi.cbuf(4 * IM_DRAW_VERT_SIZE)
+    let coords = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+    for i in 0..4:
+        let off = i * IM_DRAW_VERT_SIZE
+        cffi.set_f32(vbuf, off, coords[i][0])
+        cffi.set_f32(vbuf, off + 4, coords[i][1])
+        cffi.set_f32(vbuf, off + 8, 0.0)
+        cffi.set_f32(vbuf, off + 12, 0.0)
+        cffi.set_i32(vbuf, off + 16, col)
+    let ibuf = cffi.cbuf(6 * 4)
+    let idxs = [0, 1, 2, 0, 2, 3]
+    for i in 0..6:
+        cffi.set_i32(ibuf, i * 4, idxs[i])
+    cffi.call_raw(api["glDisable"], [GL_TEXTURE_2D], 3)
+    cffi.call_raw(api["glDisable"], [GL_SCISSOR_TEST], 3)
+    cffi.call_raw(api["glDisable"], [GL_DEPTH_TEST], 3)
+    cffi.call_raw(api["glDisable"], [GL_CULL_FACE], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_PROJECTION], 3)
+    cffi.call_raw(api["glPushMatrix"], [], 3)
+    cffi.call_raw(api["glLoadIdentity"], [], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_MODELVIEW], 3)
+    cffi.call_raw(api["glPushMatrix"], [], 3)
+    cffi.call_raw(api["glLoadIdentity"], [], 3)
+    cffi.call_raw(api["glEnableClientState"], [GL_VERTEX_ARRAY], 3)
+    cffi.call_raw(api["glEnableClientState"], [GL_COLOR_ARRAY], 3)
+    cffi.call_raw(api["glVertexPointer"], [2, GL_FLOAT, IM_DRAW_VERT_SIZE, cffi.addr(vbuf)], 3)
+    cffi.call_raw(api["glColorPointer"], [4, GL_UNSIGNED_BYTE, IM_DRAW_VERT_SIZE, cffi.addr(vbuf) + 16], 3)
+    cffi.call_raw(api["glDrawElements"], [GL_TRIANGLES, 6, GL_UNSIGNED_INT, cffi.addr(ibuf)], 3)
+    cffi.call_raw(api["glDisableClientState"], [GL_COLOR_ARRAY], 3)
+    cffi.call_raw(api["glDisableClientState"], [GL_VERTEX_ARRAY], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_MODELVIEW], 3)
+    cffi.call_raw(api["glPopMatrix"], [], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_PROJECTION], 3)
+    cffi.call_raw(api["glPopMatrix"], [], 3)
+
+pub fn impl_opengl3_clear(r, g, b, a):
+    let api = gl_load_api()
+    cffi.call_raw(api["glClear"], [GL_COLOR_BUFFER_BIT], 3)
+    draw_fullscreen_clear_quad(api, r, g, b, a)
+
+pub fn impl_opengl3_swap_buffers(hdc: i64):
+    let api = gl_load_api()
+    cffi.call_raw(api["SwapBuffers"], [hdc], 0)
+
+pub fn impl_opengl3_render_draw_data(draw_data: map, gl_state: map):
+    if not draw_data["valid"]:
+        return
+    let ds = draw_data["display_size"]
+    let fb_w = int(ds["x"])
+    let fb_h = int(ds["y"])
+    if fb_w <= 0 or fb_h <= 0:
+        return
+
+    let api = gl_state["api"]
+    let ortho = pack_ortho_matrix(fb_w, fb_h)
+
+    cffi.call_raw(api["glEnable"], [GL_BLEND], 3)
+    cffi.call_raw(api["glBlendFunc"], [GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA], 3)
+    cffi.call_raw(api["glDisable"], [GL_CULL_FACE], 3)
+    cffi.call_raw(api["glDisable"], [GL_DEPTH_TEST], 3)
+    cffi.call_raw(api["glEnable"], [GL_SCISSOR_TEST], 3)
+    cffi.call_raw(api["glEnable"], [GL_TEXTURE_2D], 3)
+    cffi.call_raw(api["glViewport"], [0, 0, fb_w, fb_h], 3)
+
+    cffi.call_raw(api["glMatrixMode"], [GL_PROJECTION], 3)
+    cffi.call_raw(api["glPushMatrix"], [], 3)
+    cffi.call_raw(api["glLoadMatrixf"], [cffi.addr(ortho["buf"])], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_MODELVIEW], 3)
+    cffi.call_raw(api["glPushMatrix"], [], 3)
+    cffi.call_raw(api["glLoadIdentity"], [], 3)
+
+    cffi.call_raw(api["glEnableClientState"], [GL_VERTEX_ARRAY], 3)
+    cffi.call_raw(api["glEnableClientState"], [GL_TEXTURE_COORD_ARRAY], 3)
+    cffi.call_raw(api["glEnableClientState"], [GL_COLOR_ARRAY], 3)
+
+    for dl in draw_data["cmd_lists"]:
+        if len(dl["idx"]) == 0 or len(dl["vtx"]) == 0:
+            continue
+        let packed = pack_draw_list_buffers(dl)
+        let vaddr = cffi.addr(packed["vbuf"])
+        let iaddr = cffi.addr(packed["ibuf"])
+        cffi.call_raw(api["glVertexPointer"], [2, GL_FLOAT, IM_DRAW_VERT_SIZE, vaddr], 3)
+        cffi.call_raw(api["glTexCoordPointer"], [2, GL_FLOAT, IM_DRAW_VERT_SIZE, vaddr + 8], 3)
+        cffi.call_raw(api["glColorPointer"], [4, GL_UNSIGNED_BYTE, IM_DRAW_VERT_SIZE, vaddr + 16], 3)
+        for cmd in dl["cmds"]:
+            let clip = cmd["clip_rect"]
+            let cx0 = int(clip["x0"])
+            let cy0 = int(clip["y0"])
+            let cx1 = int(clip["x1"])
+            let cy1 = int(clip["y1"])
+            if cx1 <= cx0 or cy1 <= cy0:
+                continue
+            cffi.call_raw(api["glScissor"], [cx0, fb_h - cy1, cx1 - cx0, cy1 - cy0], 3)
+            let tid = cmd["tex_id"]
+            if tid == 0:
+                tid = gl_state["font_tex"]
+            cffi.call_raw(api["glBindTexture"], [GL_TEXTURE_2D, tid], 3)
+            cffi.call_raw(api["glDrawElements"], [GL_TRIANGLES, cmd["elem_count"], GL_UNSIGNED_INT, iaddr + cmd["idx_offset"] * 4], 3)
+
+    cffi.call_raw(api["glDisableClientState"], [GL_COLOR_ARRAY], 3)
+    cffi.call_raw(api["glDisableClientState"], [GL_TEXTURE_COORD_ARRAY], 3)
+    cffi.call_raw(api["glDisableClientState"], [GL_VERTEX_ARRAY], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_MODELVIEW], 3)
+    cffi.call_raw(api["glPopMatrix"], [], 3)
+    cffi.call_raw(api["glMatrixMode"], [GL_PROJECTION], 3)
+    cffi.call_raw(api["glPopMatrix"], [], 3)
+    cffi.call_raw(api["glDisable"], [GL_SCISSOR_TEST], 3)
+
+pub fn impl_opengl3_shutdown(gl_state: map):
+    impl_opengl3_destroy_fonts_texture(gl_state)
+    if gl_state["hglrc"] != 0:
+        let api = gl_state["api"]
+        cffi.call_raw(api["wglMakeCurrent"], [0, 0], 0)
+        cffi.call_raw(api["wglDeleteContext"], [gl_state["hglrc"]], 0)
+        gl_state["hglrc"] = 0

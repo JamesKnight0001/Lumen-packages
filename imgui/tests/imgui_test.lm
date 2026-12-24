@@ -654,3 +654,31 @@ fn test_milestone2_widgets_tabs_color_plots_dragdrop_modals():
     assert(ig.IsWindowHovered(c5))
     ig.End(c5)
     ig.Render(c5)
+
+@test
+fn test_milestone3_demo_window_and_themes():
+    let ctx = ig.CreateContext()
+    ig.set_display_size(ctx, 640, 560)
+    let st = ig.demo_state_new()
+    ig.NewFrame(ctx)
+    assert(ig.ShowDemoWindow(ctx, st))
+    let dd = ig.Render(ctx)
+    assert(dd["valid"])
+    assert(dd["total_vtx"] > 400)
+    assert(dd["total_idx"] > 600)
+
+    # Render full ShowDemoWindow frame to software framebuffer & encode PNG/BMP
+    let fb = ig.framebuffer_new(320, 280, ig.col32(28, 33, 41, 255))
+    ig.render_draw_data(fb, dd, ctx["atlas"], nil)
+    let png = ig.to_png(fb)
+    let bmp = ig.to_bmp(fb)
+    assert(png[0] == 137 and png[1] == 80 and png[2] == 78 and png[3] == 71)
+    assert(bmp[0] == 66 and bmp[1] == 77)
+
+    # Verify GPU ortho projection & 20-byte ImDrawVert buffer packing (no GUI required)
+    let ortho = ig.pack_ortho_matrix(800.0, 600.0)
+    assert(ortho["width"] == 800.0 and ortho["height"] == 600.0)
+    let packed = ig.pack_draw_list_buffers(dd["cmd_lists"][0])
+    assert(packed["stride"] == 20)
+    assert(packed["vtx_count"] == len(dd["cmd_lists"][0]["vtx"]))
+    assert(packed["idx_count"] == len(dd["cmd_lists"][0]["idx"]))

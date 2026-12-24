@@ -11,6 +11,9 @@ import .windows
 import .widgets
 import .widgets_extra
 import .tabs
+import .demo_window
+import .backend_win32
+import .backend_opengl3
 import .render
 
 # --- Core ImGuiCol_ constants (v1.92.9b, 0..60) ---
@@ -595,3 +598,27 @@ pub fn to_bmp(fb: map) -> list = render.to_bmp(fb)
 pub fn to_png(fb: map) -> list = render.to_png(fb)
 pub fn framebuffer_fnv1a(fb: map) -> i64 = render.framebuffer_fnv1a(fb)
 pub fn get_pixel(fb: map, x: i64, y: i64) -> i64 = render.get_pixel(fb, x, y)
+
+# --- Demo Window (ShowDemoWindow) ---
+pub fn demo_state_new() -> map = demo_window.demo_state_new()
+pub fn ShowDemoWindow(ctx: map, state: map) -> bool = demo_window.show_demo_window(ctx, state)
+pub fn show_demo_window(ctx: map, state: map) -> bool = demo_window.show_demo_window(ctx, state)
+
+# --- Win32 & OpenGL3 Backends (via Lumen cffi) ---
+pub fn win32_create_window(title: str, width: i64, height: i64) -> map = backend_win32.win32_create_window(title, width, height)
+pub fn ImGui_ImplWin32_Init(ctx: map, hwnd: i64) -> map = backend_win32.impl_win32_init(ctx, hwnd)
+pub fn ImGui_ImplWin32_ProcessEvents(ctx: map, win: map) -> bool = backend_win32.impl_win32_process_events(ctx, win)
+pub fn ImGui_ImplWin32_NewFrame(ctx: map, win: map) = backend_win32.impl_win32_new_frame(ctx, win)
+pub fn ImGui_ImplWin32_Shutdown(ctx: map, win: map) = backend_win32.impl_win32_shutdown(ctx, win)
+
+pub fn gl_create_context(hdc: i64) -> i64 = backend_opengl3.gl_create_context(hdc)
+pub fn ImGui_ImplOpenGL3_Init(ctx: map, hdc: i64) -> map = backend_opengl3.impl_opengl3_init(ctx, hdc)
+pub fn ImGui_ImplOpenGL3_CreateFontsTexture(ctx: map, gl_state: map) = backend_opengl3.impl_opengl3_create_fonts_texture(ctx, gl_state)
+pub fn ImGui_ImplOpenGL3_DestroyFontsTexture(gl_state: map) = backend_opengl3.impl_opengl3_destroy_fonts_texture(gl_state)
+pub fn ImGui_ImplOpenGL3_NewFrame(ctx: map, gl_state: map) = backend_opengl3.impl_opengl3_new_frame(ctx, gl_state)
+pub fn ImGui_ImplOpenGL3_RenderDrawData(draw_data: map, gl_state: map) = backend_opengl3.impl_opengl3_render_draw_data(draw_data, gl_state)
+pub fn ImGui_ImplOpenGL3_Clear(r, g, b, a) = backend_opengl3.impl_opengl3_clear(r, g, b, a)
+pub fn ImGui_ImplOpenGL3_SwapBuffers(hdc: i64) = backend_opengl3.impl_opengl3_swap_buffers(hdc)
+pub fn ImGui_ImplOpenGL3_Shutdown(gl_state: map) = backend_opengl3.impl_opengl3_shutdown(gl_state)
+pub fn pack_ortho_matrix(w, h) -> map = backend_opengl3.pack_ortho_matrix(w, h)
+pub fn pack_draw_list_buffers(dl: map) -> map = backend_opengl3.pack_draw_list_buffers(dl)

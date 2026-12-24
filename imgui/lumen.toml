@@ -18,6 +18,9 @@ files = [
     "src/widgets.lm",
     "src/widgets_extra.lm",
     "src/tabs.lm",
+    "src/demo_window.lm",
+    "src/backend_win32.lm",
+    "src/backend_opengl3.lm",
     "src/render.lm",
 ]
 

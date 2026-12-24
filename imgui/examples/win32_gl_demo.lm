@@ -1,0 +1,27 @@
+# Interactive Win32 + OpenGL demo running Dear ImGui v1.92.9b ShowDemoWindow in pure Lumen!
+# Note: keep headless examples/demo.lm for CI / verify.ps1.
+
+import imgui as ig
+
+fn main():
+    let win = ig.win32_create_window("Pure Lumen Dear ImGui v1.92.9b", 960, 720)
+    let ctx = ig.CreateContext()
+    let gl = ig.ImGui_ImplOpenGL3_Init(ctx, win["hdc"])
+    let demo = ig.demo_state_new()
+
+    let running = true
+    while running:
+        running = ig.ImGui_ImplWin32_ProcessEvents(ctx, win)
+        if not running:
+            break
+        ig.ImGui_ImplOpenGL3_NewFrame(ctx, gl)
+        ig.ImGui_ImplWin32_NewFrame(ctx, win)
+        ig.NewFrame(ctx)
+        ig.ShowDemoWindow(ctx, demo)
+        let dd = ig.Render(ctx)
+        ig.ImGui_ImplOpenGL3_Clear(0.11, 0.13, 0.16, 1.0)
+        ig.ImGui_ImplOpenGL3_RenderDrawData(dd, gl)
+        ig.ImGui_ImplOpenGL3_SwapBuffers(win["hdc"])
+
+    ig.ImGui_ImplOpenGL3_Shutdown(gl)
+    ig.ImGui_ImplWin32_Shutdown(ctx, win)

@@ -112,10 +112,10 @@
     {
       "name": "imgui",
       "version": "0.1.0",
-      "description": "Pure Lumen immediate-mode GUI library ported from Dear ImGui v1.92.9b with font atlas, widgets, and software BMP/PNG renderer",
+      "description": "Pure Lumen 1:1 Dear ImGui v1.92.9b port: exact PascalCase SDK, DrawList AA/paths/channels, TextEdit, widgets, tables, tabs, plots, ShowDemoWindow, Win32+OpenGL3 cffi backends, software BMP/PNG renderer",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/enums.lm", "src/types.lm", "src/draw.lm", "src/textedit.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/widgets_extra.lm", "src/tabs.lm", "src/render.lm"],
-      "sha256": "cf820cbb6dadd58594d45cddc0d0ffa824df9a97ca5acfedb5bb2a34605c14ed",
+      "files": ["src/lib.lm", "src/enums.lm", "src/types.lm", "src/draw.lm", "src/textedit.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/widgets_extra.lm", "src/tabs.lm", "src/demo_window.lm", "src/backend_win32.lm", "src/backend_opengl3.lm", "src/render.lm"],
+      "sha256": "51e112f5d1f1f001b68963b4dd526a45e4d34e96763874ff1bff8f76a178b2c5",
       "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
     },
     {
