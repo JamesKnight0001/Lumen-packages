@@ -1,0 +1,173 @@
+import bytes
+
+const INF_RANK = 1000000000000
+
+fn b64_val(b: i64) -> i64:
+    if b >= 65 and b <= 90:
+        return b - 65
+    if b >= 97 and b <= 122:
+        return b - 71
+    if b >= 48 and b <= 57:
+        return b + 4
+    if b == 43:
+        return 62
+    if b == 47:
+        return 63
+    return -1
+
+fn b64_decode(s: str) -> list:
+    let bs = bytes.from_str(s)
+    let out = bytes.buf_new()
+    let acc = 0
+    let bits_cnt = 0
+    for i in 0..len(bs):
+        let b = bs[i]
+        if b == 61: # '='
+            break
+        let v = b64_val(b)
+        if v < 0:
+            bytes.buf_free(out)
+            raise "tiktoken: invalid base64 token in rank file"
+        acc = (acc << 6) | v
+        bits_cnt = bits_cnt + 6
+        if bits_cnt >= 8:
+            bits_cnt = bits_cnt - 8
+            bytes.buf_push(out, (acc >> bits_cnt) & 255)
+    let res = bytes.buf_to_bytes(out)
+    bytes.buf_free(out)
+    return res
+
+fn parse_nonneg_int(s: str) -> i64:
+    if len(s) == 0:
+        raise "tiktoken: empty rank"
+    let bs = bytes.from_str(s)
+    let val = 0
+    for i in 0..len(bs):
+        let b = bs[i]
+        if b < 48 or b > 57:
+            raise "tiktoken: invalid rank integer " + s
+        val = val * 10 + (b - 48)
+    return val
+
+pub fn bytes_key(data: list, start: i64, end_pos: i64) -> str:
+    let buf = bytes.buf_new()
+    for i in start..end_pos:
+        bytes.buf_push(buf, data[i] & 255)
+    let raw = bytes.buf_to_bytes(buf)
+    bytes.buf_free(buf)
+    return bytes.to_hex(raw)
+
+pub fn load_tiktoken_bpe(text: str) -> map:
+    let ranks = {}
+    let used_ids = {}
+    let lines = text.split("\n")
+    for raw_line in lines:
+        let line = raw_line.trim()
+        if len(line) == 0:
+            continue
+        let sp = line.find(" ")
+        if sp <= 0:
+            raise "tiktoken: malformed BPE rank line"
+        let tok_b64 = line[0:sp]
+        let rank_str = line[sp + 1:len(line)].trim()
+        let tok_bytes = b64_decode(tok_b64)
+        let rank = parse_nonneg_int(rank_str)
+        let key = bytes.to_hex(tok_bytes)
+        if ranks.has(key):
+            raise "tiktoken: duplicate token bytes in rank file"
+        let rid = str(rank)
+        if used_ids.has(rid):
+            raise "tiktoken: duplicate rank ID " + rid
+        used_ids[rid] = true
+        ranks[key] = rank
+    return ranks
+
+fn rank_lookup(ranks: map, piece: list, start: i64, end_pos: i64) -> i64:
+    let key = bytes_key(piece, start, end_pos)
+    if ranks.has(key):
+        return ranks[key]
+    return INF_RANK
+
+# Exact BPE merge algorithm ported from openai/tiktoken src/lib.rs _byte_pair_merge
+pub fn byte_pair_encode(piece: list, ranks: map) -> list:
+    let n = len(piece)
+    if n == 0:
+        return []
+    if n == 1:
+        let k = bytes_key(piece, 0, 1)
+        if not ranks.has(k):
+            raise "tiktoken: single byte missing from vocabulary"
+        return [ranks[k]]
+
+    let parts_pos = []
+    let parts_rank = []
+    let min_r = INF_RANK
+    let min_i = -1
+    for i in 0..(n - 1):
+        let r = rank_lookup(ranks, piece, i, i + 2)
+        if r < min_r:
+            min_r = r
+            min_i = i
+        parts_pos.push(i)
+        parts_rank.push(r)
+    parts_pos.push(n - 1)
+    parts_rank.push(INF_RANK)
+    parts_pos.push(n)
+    parts_rank.push(INF_RANK)
+
+    while min_r != INF_RANK:
+        let idx = min_i
+        let plen = len(parts_pos)
+        if idx > 0 and (idx + 2) < plen:
+            parts_rank[idx - 1] = rank_lookup(ranks, piece, parts_pos[idx - 1], parts_pos[idx + 2])
+        if (idx + 3) < plen:
+            parts_rank[idx] = rank_lookup(ranks, piece, parts_pos[idx], parts_pos[idx + 3])
+        else:
+            parts_rank[idx] = INF_RANK
+
+        # Remove parts[idx + 1]
+        let new_pos = []
+        let new_rank = []
+        for k in 0..plen:
+            if k != idx + 1:
+                new_pos.push(parts_pos[k])
+                new_rank.push(parts_rank[k])
+        parts_pos = new_pos
+        parts_rank = new_rank
+
+        min_r = INF_RANK
+        min_i = -1
+        let mlen = len(parts_pos) - 1
+        for k in 0..mlen:
+            if parts_rank[k] < min_r:
+                min_r = parts_rank[k]
+                min_i = k
+
+    let out = []
+    let out_len = len(parts_pos) - 1
+    for k in 0..out_len:
+        let s = parts_pos[k]
+        let e = parts_pos[k + 1]
+        let key = bytes_key(piece, s, e)
+        if not ranks.has(key):
+            raise "tiktoken: token bytes missing from vocabulary"
+        out.push(ranks[key])
+    return out
+
+pub fn new_encoding(name: str, mergeable_ranks: map, special_tokens: map, pat_kind: str) -> map:
+    let decoder = {}
+    for hex_tok in mergeable_ranks.keys():
+        let rid = str(mergeable_ranks[hex_tok])
+        decoder[rid] = bytes.from_hex(hex_tok)
+    let special_dec = {}
+    for sp_text in special_tokens.keys():
+        let sid = str(special_tokens[sp_text])
+        special_dec[sid] = bytes.from_str(sp_text)
+    return {
+        "name": name,
+        "mergeable_ranks": mergeable_ranks,
+        "special_tokens": special_tokens,
+        "decoder": decoder,
+        "special_decoder": special_dec,
+        "pat_kind": pat_kind,
+    }

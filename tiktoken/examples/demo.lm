@@ -1,0 +1,26 @@
+import bytes
+import tiktoken
+
+fn build_demo_bpe() -> str:
+    let out = ""
+    for b in 0..256:
+        let hex_b = bytes.to_hex([b])
+        let _ = hex_b
+    # Build via base64 helper inline using ASCII alphabet
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let s = ""
+    for b in 0..256:
+        let c0 = alpha[(b >> 2) & 63]
+        let c1 = alpha[(b & 3) << 4]
+        s = s + c0 + c1 + "== " + str(b) + "\n"
+    s = s + "aGVsbG8= 256\n"
+    s = s + "d29ybGQ= 257\n"
+    s = s + "THVtZW4= 258\n"
+    return s
+
+fn main():
+    let ranks = tiktoken.load_tiktoken_bpe(build_demo_bpe())
+    let enc = tiktoken.new_encoding("demo", ranks, {"<|endoftext|>": 50256}, "raw")
+    let toks = tiktoken.encode(enc, "hello world Lumen<|endoftext|>", ["<|endoftext|>"])
+    print(f"tokens={toks}")
+    print(f"decoded={tiktoken.decode(enc, toks)}")

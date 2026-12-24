@@ -162,6 +162,15 @@
       "files": ["src/lib.lm", "src/wire.lm", "src/auth.lm", "src/client.lm"],
       "sha256": "fd0ceae96d3b5407fe6778049fd0366b205300dcabda8cb99280ba5b923252e6",
       "keywords": ["postgres", "postgresql", "pgwire", "pg8000", "sql", "database", "client"]
+    },
+    {
+      "name": "tiktoken",
+      "version": "0.1.0",
+      "description": "Pure Lumen BPE tokenizer (byte_pair_merge, .tiktoken rank loader, special tokens, pre-tokenization) ported from openai/tiktoken 0.9.0",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/bpe.lm", "src/pretok.lm"],
+      "sha256": "d41f832a1c3bae0fd06f80135f359a9e16dbc285f39928d01b19ed9cb5757ef5",
+      "keywords": ["tiktoken", "bpe", "tokenizer", "llm", "nlp"]
     }
   ]
 }

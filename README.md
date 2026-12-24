@@ -26,6 +26,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `qrcode` | `0.1.0` | Pure Lumen QR Code Model 2 generator (versions 1..40, L/M/Q/H) ported from Nayuki | `lumen add qrcode` |
 | `redis` | `0.1.0` | Pure Lumen Redis RESP2/RESP3 protocol and TCP client ported from `redis-py` v7.4.1 | `lumen add redis` |
 | `postgres` | `0.1.0` | Pure Lumen PostgreSQL v3.0 wire protocol, MD5/SCRAM-SHA-256 auth, and TCP client ported from `pg8000` | `lumen add postgres` |
+| `tiktoken` | `0.1.0` | Pure Lumen BPE tokenizer (`.tiktoken` rank loader, special tokens, pre-tokenization) ported from `tiktoken` 0.9.0 | `lumen add tiktoken` |
 
 ## Search & Install
 

@@ -1,0 +1,11 @@
+[package]
+name = "tiktoken"
+version = "0.1.0"
+description = "Pure Lumen BPE tokenizer (byte_pair_merge, .tiktoken rank loader, special tokens, pre-tokenization) ported from openai/tiktoken 0.9.0"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["tiktoken", "bpe", "tokenizer", "llm", "nlp"]
+files = ["src/lib.lm", "src/bpe.lm", "src/pretok.lm"]
+
+[dependencies]
