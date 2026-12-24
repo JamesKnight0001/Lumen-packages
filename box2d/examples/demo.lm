@@ -1,0 +1,15 @@
+import box2d
+
+fn main():
+    let w = box2d.create_world(0.0, -10.0, 10)
+    let floor = box2d.create_body(100.0, 20.0, box2d.STATIC_MASS)
+    floor["position"] = box2d.vec2(0.0, -10.0)
+    box2d.add_body(w, floor)
+
+    let box = box2d.create_body(1.0, 1.0, 1.0)
+    box["position"] = box2d.vec2(0.0, 4.0)
+    box2d.add_body(w, box)
+
+    for _ in 0..120:
+        box2d.step_world(w, 1.0 / 60.0)
+    print(f"pos=({box['position']['x']}, {box['position']['y']}) rot={box['rotation']} arbiters={len(w['arbiters'])}")

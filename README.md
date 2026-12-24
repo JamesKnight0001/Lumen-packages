@@ -22,6 +22,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `stb_truetype` | `0.1.0` | Pure Lumen TrueType parser & rasterizer ported from `stb_truetype.h` v1.28 | `lumen add stb_truetype` |
 | `imgui` | `0.1.0` | Pure Lumen immediate-mode GUI ported from Dear ImGui v1.92.9b (with software BMP/PNG renderer) | `lumen add stb_rect_pack stb_truetype imgui` |
 | `cgltf` | `0.1.0` | Pure Lumen glTF 2.0 and GLB binary parser ported from `cgltf.h` v1.15 | `lumen add cgltf` |
+| `box2d` | `0.1.0` | Pure Lumen 2D rigid-body physics engine ported from Box2D Lite | `lumen add box2d` |
 
 ## Search & Install
 

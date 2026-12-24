@@ -126,6 +126,15 @@
       "files": ["src/lib.lm", "src/accessor.lm"],
       "sha256": "9ad01d9af36907128f7a853926cd1a728966197997cca4bbbc0789a7c2c8c014",
       "keywords": ["gltf", "glb", "3d", "mesh", "parser", "cgltf"]
+    },
+    {
+      "name": "box2d",
+      "version": "0.1.0",
+      "description": "Pure Lumen 2D rigid-body physics engine ported from Box2D Lite (SAT box collisions, sequential impulses, warm starting, friction, revolute joints)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/math2d.lm", "src/collide.lm", "src/world.lm"],
+      "sha256": "6bd6c28c304cbc1fff082f4975694e92d2702eb3e9fe12739b9f070323b3627c",
+      "keywords": ["physics", "2d", "box2d", "rigid-body", "collision", "impulse"]
     }
   ]
 }

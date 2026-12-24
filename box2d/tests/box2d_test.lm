@@ -1,0 +1,144 @@
+import box2d
+
+fn near(a, b, eps) -> bool:
+    let d = float(a) - float(b)
+    if d < 0.0:
+        d = -d
+    return d <= float(eps)
+
+@test
+fn test_drop_slide_and_pendulum():
+    # Ground truth from erincatto/box2d-lite (227b71b6974ea57ab7e96d40f6374287bd6a0e77)
+    # 1) Falling box onto static floor
+    let w1 = box2d.create_world(0.0, -10.0, 10)
+    let f1 = box2d.create_body(100.0, 20.0, box2d.STATIC_MASS)
+    f1["position"] = box2d.vec2(0.0, -10.0)
+    let b1 = box2d.create_body(1.0, 1.0, 1.0)
+    b1["position"] = box2d.vec2(0.0, 4.0)
+    b1["friction"] = 0.2
+    box2d.add_body(w1, f1)
+    box2d.add_body(w1, b1)
+    for _ in 0..120:
+        box2d.step_world(w1, 1.0 / 60.0)
+    assert(near(b1["position"]["x"], 0.0, 0.001))
+    assert(near(b1["position"]["y"], 0.490000, 0.001))
+    assert(near(b1["rotation"], 0.0, 0.001))
+    assert(near(b1["velocity"]["y"], 0.000001, 0.001))
+    assert(len(w1["arbiters"]) == 1)
+
+    # 2) Friction slide
+    let w2 = box2d.create_world(0.0, -10.0, 10)
+    let f2 = box2d.create_body(100.0, 20.0, box2d.STATIC_MASS)
+    f2["position"] = box2d.vec2(0.0, -10.0)
+    f2["friction"] = 0.5
+    let b2 = box2d.create_body(1.0, 1.0, 1.0)
+    b2["position"] = box2d.vec2(0.0, 0.5)
+    b2["velocity"] = box2d.vec2(5.0, 0.0)
+    b2["friction"] = 0.5
+    box2d.add_body(w2, f2)
+    box2d.add_body(w2, b2)
+    for _ in 0..90:
+        box2d.step_world(w2, 1.0 / 60.0)
+    assert(near(b2["position"]["x"], 2.458442, 0.005))
+    assert(near(b2["position"]["y"], 0.497793, 0.005))
+    assert(near(b2["rotation"], -0.000340, 0.005))
+    assert(near(b2["velocity"]["x"], 0.0, 0.005))
+
+    # 3) Revolute pendulum joint
+    let w3 = box2d.create_world(0.0, -10.0, 10)
+    let anc = box2d.create_body(1.0, 1.0, box2d.STATIC_MASS)
+    anc["position"] = box2d.vec2(0.0, 0.0)
+    let bob = box2d.create_body(1.0, 1.0, 1.0)
+    bob["position"] = box2d.vec2(2.0, 0.0)
+    let j = box2d.create_joint(anc, bob, 0.0, 0.0)
+    box2d.add_body(w3, anc)
+    box2d.add_body(w3, bob)
+    box2d.add_joint(w3, j)
+    for _ in 0..60:
+        box2d.step_world(w3, 1.0 / 60.0)
+    assert(near(bob["position"]["x"], -0.928530, 0.01))
+    assert(near(bob["position"]["y"], -1.784637, 0.01))
+    assert(near(bob["rotation"], -2.051921, 0.01))
+    assert(near(bob["velocity"]["x"], -5.247238, 0.02))
+    assert(near(bob["velocity"]["y"], 2.580773, 0.02))
+    assert(near(bob["angular_velocity"], -2.906131, 0.02))
+
+@test
+fn test_stack_5_boxes():
+    let w = box2d.create_world(0.0, -10.0, 10)
+    let floor = box2d.create_body(100.0, 20.0, box2d.STATIC_MASS)
+    floor["position"] = box2d.vec2(0.0, -10.0)
+    box2d.add_body(w, floor)
+    let boxes = []
+    for i in 0..5:
+        let b = box2d.create_body(1.0, 1.0, 1.0)
+        b["position"] = box2d.vec2(0.0, 0.55 + 1.10 * float(i))
+        b["friction"] = 0.2
+        box2d.add_body(w, b)
+        boxes.push(b)
+    for _ in 0..200:
+        box2d.step_world(w, 1.0 / 60.0)
+    assert(len(w["arbiters"]) == 5)
+    assert(near(boxes[0]["position"]["y"], 0.490860, 0.005))
+    assert(near(boxes[1]["position"]["y"], 1.483251, 0.005))
+    assert(near(boxes[2]["position"]["y"], 2.476314, 0.005))
+    assert(near(boxes[3]["position"]["y"], 3.466598, 0.005))
+    assert(near(boxes[4]["position"]["y"], 4.457224, 0.005))
+    assert(near(boxes[4]["position"]["x"], 0.003243, 0.01))
+    assert(near(boxes[4]["velocity"]["y"], 0.0, 0.005))
+
+@test
+fn test_empty_large_and_hostile_inputs():
+    # Empty world steps safely
+    let we = box2d.create_world(0.0, -10.0, 10)
+    box2d.step_world(we, 1.0 / 60.0)
+    assert(len(we["bodies"]) == 0)
+
+    # Larger 10-box horizontal row + floor
+    let wl = box2d.create_world(0.0, -10.0, 10)
+    let fl = box2d.create_body(100.0, 20.0, box2d.STATIC_MASS)
+    fl["position"] = box2d.vec2(0.0, -10.0)
+    box2d.add_body(wl, fl)
+    for i in 0..10:
+        let b = box2d.create_body(1.0, 1.0, 1.0)
+        b["position"] = box2d.vec2(-9.0 + float(i) * 2.0, 1.5)
+        box2d.add_body(wl, b)
+    for _ in 0..60:
+        box2d.step_world(wl, 1.0 / 60.0)
+    assert(len(wl["arbiters"]) == 10)
+
+    # Hostile inputs
+    let bad_dim = false
+    try:
+        box2d.create_body(0.0, 1.0, 1.0)
+    catch e:
+        bad_dim = true
+    assert(bad_dim)
+
+    let bad_mass = false
+    try:
+        box2d.create_body(1.0, 1.0, -5.0)
+    catch e:
+        bad_mass = true
+    assert(bad_mass)
+
+    let bad_iters = false
+    try:
+        box2d.create_world(0.0, -10.0, 0)
+    catch e:
+        bad_iters = true
+    assert(bad_iters)
+
+    let bad_dt = false
+    try:
+        box2d.step_world(we, -0.1)
+    catch e:
+        bad_dt = true
+    assert(bad_dt)
+
+    let huge_dt = false
+    try:
+        box2d.step_world(we, 10.0)
+    catch e:
+        huge_dt = true
+    assert(huge_dt)

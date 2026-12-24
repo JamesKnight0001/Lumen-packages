@@ -1,0 +1,223 @@
+import .math2d
+
+const AXIS_FACE_A_X = 0
+const AXIS_FACE_A_Y = 1
+const AXIS_FACE_B_X = 2
+const AXIS_FACE_B_Y = 3
+
+const NO_EDGE = 0
+const EDGE1 = 1
+const EDGE2 = 2
+const EDGE3 = 3
+const EDGE4 = 4
+
+fn make_fp(in1: i64, out1: i64, in2: i64, out2: i64) -> list:
+    return [in1, out1, in2, out2]
+
+fn fp_key(fp: list) -> i64:
+    return (fp[0] & 255) | ((fp[1] & 255) << 8) | ((fp[2] & 255) << 16) | ((fp[3] & 255) << 24)
+
+fn flip_fp(fp: list) -> list:
+    return [fp[2], fp[3], fp[0], fp[1]]
+
+fn clip_vertex(v: map, fp: list) -> map:
+    return {"v": v, "fp": fp}
+
+fn clip_segment_to_line(v_in: list, normal: map, offset, clip_edge: i64) -> list:
+    let v_out = []
+    let d0 = math2d.v_dot(normal, v_in[0]["v"]) - float(offset)
+    let d1 = math2d.v_dot(normal, v_in[1]["v"]) - float(offset)
+
+    if d0 <= 0.0:
+        v_out.push(v_in[0])
+    if d1 <= 0.0:
+        v_out.push(v_in[1])
+
+    if d0 * d1 < 0.0:
+        let interp = d0 / (d0 - d1)
+        let pt = math2d.v_add(v_in[0]["v"], math2d.v_scale(math2d.v_sub(v_in[1]["v"], v_in[0]["v"]), interp))
+        if d0 > 0.0:
+            let f = v_in[0]["fp"]
+            v_out.push(clip_vertex(pt, make_fp(clip_edge, f[1], NO_EDGE, f[3])))
+        else:
+            let f = v_in[1]["fp"]
+            v_out.push(clip_vertex(pt, make_fp(f[0], clip_edge, f[2], NO_EDGE)))
+    return v_out
+
+fn compute_incident_edge(h: map, pos: map, rot: map, normal: map) -> list:
+    let rot_t = math2d.mat2_transpose(rot)
+    let n = math2d.v_neg(math2d.mat2_mul_vec(rot_t, normal))
+    let n_abs = math2d.v_abs(n)
+    let v0 = math2d.vec2(0.0, 0.0)
+    let v1 = math2d.vec2(0.0, 0.0)
+    let fp0 = make_fp(0, 0, 0, 0)
+    let fp1 = make_fp(0, 0, 0, 0)
+    let hx = h["x"]
+    let hy = h["y"]
+
+    if n_abs["x"] > n_abs["y"]:
+        if math2d.sign_f(n["x"]) > 0.0:
+            v0 = math2d.vec2(hx, -hy)
+            fp0 = make_fp(0, 0, EDGE3, EDGE4)
+            v1 = math2d.vec2(hx, hy)
+            fp1 = make_fp(0, 0, EDGE4, EDGE1)
+        else:
+            v0 = math2d.vec2(-hx, hy)
+            fp0 = make_fp(0, 0, EDGE1, EDGE2)
+            v1 = math2d.vec2(-hx, -hy)
+            fp1 = make_fp(0, 0, EDGE2, EDGE3)
+    else:
+        if math2d.sign_f(n["y"]) > 0.0:
+            v0 = math2d.vec2(hx, hy)
+            fp0 = make_fp(0, 0, EDGE4, EDGE1)
+            v1 = math2d.vec2(-hx, hy)
+            fp1 = make_fp(0, 0, EDGE1, EDGE2)
+        else:
+            v0 = math2d.vec2(-hx, -hy)
+            fp0 = make_fp(0, 0, EDGE2, EDGE3)
+            v1 = math2d.vec2(hx, -hy)
+            fp1 = make_fp(0, 0, EDGE3, EDGE4)
+
+    return [
+        clip_vertex(math2d.v_add(pos, math2d.mat2_mul_vec(rot, v0)), fp0),
+        clip_vertex(math2d.v_add(pos, math2d.mat2_mul_vec(rot, v1)), fp1),
+    ]
+
+# Exact SAT + Sutherland-Hodgman box-box contact manifold from erincatto/box2d-lite Collide.cpp
+pub fn collide_boxes(body_a: map, body_b: map) -> list:
+    let h_a = math2d.v_scale(body_a["width"], 0.5)
+    let h_b = math2d.v_scale(body_b["width"], 0.5)
+    let pos_a = body_a["position"]
+    let pos_b = body_b["position"]
+
+    let rot_a = math2d.mat2_rot(body_a["rotation"])
+    let rot_b = math2d.mat2_rot(body_b["rotation"])
+    let rot_at = math2d.mat2_transpose(rot_a)
+    let rot_bt = math2d.mat2_transpose(rot_b)
+
+    let dp = math2d.v_sub(pos_b, pos_a)
+    let d_a = math2d.mat2_mul_vec(rot_at, dp)
+    let d_b = math2d.mat2_mul_vec(rot_bt, dp)
+
+    let c_mat = math2d.mat2_mul(rot_at, rot_b)
+    let abs_c = math2d.mat2_abs(c_mat)
+    let abs_ct = math2d.mat2_transpose(abs_c)
+
+    let face_a = math2d.v_sub(math2d.v_sub(math2d.v_abs(d_a), h_a), math2d.mat2_mul_vec(abs_c, h_b))
+    if face_a["x"] > 0.0 or face_a["y"] > 0.0:
+        return []
+
+    let face_b = math2d.v_sub(math2d.v_sub(math2d.v_abs(d_b), math2d.mat2_mul_vec(abs_ct, h_a)), h_b)
+    if face_b["x"] > 0.0 or face_b["y"] > 0.0:
+        return []
+
+    let rel_tol = 0.95
+    let abs_tol = 0.01
+
+    let axis = AXIS_FACE_A_X
+    let separation = face_a["x"]
+    let normal = math2d.v_neg(rot_a["c1"])
+    if d_a["x"] > 0.0:
+        normal = rot_a["c1"]
+
+    if face_a["y"] > rel_tol * separation + abs_tol * h_a["y"]:
+        axis = AXIS_FACE_A_Y
+        separation = face_a["y"]
+        normal = math2d.v_neg(rot_a["c2"])
+        if d_a["y"] > 0.0:
+            normal = rot_a["c2"]
+
+    if face_b["x"] > rel_tol * separation + abs_tol * h_b["x"]:
+        axis = AXIS_FACE_B_X
+        separation = face_b["x"]
+        normal = math2d.v_neg(rot_b["c1"])
+        if d_b["x"] > 0.0:
+            normal = rot_b["c1"]
+
+    if face_b["y"] > rel_tol * separation + abs_tol * h_b["y"]:
+        axis = AXIS_FACE_B_Y
+        separation = face_b["y"]
+        normal = math2d.v_neg(rot_b["c2"])
+        if d_b["y"] > 0.0:
+            normal = rot_b["c2"]
+
+    let front_normal = normal
+    let front = 0.0
+    let side_normal = math2d.vec2(0.0, 0.0)
+    let neg_side = 0.0
+    let pos_side = 0.0
+    let neg_edge = NO_EDGE
+    let pos_edge = NO_EDGE
+    let incident = []
+
+    if axis == AXIS_FACE_A_X:
+        front_normal = normal
+        front = math2d.v_dot(pos_a, front_normal) + h_a["x"]
+        side_normal = rot_a["c2"]
+        let side = math2d.v_dot(pos_a, side_normal)
+        neg_side = -side + h_a["y"]
+        pos_side = side + h_a["y"]
+        neg_edge = EDGE3
+        pos_edge = EDGE1
+        incident = compute_incident_edge(h_b, pos_b, rot_b, front_normal)
+    elif axis == AXIS_FACE_A_Y:
+        front_normal = normal
+        front = math2d.v_dot(pos_a, front_normal) + h_a["y"]
+        side_normal = rot_a["c1"]
+        let side = math2d.v_dot(pos_a, side_normal)
+        neg_side = -side + h_a["x"]
+        pos_side = side + h_a["x"]
+        neg_edge = EDGE2
+        pos_edge = EDGE4
+        incident = compute_incident_edge(h_b, pos_b, rot_b, front_normal)
+    elif axis == AXIS_FACE_B_X:
+        front_normal = math2d.v_neg(normal)
+        front = math2d.v_dot(pos_b, front_normal) + h_b["x"]
+        side_normal = rot_b["c2"]
+        let side = math2d.v_dot(pos_b, side_normal)
+        neg_side = -side + h_b["y"]
+        pos_side = side + h_b["y"]
+        neg_edge = EDGE3
+        pos_edge = EDGE1
+        incident = compute_incident_edge(h_a, pos_a, rot_a, front_normal)
+    else:
+        front_normal = math2d.v_neg(normal)
+        front = math2d.v_dot(pos_b, front_normal) + h_b["y"]
+        side_normal = rot_b["c1"]
+        let side = math2d.v_dot(pos_b, side_normal)
+        neg_side = -side + h_b["x"]
+        pos_side = side + h_b["x"]
+        neg_edge = EDGE2
+        pos_edge = EDGE4
+        incident = compute_incident_edge(h_a, pos_a, rot_a, front_normal)
+
+    let cp1 = clip_segment_to_line(incident, math2d.v_neg(side_normal), neg_side, neg_edge)
+    if len(cp1) < 2:
+        return []
+    let cp2 = clip_segment_to_line(cp1, side_normal, pos_side, pos_edge)
+    if len(cp2) < 2:
+        return []
+
+    let contacts = []
+    for i in 0..2:
+        let sep = math2d.v_dot(front_normal, cp2[i]["v"]) - front
+        if sep <= 0.0:
+            let pos = math2d.v_sub(cp2[i]["v"], math2d.v_scale(front_normal, sep))
+            let fp = cp2[i]["fp"]
+            if axis == AXIS_FACE_B_X or axis == AXIS_FACE_B_Y:
+                fp = flip_fp(fp)
+            contacts.push({
+                "position": pos,
+                "normal": normal,
+                "r1": math2d.vec2(0.0, 0.0),
+                "r2": math2d.vec2(0.0, 0.0),
+                "separation": sep,
+                "pn": 0.0,
+                "pt": 0.0,
+                "pnb": 0.0,
+                "mass_normal": 0.0,
+                "mass_tangent": 0.0,
+                "bias": 0.0,
+                "feature": fp_key(fp),
+            })
+    return contacts

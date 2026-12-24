@@ -1,0 +1,17 @@
+# Pure Lumen 2D rigid-body physics engine ported from erincatto/box2d-lite (MIT).
+
+import .math2d
+import .collide
+import .world
+
+pub const STATIC_MASS = world.STATIC_MASS
+
+pub fn vec2(x, y) -> map = math2d.vec2(x, y)
+pub fn create_body(w, h, mass) -> map = world.create_body(w, h, mass)
+pub fn create_joint(b1: map, b2: map, anchor_x, anchor_y) -> map = world.create_joint(b1, b2, anchor_x, anchor_y)
+pub fn create_world(gx, gy, iterations: i64) -> map = world.create_world(gx, gy, iterations)
+pub fn add_body(w: map, body: map) -> map = world.add_body(w, body)
+pub fn add_joint(w: map, joint: map) -> map = world.add_joint(w, joint)
+pub fn clear_world(w: map) = world.clear_world(w)
+pub fn step_world(w: map, dt) = world.step_world(w, dt)
+pub fn collide_boxes(body_a: map, body_b: map) -> list = collide.collide_boxes(body_a, body_b)

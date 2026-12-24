@@ -1,0 +1,11 @@
+[package]
+name = "box2d"
+version = "0.1.0"
+description = "Pure Lumen 2D rigid-body physics engine ported from erincatto/box2d-lite (SAT box collisions, sequential impulses, warm starting, friction, revolute joints)"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["physics", "2d", "box2d", "rigid-body", "collision", "impulse"]
+files = ["src/lib.lm", "src/math2d.lm", "src/collide.lm", "src/world.lm"]
+
+[dependencies]
