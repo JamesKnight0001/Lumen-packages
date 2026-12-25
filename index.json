@@ -237,12 +237,12 @@
     },
     {
       "name": "lumen_terminal",
-      "version": "0.1.0",
-      "description": "Professional pure-Lumen rich terminal formatting, ANSI truecolor styling, Rich markup, Unicode cell-width layout, tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners, HTML/SVG export, prompts, Windows kernel32 cffi raw console, and Textual-style double-buffered TUI primitives",
+      "version": "0.2.0",
+      "description": "Super-aesthetic pure-Lumen Rich + Textual/Ratatui-caliber terminal & reactive TUI framework: 10 elevated themes, Braille 2x4 sub-pixel charts, radial arc gauges, ANSI-to-Screen compositor with scrim/drop-shadow/gradient borders, reactive signals/springs/toasts, responsive constraint layout, 19 mouse-aware widgets, fuzzy Ctrl+P palette, Windows UTF-8 CP65001 + mouse/modifier cffi driver, DEC 2026 sync rendering, and HTML/SVG export",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/color.lm", "src/style.lm", "src/cells.lm", "src/box.lm", "src/layout.lm", "src/table.lm", "src/widgets.lm", "src/syntax.lm", "src/markdown_term.lm", "src/progress.lm", "src/console.lm", "src/tui.lm"],
-      "sha256": "309651128e15870c58d142699b2f3c8bc814aa6571d42a599c3d23082e4fc144",
-      "keywords": ["terminal", "tui", "rich", "textual", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
+      "files": ["src/lib.lm", "src/color.lm", "src/style.lm", "src/cells.lm", "src/box.lm", "src/layout.lm", "src/table.lm", "src/widgets.lm", "src/syntax.lm", "src/markdown_term.lm", "src/progress.lm", "src/console.lm", "src/canvas.lm", "src/screen.lm", "src/reactive.lm", "src/tui_widgets.lm", "src/tui_controls.lm", "src/tui.lm"],
+      "sha256": "d895523af41f042191039f9c15af19beb101f7ffe993ac271404a09b88ab9320",
+      "keywords": ["terminal", "tui", "rich", "textual", "ratatui", "reactive", "braille", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
     }
   ]
 }

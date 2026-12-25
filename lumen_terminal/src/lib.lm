@@ -1,7 +1,9 @@
-# Lumen Terminal v0.1.0 — Rich/Textual-caliber terminal styling, layout,
-# tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners,
-# HTML/SVG screenshot export, prompts, Windows kernel32 cffi raw console,
-# and double-buffered TUI primitives (zero external dependencies).
+# Lumen Terminal v0.2.0 — Rich + Textual/Ratatui-caliber terminal styling,
+# Braille 2x4 sub-pixel graphics, reactive signals/springs/toasts, responsive
+# constraint-based Flexbox/Dock/Grid layout, 19 mouse-aware widgets, fuzzy
+# Command Palette (Ctrl+P), 10 elevated themes, Windows UTF-8 CP65001 + mouse
+# cffi console driver, DEC 2026 synchronized delta ANSI compositor, and
+# pixel-accurate HTML/SVG screenshot export (zero external dependencies).
 
 import .color
 import .style
@@ -14,9 +16,13 @@ import .syntax
 import .markdown_term
 import .progress
 import .console
+import .canvas
+import .screen
+import .reactive
+import .tui_widgets
 import .tui
 
-# --- Color & Themes ---
+# --- Color & 10 Elevated Themes ---
 pub fn rgb(r: i64, g: i64, b: i64) -> map = color.rgb(r, g, b)
 pub fn color_ansi(code: i64) -> map = color.color_ansi(code)
 pub fn parse_color(raw: str) -> map = color.parse_color(raw)
@@ -30,6 +36,7 @@ pub fn auto_fg_for_bg(bg: map) -> map = color.auto_fg_for_bg(bg)
 pub fn detect_color_system() -> str = color.detect_color_system()
 
 # --- Styles, Markup & Gradient Text ---
+pub fn esc() -> str = style.esc()
 pub fn style_null() -> map = style.style_null()
 pub fn parse_style(spec: str) -> map = style.parse_style(spec)
 pub fn style_merge(base: map, over: map) -> map = style.style_merge(base, over)
@@ -39,12 +46,18 @@ pub fn gradient_text(text: str, hex_stops: list, bold: bool = false, color_sys: 
 pub fn parse_markup(raw: str, theme: map = {}) -> list = style.parse_markup(raw, theme)
 pub fn render_markup(raw: str, color_sys: str = "truecolor", theme: map = {}) -> str = style.render_markup(raw, color_sys, theme)
 pub fn strip_markup(raw: str) -> str = style.strip_markup(raw)
+pub fn theme_list() -> list = style.theme_list()
 pub fn theme_get(name: str) -> map = style.theme_get(name)
 pub fn theme_tokyo_night() -> map = style.theme_tokyo_night()
 pub fn theme_catppuccin() -> map = style.theme_catppuccin()
+pub fn theme_rose_pine() -> map = style.theme_rose_pine()
+pub fn theme_vesper() -> map = style.theme_vesper()
+pub fn theme_synthwave_84() -> map = style.theme_synthwave_84()
+pub fn theme_ocean_glass() -> map = style.theme_ocean_glass()
 pub fn theme_dracula() -> map = style.theme_dracula()
 pub fn theme_nord() -> map = style.theme_nord()
 pub fn theme_gruvbox() -> map = style.theme_gruvbox()
+pub fn theme_github_light() -> map = style.theme_github_light()
 
 # --- Unicode Cells & ANSI Text Surgery ---
 pub fn cp_width(cp: i64) -> i64 = cells.cp_width(cp)
@@ -56,7 +69,7 @@ pub fn pad_cells(s: str, width: i64, align: str = "left", fill: str = " ") -> st
 pub fn fit_cells(s: str, width: i64, align: str = "left", ellipsis: str = "…") -> str = cells.fit_cells(s, width, align, ellipsis)
 pub fn wrap_lines(s: str, max_w: i64) -> list = cells.wrap_lines(s, max_w)
 
-# --- Boxes & Layout ---
+# --- Boxes & Static Layout ---
 pub fn box_get(name: str) -> map = box.box_get(name)
 pub fn rule(title: str = "", align: str = "center", ch: str = "─", style_spec: str = "#3b4261", width: i64 = 72, color_sys: str = "truecolor") -> str = layout.rule(title, align, ch, style_spec, width, color_sys)
 pub fn panel(content: str, title: str = "", subtitle: str = "", box_name: str = "rounded", border_spec: str = "#7aa2f7", title_spec: str = "bold #c0caf5", width: i64 = 0, pad_v: i64 = 0, pad_h: i64 = 2, expand: bool = false, title_align: str = "left", color_sys: str = "truecolor") -> str = layout.panel(content, title, subtitle, box_name, border_spec, title_spec, width, pad_v, pad_h, expand, title_align, color_sys)
@@ -104,7 +117,19 @@ pub fn progress_render_bar(done: f64, total: f64, width: i64 = 32, fg_low: str =
 pub fn progress_render(p: map, elapsed_s: f64 = -1.0, color_sys: str = "truecolor") -> str = progress.progress_render(p, elapsed_s, color_sys)
 pub fn step_tracker(steps: list, color_sys: str = "truecolor") -> str = progress.step_tracker(steps, color_sys)
 
-# --- Console, Prompts, Export & Windows cffi ---
+# --- Console, UTF-8 Fix, Mouse, Sync, Export & Windows cffi ---
+pub fn utf8_char(cp: i64) -> str = console.utf8_char(cp)
+pub fn enable_utf8_console() -> bool = console.enable_utf8_console()
+pub fn alt_screen_enter() -> str = console.alt_screen_enter()
+pub fn alt_screen_exit() -> str = console.alt_screen_exit()
+pub fn cursor_hide() -> str = console.cursor_hide()
+pub fn cursor_show() -> str = console.cursor_show()
+pub fn cursor_move(row_1: i64, col_1: i64) -> str = console.cursor_move(row_1, col_1)
+pub fn clear_screen() -> str = console.clear_screen()
+pub fn sync_begin() -> str = console.sync_begin()
+pub fn sync_end() -> str = console.sync_end()
+pub fn mouse_enable() -> str = console.mouse_enable()
+pub fn mouse_disable() -> str = console.mouse_disable()
 pub fn console_new(w: i64 = 0, h: i64 = 0, color_sys: str = "", theme: str = "tokyo_night", record: bool = false) -> map = console.console_new(w, h, color_sys, theme, record)
 pub fn console_print(con: map, text: str) = console.console_print(con, text)
 pub fn console_record(con: map, text: str) = console.console_record(con, text)
@@ -115,30 +140,118 @@ pub fn prompt_text(q: str, dflt: str = "", color_sys: str = "truecolor") -> str 
 pub fn prompt_confirm(q: str, dflt: bool = true, color_sys: str = "truecolor") -> bool = console.prompt_confirm(q, dflt, color_sys)
 pub fn prompt_select(q: str, choices: list, dflt: i64 = 0, color_sys: str = "truecolor") -> str = console.prompt_select(q, choices, dflt, color_sys)
 pub fn win_console_open() -> map = console.win_console_open()
+pub fn win_enable_utf8(drv: map) -> bool = console.win_enable_utf8(drv)
+pub fn win_get_output_cp(drv: map) -> i64 = console.win_get_output_cp(drv)
 pub fn win_enable_vt(drv: map) -> bool = console.win_enable_vt(drv)
 pub fn win_set_raw_input(drv: map, raw: bool) -> bool = console.win_set_raw_input(drv, raw)
 pub fn win_term_size(drv: map) -> map = console.win_term_size(drv)
 pub fn win_poll_event(drv: map) -> map = console.win_poll_event(drv)
+pub fn win_poll_events(drv: map, max_events: i64 = 32) -> list = console.win_poll_events(drv, max_events)
 pub fn win_console_close(drv: map) = console.win_console_close(drv)
 
-# --- Textual-Style TUI ---
-pub fn screen_new(w: i64, h: i64, bg: str = "#1a1b26", fg: str = "#c0caf5") -> map = tui.screen_new(w, h, bg, fg)
-pub fn screen_put(scr: map, x: i64, y: i64, ch: str, fg: str = "", bg: str = "", bold: bool = false) = tui.screen_put(scr, x, y, ch, fg, bg, bold)
-pub fn screen_write(scr: map, x: i64, y: i64, text: str, fg: str = "", bg: str = "", bold: bool = false, max_w: i64 = 0) = tui.screen_write(scr, x, y, text, fg, bg, bold, max_w)
-pub fn screen_draw_box(scr: map, x: i64, y: i64, rw: i64, rh: i64, box_name: str, fg: str, bg: str, title: str = "", tfg: str = "") = tui.screen_draw_box(scr, x, y, rw, rh, box_name, fg, bg, title, tfg)
-pub fn screen_to_plain(scr: map) -> str = tui.screen_to_plain(scr)
-pub fn screen_diff_ansi(prev: map, next: map, color_sys: str = "truecolor") -> str = tui.screen_diff_ansi(prev, next, color_sys)
-pub fn w_header(title: str, subtitle: str = "") -> map = tui.w_header(title, subtitle)
-pub fn w_footer(bindings: list) -> map = tui.w_footer(bindings)
-pub fn w_tabs(labels: list, active: i64 = 0) -> map = tui.w_tabs(labels, active)
-pub fn w_input(label: str, val: str = "", placeholder: str = "") -> map = tui.w_input(label, val, placeholder)
-pub fn w_button(label: str, id: str = "") -> map = tui.w_button(label, id)
-pub fn w_checkbox(label: str, checked: bool = false) -> map = tui.w_checkbox(label, checked)
-pub fn w_list(title: str, items: list, sel: i64 = 0) -> map = tui.w_list(title, items, sel)
-pub fn w_static(title: str, text: str) -> map = tui.w_static(title, text)
-pub fn w_modal(title: str, msg: str, open: bool = false) -> map = tui.w_modal(title, msg, open)
+# --- Braille 2x4 Sub-Pixel & Half-Block Canvas ---
+pub fn braille_new(cw: i64, ch: i64, bg_hex: str = "") -> map = canvas.braille_new(cw, ch, bg_hex)
+pub fn braille_set(cv: map, px: i64, py: i64, fg_hex: str = "") = canvas.braille_set(cv, px, py, fg_hex)
+pub fn braille_unset(cv: map, px: i64, py: i64) = canvas.braille_unset(cv, px, py)
+pub fn braille_line(cv: map, x0: i64, y0: i64, x1: i64, y1: i64, fg_hex: str = "") = canvas.braille_line(cv, x0, y0, x1, y1, fg_hex)
+pub fn braille_rect(cv: map, x: i64, y: i64, rw: i64, rh: i64, fg_hex: str = "") = canvas.braille_rect(cv, x, y, rw, rh, fg_hex)
+pub fn braille_circle(cv: map, cx: f64, cy: f64, r: f64, fg_hex: str = "", steps: i64 = 48) = canvas.braille_circle(cv, cx, cy, r, fg_hex, steps)
+pub fn braille_plot_series(cv: map, values: list, lo: f64, hi: f64, fg_low: str, fg_high: str, fill_area: bool = false) = canvas.braille_plot_series(cv, values, lo, hi, fg_low, fg_high, fill_area)
+pub fn braille_scatter(cv: map, xs: list, ys: list, xlo: f64, xhi: f64, ylo: f64, yhi: f64, fg_hex: str) = canvas.braille_scatter(cv, xs, ys, xlo, xhi, ylo, yhi, fg_hex)
+pub fn braille_to_lines(cv: map, dflt_fg: str, color_sys: str = "truecolor") -> list = canvas.braille_to_lines(cv, dflt_fg, color_sys)
+pub fn hb_new(cw: i64, ch: i64, bg_hex: str = "#0b1020") -> map = canvas.hb_new(cw, ch, bg_hex)
+pub fn hb_set(hb: map, x: i64, y: i64, hex_col: str) = canvas.hb_set(hb, x, y, hex_col)
+pub fn hb_fill_gradient(hb: map, stops: list, phase: f64 = 0.0) = canvas.hb_fill_gradient(hb, stops, phase)
+pub fn hb_to_lines(hb: map, color_sys: str = "truecolor") -> list = canvas.hb_to_lines(hb, color_sys)
+pub fn shimmer_text(text: str, stops: list, phase: f64 = 0.0, bold: bool = true, color_sys: str = "truecolor") -> str = canvas.shimmer_text(text, stops, phase, bold, color_sys)
+pub fn aurora_bar(width: i64, phase: f64, stops: list, ch: str = "▀", color_sys: str = "truecolor") -> str = canvas.aurora_bar(width, phase, stops, ch, color_sys)
+pub fn ring_gauge(frac: f64, rad: i64, fg_lo: str, fg_hi: str, track_hex: str, bg_hex: str = "") -> map = canvas.ring_gauge(frac, rad, fg_lo, fg_hi, track_hex, bg_hex)
+
+# --- Upgraded Double-Buffered Compositor Screen ---
+pub fn screen_new(w: i64, h: i64, bg: str = "#1a1b26", fg: str = "#c0caf5") -> map = screen.screen_new(w, h, bg, fg)
+pub fn screen_push_clip(scr: map, x: i64, y: i64, rw: i64, rh: i64) = screen.screen_push_clip(scr, x, y, rw, rh)
+pub fn screen_pop_clip(scr: map) = screen.screen_pop_clip(scr)
+pub fn screen_put(scr: map, x: i64, y: i64, ch: str, fg: str = "", bg: str = "", bold: bool = false) = screen.screen_put(scr, x, y, ch, fg, bg, bold)
+pub fn screen_put_ex(scr: map, x: i64, y: i64, ch: str, fg: str = "", bg: str = "", flags: i64 = 0, cw: i64 = 1) = screen.screen_put_ex(scr, x, y, ch, fg, bg, flags, cw)
+pub fn screen_fill(scr: map, x: i64, y: i64, rw: i64, rh: i64, ch: str, fg: str, bg: str, bold: bool = false) = screen.screen_fill(scr, x, y, rw, rh, ch, fg, bg, bold)
+pub fn screen_write(scr: map, x: i64, y: i64, text: str, fg: str = "", bg: str = "", bold: bool = false, max_w: i64 = 0) = screen.screen_write(scr, x, y, text, fg, bg, bold, max_w)
+pub fn screen_write_gradient(scr: map, x: i64, y: i64, text: str, stops: list, bg: str = "", bold: bool = true, phase: f64 = 0.0, max_w: i64 = 0) = screen.screen_write_gradient(scr, x, y, text, stops, bg, bold, phase, max_w)
+pub fn screen_dim_rect(scr: map, x: i64, y: i64, rw: i64, rh: i64, tint: str = "#060810", alpha: f64 = 0.55) = screen.screen_dim_rect(scr, x, y, rw, rh, tint, alpha)
+pub fn screen_drop_shadow(scr: map, x: i64, y: i64, rw: i64, rh: i64, tint: str = "#05070e", alpha: f64 = 0.65) = screen.screen_drop_shadow(scr, x, y, rw, rh, tint, alpha)
+pub fn screen_draw_box(scr: map, x: i64, y: i64, rw: i64, rh: i64, box_name: str, fg: str, bg: str, title: str = "", tfg: str = "") = screen.screen_draw_box(scr, x, y, rw, rh, box_name, fg, bg, title, tfg)
+pub fn screen_draw_box_ex(scr: map, x: i64, y: i64, rw: i64, rh: i64, box_name: str, bfg: str, bg: str, title: str = "", tfg: str = "", badge_t: str = "", b_fg: str = "#0f172a", b_bg: str = "", grad_stops: list = [], grad_phase: f64 = 0.0, foot_hint: str = "", h_fg: str = "") = screen.screen_draw_box_ex(scr, x, y, rw, rh, box_name, bfg, bg, title, tfg, badge_t, b_fg, b_bg, grad_stops, grad_phase, foot_hint, h_fg)
+pub fn screen_blit_ansi(scr: map, x: i64, y: i64, ansi_t: str, max_w: i64 = 0, max_h: i64 = 0, dfg: str = "", dbg: str = "") = screen.screen_blit_ansi(scr, x, y, ansi_t, max_w, max_h, dfg, dbg)
+pub fn screen_to_plain(scr: map) -> str = screen.screen_to_plain(scr)
+pub fn screen_to_ansi(scr: map, color_sys: str = "truecolor") -> str = screen.screen_to_ansi(scr, color_sys)
+pub fn screen_diff_ansi(prev: map, next: map, color_sys: str = "truecolor", sync_wrap: bool = false) -> str = screen.screen_diff_ansi(prev, next, color_sys, sync_wrap)
+pub fn screen_export_html(scr: map, title: str = "Lumen Terminal") -> str = screen.screen_export_html(scr, title)
+pub fn screen_export_svg(scr: map, title: str = "Lumen Terminal") -> str = screen.screen_export_svg(scr, title)
+
+# --- Reactive Store, Springs, Tweens, Layout Engine, Hit-Test & Fuzzy Match ---
+pub fn store_new(initial: map = {}) -> map = reactive.store_new(initial)
+pub fn store_get(st: map, key: str, dflt = nil) = reactive.store_get(st, key, dflt)
+pub fn store_set(st: map, key: str, val) = reactive.store_set(st, key, val)
+pub fn store_batch(st: map, patch: map) = reactive.store_batch(st, patch)
+pub fn store_watch(st: map, key: str, cb) = reactive.store_watch(st, key, cb)
+pub fn store_computed(st: map, key: str, deps: list, compute_fn) = reactive.store_computed(st, key, deps, compute_fn)
+pub fn store_is_dirty(st: map) -> bool = reactive.store_is_dirty(st)
+pub fn store_clear_dirty(st: map) = reactive.store_clear_dirty(st)
+pub fn ease(name: str, t: f64) -> f64 = reactive.ease(name, t)
+pub fn tween_new(initial: f64, target: f64, dur_ms: f64 = 280.0, easing_name: str = "out_cubic") -> map = reactive.tween_new(initial, target, dur_ms, easing_name)
+pub fn tween_set_target(tw: map, next_target: f64, dur_ms: f64 = 280.0) = reactive.tween_set_target(tw, next_target, dur_ms)
+pub fn tween_step(tw: map, dt_ms: f64) -> f64 = reactive.tween_step(tw, dt_ms)
+pub fn spring_new(initial: f64, stiffness: f64 = 190.0, damping: f64 = 24.0) -> map = reactive.spring_new(initial, stiffness, damping)
+pub fn spring_set_target(sp: map, target: f64) = reactive.spring_set_target(sp, target)
+pub fn spring_step(sp: map, dt_s: f64) -> f64 = reactive.spring_step(sp, dt_s)
+pub fn rect_new(x: i64, y: i64, w: i64, h: i64) -> map = reactive.rect_new(x, y, w, h)
+pub fn rect_inset(r: map, top: i64, right: i64, bottom: i64, left: i64) -> map = reactive.rect_inset(r, top, right, bottom, left)
+pub fn rect_contains(r: map, px: i64, py: i64) -> bool = reactive.rect_contains(r, px, py)
+pub fn c_fixed(n: i64) -> map = reactive.c_fixed(n)
+pub fn c_pct(p: f64) -> map = reactive.c_pct(p)
+pub fn c_fr(w: f64 = 1.0) -> map = reactive.c_fr(w)
+pub fn c_minmax(lo: i64, hi: i64, fr_w: f64 = 1.0) -> map = reactive.c_minmax(lo, hi, fr_w)
+pub fn layout_breakpoint(w: i64) -> str = reactive.layout_breakpoint(w)
+pub fn layout_split_h(rect: map, cs: list, gap: i64 = 0) -> list = reactive.layout_split_h(rect, cs, gap)
+pub fn layout_split_v(rect: map, cs: list, gap: i64 = 0) -> list = reactive.layout_split_v(rect, cs, gap)
+pub fn layout_grid(rect: map, cols: i64, rows: i64, gx: i64 = 1, gy: i64 = 0) -> list = reactive.layout_grid(rect, cols, rows, gx, gy)
+pub fn layout_dock(rect: map, top_h: i64 = 1, bot_h: i64 = 1, left_w: i64 = 0, right_w: i64 = 0) -> map = reactive.layout_dock(rect, top_h, bot_h, left_w, right_w)
+pub fn layout_center(rect: map, mw: i64, mh: i64) -> map = reactive.layout_center(rect, mw, mh)
+pub fn fuzzy_score(query: str, text: str) -> i64 = reactive.fuzzy_score(query, text)
+pub fn fuzzy_filter(query: str, commands: list) -> list = reactive.fuzzy_filter(query, commands)
+
+# --- 19 Aesthetic Interactive Widgets & Reactive App Shell ---
+pub fn w_header(title: str, subtitle: str = "", badge_t: str = "LIVE") -> map = tui_widgets.w_header(title, subtitle, badge_t)
+pub fn w_footer(bindings: list) -> map = tui_widgets.w_footer(bindings)
+pub fn w_tabs(labels: list, active: i64 = 0, badges: list = []) -> map = tui_widgets.w_tabs(labels, active, badges)
+pub fn w_kpi(title: str, value: str, delta: str = "", positive: bool = true, trend: list = [], accent_key: str = "accent") -> map = tui_widgets.w_kpi(title, value, delta, positive, trend, accent_key)
+pub fn w_chart(title: str, series_list: list, mode: str = "area", y_min = nil, y_max = nil, unit: str = "") -> map = tui_widgets.w_chart(title, series_list, mode, y_min, y_max, unit)
+pub fn w_gauge(title: str, value: f64, max_val: f64 = 100.0, mode: str = "ring", sub: str = "") -> map = tui_widgets.w_gauge(title, value, max_val, mode, sub)
+pub fn w_datatable(title: str, columns: list, rows: list, sel: i64 = 0) -> map = tui_widgets.w_datatable(title, columns, rows, sel)
+pub fn dt_sort(tbl: map, col_idx: i64) = tui_widgets.dt_sort(tbl, col_idx)
+pub fn w_list(title: str, items: list, sel: i64 = 0, meta: list = []) -> map = tui_widgets.w_list(title, items, sel, meta)
+pub fn w_tree(title: str, nodes: list, sel: i64 = 0) -> map = tui_widgets.w_tree(title, nodes, sel)
+pub fn w_input(label: str, val: str = "", placeholder: str = "", password: bool = false, error: str = "") -> map = tui_widgets.w_input(label, val, placeholder, password, error)
+pub fn w_button(label: str, id: str = "", variant: str = "primary") -> map = tui_widgets.w_button(label, id, variant)
+pub fn w_switch(label: str, checked: bool = false) -> map = tui_widgets.w_switch(label, checked)
+pub fn w_checkbox(label: str, checked: bool = false) -> map = tui_widgets.w_checkbox(label, checked)
+pub fn w_slider(label: str, val: f64 = 50.0, min_v: f64 = 0.0, max_v: f64 = 100.0, step: f64 = 5.0, unit: str = "%") -> map = tui_widgets.w_slider(label, val, min_v, max_v, step, unit)
+pub fn w_select(label: str, options: list, sel: i64 = 0) -> map = tui_widgets.w_select(label, options, sel)
+pub fn w_log(title: str, lines: list = [], auto_follow: bool = true) -> map = tui_widgets.w_log(title, lines, auto_follow)
+pub fn w_static(title: str, text: str) -> map = tui_widgets.w_static(title, text)
+pub fn w_rich(title: str, ansi_text: str, badge_t: str = "") -> map = tui_widgets.w_rich(title, ansi_text, badge_t)
+pub fn w_palette(commands: list = [], open: bool = false) -> map = tui_widgets.w_palette(commands, open)
+pub fn w_modal(title: str, msg: str, open: bool = false, ok_lbl: str = "OK", cancel_lbl: str = "Cancel") -> map = tui_widgets.w_modal(title, msg, open, ok_lbl, cancel_lbl)
 pub fn app_new(title: str, w: i64 = 80, h: i64 = 24, theme: str = "tokyo_night") -> map = tui.app_new(title, w, h, theme)
+pub fn app_set_theme(app: map, name: str) = tui.app_set_theme(app, name)
+pub fn app_cycle_theme(app: map) -> str = tui.app_cycle_theme(app)
 pub fn app_add(app: map, w_def: map, x: i64, y: i64, rw: i64, rh: i64, focusable: bool = true) = tui.app_add(app, w_def, x, y, rw, rh, focusable)
+pub fn app_set_layout(app: map, layout_fn) = tui.app_set_layout(app, layout_fn)
+pub fn app_set_on_tick(app: map, cb) = tui.app_set_on_tick(app, cb)
+pub fn app_set_on_key(app: map, cb) = tui.app_set_on_key(app, cb)
+pub fn app_register_command(app: map, id: str, title: str, shortcut: str, cat: str, action_fn) = tui.app_register_command(app, id, title, shortcut, cat, action_fn)
+pub fn app_push_toast(app: map, kind: str, title: str, body: str = "", ttl_ms: f64 = 3200.0) = tui.app_push_toast(app, kind, title, body, ttl_ms)
+pub fn app_tick(app: map, dt_ms: f64) = tui.app_tick(app, dt_ms)
 pub fn app_render_screen(app: map) -> map = tui.app_render_screen(app)
 pub fn app_step(app: map, key: str) -> str = tui.app_step(app, key)
-pub fn app_run_live(app: map, max_frames: i64 = 0, color_sys: str = "truecolor") = tui.app_run_live(app, max_frames, color_sys)
+pub fn app_handle_event(app: map, ev: map) -> str = tui.app_handle_event(app, ev)
+pub fn app_run_live(app: map, max_frames: i64 = 0, color_sys: str = "truecolor", fps_target: i64 = 30) = tui.app_run_live(app, max_frames, color_sys, fps_target)

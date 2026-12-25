@@ -1,0 +1,477 @@
+# Upgraded double-buffered Screen compositor for lumen_terminal v0.2.0.
+# Features: full SGR attributes (bold/dim/italic/underline/strike/reverse),
+# wide-character continuation cells, clipping stack, alpha color blending,
+# translucent drop shadows & modal scrims, gradient pill-badge borders,
+# full ANSI-to-Screen blitter, DEC 2026 synchronized delta ANSI output,
+# and pixel-accurate HTML/SVG screenshot export.
+
+import bytes
+import .color
+import .style
+import .cells
+import .box
+import .console
+
+pub fn screen_new(width: i64, height: i64, bg_hex: str = "#1a1b26", fg_hex: str = "#c0caf5") -> map:
+    let w = width
+    let h = height
+    if w < 0:
+        w = 0
+    if h < 0:
+        h = 0
+    let chs = []
+    let fgs = []
+    let bgs = []
+    let flags = []
+    # Bit flags per cell: 1=bold, 2=dim, 4=italic, 8=underline, 16=strike, 32=reverse, 64=wide_cont
+    let total = w * h
+    let i = 0
+    while i < total:
+        chs.push(" ")
+        fgs.push(fg_hex)
+        bgs.push(bg_hex)
+        flags.push(0)
+        i = i + 1
+    return {
+        "width": w,
+        "height": h,
+        "bg": bg_hex,
+        "fg": fg_hex,
+        "ch": chs,
+        "fg_c": fgs,
+        "bg_c": bgs,
+        "flags": flags,
+        "clips": [],
+    }
+
+pub fn screen_push_clip(scr: map, x: i64, y: i64, rw: i64, rh: i64):
+    let x0 = x
+    let y0 = y
+    let x1 = x + rw
+    let y1 = y + rh
+    let clips = scr["clips"]
+    if len(clips) > 0:
+        let top = clips[len(clips) - 1]
+        if top["x0"] > x0:
+            x0 = top["x0"]
+        if top["y0"] > y0:
+            y0 = top["y0"]
+        if top["x1"] < x1:
+            x1 = top["x1"]
+        if top["y1"] < y1:
+            y1 = top["y1"]
+    clips.push({"x0": x0, "y0": y0, "x1": x1, "y1": y1})
+
+pub fn screen_pop_clip(scr: map):
+    if len(scr["clips"]) > 0:
+        scr["clips"].pop()
+
+fn _in_clip(scr: map, x: i64, y: i64) -> bool:
+    if x < 0 or y < 0 or x >= scr["width"] or y >= scr["height"]:
+        return false
+    let clips = scr["clips"]
+    if len(clips) > 0:
+        let top = clips[len(clips) - 1]
+        if x < top["x0"] or y < top["y0"] or x >= top["x1"] or y >= top["y1"]:
+            return false
+    return true
+
+pub fn make_flags(bold: bool = false, dim: bool = false, italic: bool = false, under: bool = false, strike: bool = false, rev: bool = false) -> i64:
+    let f = 0
+    if bold:
+        f = f | 1
+    if dim:
+        f = f | 2
+    if italic:
+        f = f | 4
+    if under:
+        f = f | 8
+    if strike:
+        f = f | 16
+    if rev:
+        f = f | 32
+    return f
+
+pub fn screen_put_ex(scr: map, x: i64, y: i64, ch: str, fg_hex: str = "", bg_hex: str = "", cell_flags: i64 = 0, cell_w: i64 = 1):
+    if not _in_clip(scr, x, y):
+        return
+    let w = scr["width"]
+    let idx = y * w + x
+    # If overwriting the continuation half of an old wide char, clear its lead cell
+    if (scr["flags"][idx] & 64) != 0 and x > 0:
+        scr["ch"][idx - 1] = " "
+        scr["flags"][idx - 1] = scr["flags"][idx - 1] & 63
+    scr["ch"][idx] = ch
+    if fg_hex != "":
+        scr["fg_c"][idx] = fg_hex
+    if bg_hex != "":
+        scr["bg_c"][idx] = bg_hex
+    scr["flags"][idx] = cell_flags & 63
+    if cell_w == 2 and x + 1 < w and _in_clip(scr, x + 1, y):
+        let idx2 = idx + 1
+        scr["ch"][idx2] = ""
+        if fg_hex != "":
+            scr["fg_c"][idx2] = fg_hex
+        if bg_hex != "":
+            scr["bg_c"][idx2] = bg_hex
+        scr["flags"][idx2] = 64
+
+pub fn screen_put(scr: map, x: i64, y: i64, ch: str, fg_hex: str = "", bg_hex: str = "", is_bold: bool = false):
+    let fl = 0
+    if is_bold:
+        fl = 1
+    screen_put_ex(scr, x, y, ch, fg_hex, bg_hex, fl, cells.cell_len(ch))
+
+pub fn screen_fill_ex(scr: map, x: i64, y: i64, rw: i64, rh: i64, ch: str, fg_hex: str, bg_hex: str, cell_flags: i64 = 0):
+    let ry = y
+    while ry < y + rh:
+        let rx = x
+        while rx < x + rw:
+            screen_put_ex(scr, rx, ry, ch, fg_hex, bg_hex, cell_flags, 1)
+            rx = rx + 1
+        ry = ry + 1
+
+pub fn screen_fill(scr: map, x: i64, y: i64, rw: i64, rh: i64, ch: str, fg_hex: str, bg_hex: str, is_bold: bool = false):
+    let fl = 0
+    if is_bold:
+        fl = 1
+    screen_fill_ex(scr, x, y, rw, rh, ch, fg_hex, bg_hex, fl)
+
+pub fn screen_write_ex(scr: map, x: i64, y: i64, text: str, fg_hex: str = "", bg_hex: str = "", cell_flags: i64 = 0, max_w: i64 = 0):
+    let toks = cells.tokenize_ansi(cells.strip_ansi(text))
+    let cx = x
+    let limit = scr["width"]
+    if max_w > 0 and x + max_w < limit:
+        limit = x + max_w
+    for tk in toks:
+        if not tk["is_esc"]:
+            let tw = tk["width"]
+            if tw <= 0:
+                continue
+            if cx + tw > limit:
+                return
+            screen_put_ex(scr, cx, y, tk["text"], fg_hex, bg_hex, cell_flags, tw)
+            cx = cx + tw
+
+pub fn screen_write(scr: map, x: i64, y: i64, text: str, fg_hex: str = "", bg_hex: str = "", is_bold: bool = false, max_w: i64 = 0):
+    let fl = 0
+    if is_bold:
+        fl = 1
+    screen_write_ex(scr, x, y, text, fg_hex, bg_hex, fl, max_w)
+
+pub fn screen_write_gradient(scr: map, x: i64, y: i64, text: str, stops: list, bg_hex: str = "", is_bold: bool = true, phase: f64 = 0.0, max_w: i64 = 0):
+    let toks = cells.tokenize_ansi(cells.strip_ansi(text))
+    let parsed = []
+    for s in stops:
+        parsed.push(color.parse_color(s))
+    if len(parsed) == 0:
+        screen_write(scr, x, y, text, scr["fg"], bg_hex, is_bold, max_w)
+        return
+    let vis = []
+    for tk in toks:
+        if not tk["is_esc"] and tk["width"] > 0:
+            vis.push(tk)
+    let n = len(vis)
+    let cx = x
+    let limit = scr["width"]
+    if max_w > 0 and x + max_w < limit:
+        limit = x + max_w
+    let fl = 0
+    if is_bold:
+        fl = 1
+    let i = 0
+    while i < n:
+        let tw = vis[i]["width"]
+        if cx + tw > limit:
+            return
+        let t = 0.0
+        if n > 1:
+            t = float(i) / float(n - 1)
+        t = t + phase
+        t = t - float(int(t))
+        if t < 0.0:
+            t = t + 1.0
+        let fg = color.color_to_hex(color.sample_gradient(parsed, t))
+        screen_put_ex(scr, cx, y, vis[i]["text"], fg, bg_hex, fl, tw)
+        cx = cx + tw
+        i = i + 1
+
+# --- Alpha Scrim, Tinted Blending & Translucent Drop Shadows ---
+
+pub fn screen_dim_rect(scr: map, x: i64, y: i64, rw: i64, rh: i64, tint_hex: str = "#060810", alpha: f64 = 0.55):
+    let tc = color.parse_color(tint_hex)
+    let w = scr["width"]
+    let ry = y
+    while ry < y + rh:
+        let rx = x
+        while rx < x + rw:
+            if _in_clip(scr, rx, ry):
+                let idx = ry * w + rx
+                let fg_c = color.parse_color(scr["fg_c"][idx])
+                let bg_c = color.parse_color(scr["bg_c"][idx])
+                scr["fg_c"][idx] = color.color_to_hex(color.color_lerp(fg_c, tc, alpha * 0.9))
+                scr["bg_c"][idx] = color.color_to_hex(color.color_lerp(bg_c, tc, alpha))
+                scr["flags"][idx] = scr["flags"][idx] | 2
+            rx = rx + 1
+        ry = ry + 1
+
+pub fn screen_drop_shadow(scr: map, x: i64, y: i64, rw: i64, rh: i64, shadow_hex: str = "#05070e", alpha: f64 = 0.65):
+    # Right vertical shadow (2 cols) + bottom horizontal shadow (1 row)
+    screen_dim_rect(scr, x + rw, y + 1, 2, rh, shadow_hex, alpha)
+    screen_dim_rect(scr, x + 2, y + rh, rw, 1, shadow_hex, alpha)
+
+# --- Styled & Gradient Borders with Optional Top-Right Pill Badge ---
+
+fn _box_border_col(use_grad: bool, border_fg: str, parsed: list, grad_phase: f64, t_raw: f64) -> str:
+    if not use_grad:
+        return border_fg
+    let t = t_raw + grad_phase
+    t = t - float(int(t))
+    if t < 0.0:
+        t = t + 1.0
+    return color.color_to_hex(color.sample_gradient(parsed, t))
+
+pub fn screen_draw_box_ex(
+    scr: map, x: i64, y: i64, rw: i64, rh: i64,
+    box_name: str, border_fg: str, bg_hex: str,
+    title: str = "", title_fg: str = "",
+    badge_text: str = "", badge_fg: str = "#0f172a", badge_bg: str = "",
+    grad_stops: list = [], grad_phase: f64 = 0.0,
+    footer_hint: str = "", hint_fg: str = "",
+):
+    if rw < 2 or rh < 2:
+        return
+    let bx = box.box_get(box_name)
+    let use_grad = len(grad_stops) >= 2
+    let parsed = []
+    if use_grad:
+        for s in grad_stops:
+            parsed.push(color.parse_color(s))
+    screen_fill_ex(scr, x, y, rw, rh, " ", scr["fg"], bg_hex, 0)
+    let perimeter = float(rw * 2 + rh * 2)
+    screen_put_ex(scr, x, y, bx["tl"], _box_border_col(use_grad, border_fg, parsed, grad_phase, 0.0), bg_hex, 0, 1)
+    screen_put_ex(scr, x + rw - 1, y, bx["tr"], _box_border_col(use_grad, border_fg, parsed, grad_phase, float(rw) / perimeter), bg_hex, 0, 1)
+    screen_put_ex(scr, x, y + rh - 1, bx["bl"], _box_border_col(use_grad, border_fg, parsed, grad_phase, float(rw * 2 + rh) / perimeter), bg_hex, 0, 1)
+    screen_put_ex(scr, x + rw - 1, y + rh - 1, bx["br"], _box_border_col(use_grad, border_fg, parsed, grad_phase, float(rw + rh) / perimeter), bg_hex, 0, 1)
+    let rx = x + 1
+    while rx < x + rw - 1:
+        let frac_t = float(rx - x) / perimeter
+        let frac_b = float(rw + rh + (x + rw - 1 - rx)) / perimeter
+        screen_put_ex(scr, rx, y, bx["th"], _box_border_col(use_grad, border_fg, parsed, grad_phase, frac_t), bg_hex, 0, 1)
+        screen_put_ex(scr, rx, y + rh - 1, bx["bh"], _box_border_col(use_grad, border_fg, parsed, grad_phase, frac_b), bg_hex, 0, 1)
+        rx = rx + 1
+    let ry = y + 1
+    while ry < y + rh - 1:
+        let frac_r = float(rw + (ry - y)) / perimeter
+        let frac_l = float(rw * 2 + rh + (y + rh - 1 - ry)) / perimeter
+        screen_put_ex(scr, x, ry, bx["rl"], _box_border_col(use_grad, border_fg, parsed, grad_phase, frac_l), bg_hex, 0, 1)
+        screen_put_ex(scr, x + rw - 1, ry, bx["rr"], _box_border_col(use_grad, border_fg, parsed, grad_phase, frac_r), bg_hex, 0, 1)
+        ry = ry + 1
+    if title != "" and rw > 4:
+        let tf = title_fg
+        if tf == "":
+            tf = border_fg
+        let max_tw = rw - 4
+        if badge_text != "":
+            max_tw = max_tw - cells.cell_len(badge_text) - 4
+        if max_tw > 2:
+            screen_write_ex(scr, x + 2, y, " " + title + " ", tf, bg_hex, 1, max_tw)
+    if badge_text != "" and rw > cells.cell_len(badge_text) + 6:
+        let bb = badge_bg
+        if bb == "":
+            bb = border_fg
+        let btxt = " " + badge_text + " "
+        let bw = cells.cell_len(btxt)
+        screen_write_ex(scr, x + rw - bw - 2, y, btxt, badge_fg, bb, 1, bw)
+    if footer_hint != "" and rw > 6:
+        let hf = hint_fg
+        if hf == "":
+            hf = border_fg
+        let htxt = " " + footer_hint + " "
+        let hw = cells.cell_len(htxt)
+        if hw < rw - 4:
+            screen_write_ex(scr, x + rw - hw - 2, y + rh - 1, htxt, hf, bg_hex, 2, hw)
+
+pub fn screen_draw_box(scr: map, x: i64, y: i64, rw: i64, rh: i64, box_name: str, fg_hex: str, bg_hex: str, title: str = "", title_fg: str = ""):
+    screen_draw_box_ex(scr, x, y, rw, rh, box_name, fg_hex, bg_hex, title, title_fg, "", "#0f172a", "", [], 0.0, "", "")
+
+# --- Full Truecolor ANSI-to-Screen Blitter ---
+
+pub fn screen_blit_ansi(scr: map, x: i64, y: i64, ansi_text: str, max_w: i64 = 0, max_h: i64 = 0, default_fg: str = "", default_bg: str = ""):
+    let dfg = default_fg
+    if dfg == "":
+        dfg = scr["fg"]
+    let dbg = default_bg
+    if dbg == "":
+        dbg = scr["bg"]
+    let lines = ansi_text.split("\n")
+    let limit_h = scr["height"] - y
+    if max_h > 0 and max_h < limit_h:
+        limit_h = max_h
+    let limit_x = scr["width"]
+    if max_w > 0 and x + max_w < limit_x:
+        limit_x = x + max_w
+    let row_i = 0
+    while row_i < len(lines) and row_i < limit_h:
+        let spans = console.ansi_lines_to_spans(lines[row_i])
+        let cx = x
+        for sp in spans:
+            let fg = dfg
+            if sp["fg"] != "":
+                fg = sp["fg"]
+            let bg = dbg
+            if sp["bg"] != "":
+                bg = sp["bg"]
+            let fl = make_flags(sp["bold"], sp["dim"], sp["italic"], sp["under"], sp["strike"], sp["rev"])
+            let bs = bytes.from_str(sp["text"])
+            let bi = 0
+            while bi < len(bs):
+                let dec = cells.utf8_decode_one(bs, bi)
+                let cw = cells.cp_width(dec["cp"])
+                if cw > 0:
+                    if cx + cw > limit_x:
+                        break
+                    let cb = []
+                    let k = bi
+                    while k < bi + dec["len"] and k < len(bs):
+                        cb.push(bs[k])
+                        k = k + 1
+                    screen_put_ex(scr, cx, y + row_i, bytes.to_str(cb), fg, bg, fl, cw)
+                    cx = cx + cw
+                bi = bi + dec["len"]
+        row_i = row_i + 1
+
+# --- Serialization, Minimal-Delta ANSI & Screenshot Export ---
+
+fn _flags_to_sgr(fl: i64, fg_hex: str, bg_hex: str, color_sys: str) -> str:
+    let st = style.style_null()
+    if (fl & 1) != 0:
+        st["bold"] = true
+    if (fl & 2) != 0:
+        st["dim"] = true
+    if (fl & 4) != 0:
+        st["italic"] = true
+    if (fl & 8) != 0:
+        st["underline"] = true
+    if (fl & 16) != 0:
+        st["strike"] = true
+    if (fl & 32) != 0:
+        st["reverse"] = true
+    if fg_hex != "":
+        st["fg"] = color.parse_color(fg_hex)
+    if bg_hex != "":
+        st["bg"] = color.parse_color(bg_hex)
+    return style.style_to_sgr_codes(st, color_sys)
+
+pub fn screen_to_plain(scr: map) -> str:
+    let w = scr["width"]
+    let h = scr["height"]
+    let lines = []
+    let y = 0
+    while y < h:
+        let row = []
+        let x = 0
+        while x < w:
+            let idx = y * w + x
+            if (scr["flags"][idx] & 64) == 0:
+                row.push(scr["ch"][idx])
+            x = x + 1
+        lines.push("".join(row))
+        y = y + 1
+    return "\n".join(lines)
+
+pub fn screen_to_ansi(scr: map, color_sys: str = "truecolor") -> str:
+    let w = scr["width"]
+    let h = scr["height"]
+    let lines = []
+    let y = 0
+    while y < h:
+        let row = []
+        let last_fg = ""
+        let last_bg = ""
+        let last_fl = -1
+        let x = 0
+        while x < w:
+            let idx = y * w + x
+            let fl = scr["flags"][idx]
+            if (fl & 64) != 0:
+                x = x + 1
+                continue
+            let fg = scr["fg_c"][idx]
+            let bg = scr["bg_c"][idx]
+            let cf = fl & 63
+            if color_sys != "none" and (fg != last_fg or bg != last_bg or cf != last_fl):
+                let sgr = _flags_to_sgr(cf, fg, bg, color_sys)
+                row.push(style.esc() + "[0;" + sgr + "m")
+                last_fg = fg
+                last_bg = bg
+                last_fl = cf
+            row.push(scr["ch"][idx])
+            x = x + 1
+        if color_sys != "none":
+            row.push(style.esc() + "[0m")
+        lines.push("".join(row))
+        y = y + 1
+    return "\n".join(lines)
+
+pub fn screen_diff_ansi(prev: map, next: map, color_sys: str = "truecolor", sync_wrap: bool = false) -> str:
+    let w = next["width"]
+    let h = next["height"]
+    let same_dims = prev["width"] == w and prev["height"] == h
+    let out = []
+    let last_fg = ""
+    let last_bg = ""
+    let last_fl = -1
+    let cur_y = -1
+    let cur_x = -1
+    let y = 0
+    while y < h:
+        let x = 0
+        while x < w:
+            let idx = y * w + x
+            let ch = next["ch"][idx]
+            let fg = next["fg_c"][idx]
+            let bg = next["bg_c"][idx]
+            let fl = next["flags"][idx]
+            if (fl & 64) != 0:
+                x = x + 1
+                continue
+            let changed = not same_dims
+            if not changed:
+                if prev["ch"][idx] != ch or prev["fg_c"][idx] != fg or prev["bg_c"][idx] != bg or prev["flags"][idx] != fl:
+                    changed = true
+            if changed:
+                if y != cur_y or x != cur_x:
+                    out.push(console.cursor_move(y + 1, x + 1))
+                let cf = fl & 63
+                if color_sys != "none" and (fg != last_fg or bg != last_bg or cf != last_fl):
+                    out.push(style.esc() + "[0;" + _flags_to_sgr(cf, fg, bg, color_sys) + "m")
+                    last_fg = fg
+                    last_bg = bg
+                    last_fl = cf
+                out.push(ch)
+                cur_y = y
+                let cw = cells.cell_len(ch)
+                if cw < 1:
+                    cw = 1
+                cur_x = x + cw
+            x = x + 1
+        y = y + 1
+    if len(out) == 0:
+        return ""
+    if color_sys != "none":
+        out.push(style.esc() + "[0m")
+    let payload = "".join(out)
+    if sync_wrap:
+        return console.sync_begin() + payload + console.sync_end()
+    return payload
+
+pub fn screen_export_html(scr: map, title: str = "Lumen Terminal") -> str:
+    let con = console.console_new(scr["width"], scr["height"], "truecolor", "tokyo_night", true)
+    console.console_record(con, screen_to_ansi(scr, "truecolor"))
+    return console.console_export_html(con, title)
+
+pub fn screen_export_svg(scr: map, title: str = "Lumen Terminal") -> str:
+    let con = console.console_new(scr["width"], scr["height"], "truecolor", "tokyo_night", true)
+    console.console_record(con, screen_to_ansi(scr, "truecolor"))
+    return console.console_export_svg(con, title)

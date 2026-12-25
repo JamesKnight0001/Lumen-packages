@@ -1,0 +1,363 @@
+# Sub-pixel Braille (2x4 dots/cell -> 2x X, 4x Y res) & Half-Block (1x2 px/cell)
+# canvases, animated shimmer text, aurora bars, and arc gauges for lumen_terminal v0.2.0.
+
+import math
+import .color
+import .style
+import .console
+
+# Braille dot bit offsets inside U+2800..U+28FF:
+#   col0: row0=0x01, row1=0x02, row2=0x04, row3=0x40
+#   col1: row0=0x08, row1=0x10, row2=0x20, row3=0x80
+fn _braille_bit(dx: i64, dy: i64) -> i64:
+    if dx == 0:
+        if dy == 0:
+            return 1
+        if dy == 1:
+            return 2
+        if dy == 2:
+            return 4
+        return 64
+    if dy == 0:
+        return 8
+    if dy == 1:
+        return 16
+    if dy == 2:
+        return 32
+    return 128
+
+pub fn braille_new(cell_w: i64, cell_h: i64, bg_hex: str = "") -> map:
+    let w = cell_w
+    let h = cell_h
+    if w < 1:
+        w = 1
+    if h < 1:
+        h = 1
+    let total = w * h
+    let masks = []
+    let cols = []
+    let i = 0
+    while i < total:
+        masks.push(0)
+        cols.push("")
+        i = i + 1
+    return {
+        "cw": w,
+        "ch": h,
+        "pw": w * 2,
+        "ph": h * 4,
+        "bg": bg_hex,
+        "masks": masks,
+        "colors": cols,
+    }
+
+pub fn braille_set(cv: map, px: i64, py: i64, fg_hex: str = ""):
+    if px < 0 or py < 0 or px >= cv["pw"] or py >= cv["ph"]:
+        return
+    let cx = int(px / 2)
+    let cy = int(py / 4)
+    let dx = px % 2
+    let dy = py % 4
+    let idx = cy * cv["cw"] + cx
+    cv["masks"][idx] = cv["masks"][idx] | _braille_bit(dx, dy)
+    if fg_hex != "":
+        cv["colors"][idx] = fg_hex
+
+pub fn braille_unset(cv: map, px: i64, py: i64):
+    if px < 0 or py < 0 or px >= cv["pw"] or py >= cv["ph"]:
+        return
+    let cx = int(px / 2)
+    let cy = int(py / 4)
+    let idx = cy * cv["cw"] + cx
+    cv["masks"][idx] = cv["masks"][idx] & (255 ^ _braille_bit(px % 2, py % 4))
+
+pub fn braille_line(cv: map, x0: i64, y0: i64, x1: i64, y1: i64, fg_hex: str = ""):
+    # Bresenham integer sub-pixel line
+    let dx = math.abs(x1 - x0)
+    let dy = math.abs(y1 - y0)
+    let sx = 1
+    if x0 > x1:
+        sx = -1
+    let sy = 1
+    if y0 > y1:
+        sy = -1
+    let err = dx - dy
+    let x = x0
+    let y = y0
+    let steps = 0
+    let max_steps = dx + dy + 4
+    while steps < max_steps:
+        braille_set(cv, x, y, fg_hex)
+        if x == x1 and y == y1:
+            break
+        let e2 = err * 2
+        if e2 > -dy:
+            err = err - dy
+            x = x + sx
+        if e2 < dx:
+            err = err + dx
+            y = y + sy
+        steps = steps + 1
+
+pub fn braille_rect(cv: map, x: i64, y: i64, rw: i64, rh: i64, fg_hex: str = ""):
+    braille_line(cv, x, y, x + rw - 1, y, fg_hex)
+    braille_line(cv, x, y + rh - 1, x + rw - 1, y + rh - 1, fg_hex)
+    braille_line(cv, x, y, x, y + rh - 1, fg_hex)
+    braille_line(cv, x + rw - 1, y, x + rw - 1, y + rh - 1, fg_hex)
+
+pub fn braille_circle(cv: map, cx: f64, cy: f64, r: f64, fg_hex: str = "", steps: i64 = 48):
+    let prev_x = int(cx + r + 0.5)
+    let prev_y = int(cy + 0.5)
+    let i = 1
+    while i <= steps:
+        let ang = (float(i) / float(steps)) * 2.0 * math.pi()
+        let nx = int(cx + math.cos(ang) * r + 0.5)
+        let ny = int(cy + math.sin(ang) * r + 0.5)
+        braille_line(cv, prev_x, prev_y, nx, ny, fg_hex)
+        prev_x = nx
+        prev_y = ny
+        i = i + 1
+
+pub fn braille_plot_series(cv: map, values: list, lo: f64, hi: f64, fg_low: str, fg_high: str, fill_area: bool = false):
+    let n = len(values)
+    if n == 0:
+        return
+    let pw = cv["pw"]
+    let ph = cv["ph"]
+    let span = hi - lo
+    if span <= 0.0:
+        span = 1.0
+    let c0 = color.parse_color(fg_low)
+    let c1 = color.parse_color(fg_high)
+    let prev_x = 0
+    let prev_y = 0
+    let i = 0
+    while i < n:
+        let t_x = 0.0
+        if n > 1:
+            t_x = float(i) / float(n - 1)
+        let px = int(t_x * float(pw - 1) + 0.5)
+        let norm = (float(values[i]) - lo) / span
+        if norm < 0.0:
+            norm = 0.0
+        if norm > 1.0:
+            norm = 1.0
+        let py = ph - 1 - int(norm * float(ph - 1) + 0.5)
+        let col_hex = color.color_to_hex(color.color_lerp(c0, c1, norm))
+        if fill_area:
+            let fy = py + 1
+            while fy < ph:
+                # Subtle stippled gradient fill underneath the crisp curve line
+                if ((px + fy) % 2 == 0) and (fy % 2 == 1):
+                    let ft = 1.0 - float(fy) / float(ph - 1)
+                    if ft < 0.0:
+                        ft = 0.0
+                    let fcol = color.color_to_hex(color.color_lerp(c0, c1, ft * 0.7))
+                    let bg_hex = cv["bg"]
+                    if bg_hex != "":
+                        fcol = color.color_to_hex(color.color_lerp(color.parse_color(bg_hex), color.parse_color(fcol), 0.34))
+                    if cv["masks"][int(fy / 4) * cv["cw"] + int(px / 2)] == 0 or cv["colors"][int(fy / 4) * cv["cw"] + int(px / 2)] == "":
+                        braille_set(cv, px, fy, fcol)
+                    else:
+                        let idx_f = int(fy / 4) * cv["cw"] + int(px / 2)
+                        cv["masks"][idx_f] = cv["masks"][idx_f] | _braille_bit(px % 2, fy % 4)
+                fy = fy + 1
+        if i > 0:
+            braille_line(cv, prev_x, prev_y, px, py, col_hex)
+        else:
+            braille_set(cv, px, py, col_hex)
+        prev_x = px
+        prev_y = py
+        i = i + 1
+
+pub fn braille_scatter(cv: map, xs: list, ys: list, xlo: f64, xhi: f64, ylo: f64, yhi: f64, fg_hex: str):
+    let n = len(xs)
+    if len(ys) < n:
+        n = len(ys)
+    let xspan = xhi - xlo
+    let yspan = yhi - ylo
+    if xspan <= 0.0:
+        xspan = 1.0
+    if yspan <= 0.0:
+        yspan = 1.0
+    let i = 0
+    while i < n:
+        let px = int(((float(xs[i]) - xlo) / xspan) * float(cv["pw"] - 1) + 0.5)
+        let py = cv["ph"] - 1 - int(((float(ys[i]) - ylo) / yspan) * float(cv["ph"] - 1) + 0.5)
+        braille_set(cv, px, py, fg_hex)
+        i = i + 1
+
+pub fn braille_cell_char(cv: map, cx: i64, cy: i64) -> str:
+    let m = cv["masks"][cy * cv["cw"] + cx]
+    if m == 0:
+        return " "
+    return console.utf8_char(10240 + m)
+
+pub fn braille_to_lines(cv: map, default_fg: str, color_sys: str = "truecolor") -> list:
+    let lines = []
+    let y = 0
+    while y < cv["ch"]:
+        let row = []
+        let x = 0
+        while x < cv["cw"]:
+            let idx = y * cv["cw"] + x
+            let m = cv["masks"][idx]
+            if m == 0:
+                row.push(" ")
+            else:
+                let ch = console.utf8_char(10240 + m)
+                let col = cv["colors"][idx]
+                if col == "":
+                    col = default_fg
+                let st = style.style_null()
+                st["fg"] = color.parse_color(col)
+                if cv["bg"] != "":
+                    st["bg"] = color.parse_color(cv["bg"])
+                row.push(style.render_styled(ch, st, color_sys))
+            x = x + 1
+        lines.push("".join(row))
+        y = y + 1
+    return lines
+
+# --- Half-Block Canvas (1x2 truecolor pixels per cell via U+2580 '▀') ---
+
+pub fn hb_new(cell_w: i64, cell_h: i64, bg_hex: str = "#0b1020") -> map:
+    let pw = cell_w
+    let ph = cell_h * 2
+    let pxs = []
+    let i = 0
+    while i < pw * ph:
+        pxs.push(bg_hex)
+        i = i + 1
+    return {"cw": cell_w, "ch": cell_h, "pw": pw, "ph": ph, "pxs": pxs}
+
+pub fn hb_set(hb: map, x: i64, y: i64, hex_col: str):
+    if x < 0 or y < 0 or x >= hb["pw"] or y >= hb["ph"]:
+        return
+    hb["pxs"][y * hb["pw"] + x] = hex_col
+
+pub fn hb_fill_gradient(hb: map, stops: list, phase: f64 = 0.0):
+    let parsed = []
+    for s in stops:
+        parsed.push(color.parse_color(s))
+    let y = 0
+    while y < hb["ph"]:
+        let x = 0
+        while x < hb["pw"]:
+            let t = (float(x) / float(hb["pw"])) * 0.8 + (float(y) / float(hb["ph"])) * 0.2 + phase
+            t = t - float(int(t))
+            if t < 0.0:
+                t = t + 1.0
+            let c = color.sample_gradient(parsed, t)
+            hb_set(hb, x, y, color.color_to_hex(c))
+            x = x + 1
+        y = y + 1
+
+pub fn hb_to_lines(hb: map, color_sys: str = "truecolor") -> list:
+    let lines = []
+    let cy = 0
+    while cy < hb["ch"]:
+        let row = []
+        let x = 0
+        while x < hb["pw"]:
+            let top = hb["pxs"][(cy * 2) * hb["pw"] + x]
+            let bot = hb["pxs"][(cy * 2 + 1) * hb["pw"] + x]
+            let st = style.style_null()
+            st["fg"] = color.parse_color(top)
+            st["bg"] = color.parse_color(bot)
+            row.push(style.render_styled("▀", st, color_sys))
+            x = x + 1
+        lines.push("".join(row))
+        cy = cy + 1
+    return lines
+
+# --- Animated Aurora, Shimmer Text & Radial Arc Gauge ---
+
+pub fn shimmer_text(text: str, hex_stops: list, phase: f64 = 0.0, bold: bool = true, color_sys: str = "truecolor") -> str:
+    if color_sys == "none" or len(text) == 0 or len(hex_stops) == 0:
+        return text
+    let stops = []
+    for hs in hex_stops:
+        stops.push(color.parse_color(hs))
+    let n = len(text)
+    let out = []
+    let i = 0
+    while i < n:
+        let b = ord(text[i])
+        let w = 1
+        if b >= 240:
+            w = 4
+        else:
+            if b >= 224:
+                w = 3
+            else:
+                if b >= 192:
+                    w = 2
+        if i + w > n:
+            w = n - i
+        let ch = text[i:i + w]
+        let t = (float(i) / float(n)) + phase
+        t = t - float(int(t))
+        if t < 0.0:
+            t = t + 1.0
+        let st = style.style_null()
+        st["fg"] = color.sample_gradient(stops, t)
+        st["bold"] = bold
+        out.push(style.render_styled(ch, st, color_sys))
+        i = i + w
+    return "".join(out)
+
+pub fn aurora_bar(width: i64, phase: f64, hex_stops: list, ch: str = "▀", color_sys: str = "truecolor") -> str:
+    if width <= 0:
+        return ""
+    if color_sys == "none" or len(hex_stops) == 0:
+        return ch.repeat(width)
+    let stops = []
+    for hs in hex_stops:
+        stops.push(color.parse_color(hs))
+    let out = []
+    let x = 0
+    while x < width:
+        let t = (float(x) / float(width)) + phase
+        t = t - float(int(t))
+        if t < 0.0:
+            t = t + 1.0
+        let st = style.style_null()
+        st["fg"] = color.sample_gradient(stops, t)
+        out.push(style.render_styled(ch, st, color_sys))
+        x = x + 1
+    return "".join(out)
+
+pub fn ring_gauge(frac_in: f64, radius_cells: i64, fg_low: str, fg_high: str, track_hex: str, bg_hex: str = "") -> map:
+    # Renders a smooth circular Braille arc gauge (240° sweep)
+    let f = frac_in
+    if f < 0.0:
+        f = 0.0
+    if f > 1.0:
+        f = 1.0
+    let cw = radius_cells * 2 + 4
+    let ch = radius_cells + 1
+    let cv = braille_new(cw, ch, bg_hex)
+    let cx = float(cv["pw"] - 1) * 0.5
+    let cy = float(cv["ph"] - 1) * 0.52
+    let r = float(cv["ph"] - 2) * 0.42
+    let start_ang = math.pi() * 0.75
+    let sweep = math.pi() * 1.50
+    let c0 = color.parse_color(fg_low)
+    let c1 = color.parse_color(fg_high)
+    let steps = 72
+    let i = 0
+    while i <= steps:
+        let t = float(i) / float(steps)
+        let ang = start_ang + t * sweep
+        let px = int(cx + math.cos(ang) * r + 0.5)
+        let py = int(cy + math.sin(ang) * r + 0.5)
+        let px2 = int(cx + math.cos(ang) * (r - 1.1) + 0.5)
+        let py2 = int(cy + math.sin(ang) * (r - 1.1) + 0.5)
+        let col = track_hex
+        if t <= f:
+            col = color.color_to_hex(color.color_lerp(c0, c1, t))
+        braille_set(cv, px, py, col)
+        braille_set(cv, px2, py2, col)
+        i = i + 1
+    return cv

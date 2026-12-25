@@ -139,7 +139,7 @@ fn test_progress_export_and_tui():
     let inp = term.w_input("Name", "", "type here")
     let cb = term.w_checkbox("Enable", false)
     let btn = term.w_button("Submit", "go")
-    let mdl = term.w_modal("Info", "Saved!", true)
+    let mdl = term.w_modal("Info", "Saved!", false)
     term.app_add(app, term.w_header("Header"), 0, 0, 60, 1, false)
     term.app_add(app, tabs, 0, 1, 60, 1, true)
     term.app_add(app, lst, 0, 2, 24, 6, true)
@@ -166,7 +166,8 @@ fn test_progress_export_and_tui():
     let _ = term.app_step(app, "tab")
     assert_eq(term.app_step(app, "enter"), "pressed", "button press")
     assert_eq(btn["pressed_count"], 1, "button count")
-    let _ = term.app_step(app, "tab")
+    mdl["open"] = true
+    assert_eq(term.app_step(app, "tab"), "none", "modal traps tab focus")
     assert_eq(term.app_step(app, "esc"), "closed", "modal esc close")
 
     let s1 = term.app_render_screen(app)
@@ -184,3 +185,142 @@ fn test_progress_export_and_tui():
     let sz = term.win_term_size(drv)
     assert_true(sz["width"] > 0 and sz["height"] > 0, "win_term_size safe")
     term.win_console_close(drv)
+
+@test
+fn test_v020_reactive_braille_and_compositor():
+    # 1. All 10 designer themes carry elevation tokens + gradients
+    let themes = term.theme_list()
+    assert_eq(len(themes), 10, "10 themes")
+    for tn in themes:
+        let th = term.theme_get(tn)
+        assert_true(th.has("bg_deep") and th.has("surface_hi") and th.has("overlay"), "elevation tokens " + tn)
+        assert_true(len(th["grad"]) >= 2 and len(th["chart_palette"]) >= 4, "grad+palette " + tn)
+
+    # 2. Pure-Lumen UTF-8 encoder + Braille 2x4 sub-pixel & Half-Block canvases
+    assert_eq(term.utf8_char(65), "A", "utf8 ascii")
+    assert_eq(term.utf8_char(10241), "⠁", "utf8 braille dot1")
+    let cv = term.braille_new(12, 4, "#1a1b26")
+    term.braille_set(cv, 0, 0, "#38bdf8")
+    term.braille_unset(cv, 0, 0)
+    term.braille_line(cv, 0, 0, 23, 15, "#818cf8")
+    term.braille_circle(cv, 12.0, 8.0, 5.0, "#f472b6", 24)
+    term.braille_plot_series(cv, [0, 5, 3, 9, 10, 6], 0.0, 10.0, "#38bdf8", "#f472b6", true)
+    let bl = term.braille_to_lines(cv, "#7aa2f7", "truecolor")
+    assert_eq(len(bl), 4, "braille rows")
+    assert_true(term.has_ansi(bl[0]), "braille colored")
+    let rg = term.ring_gauge(0.72, 3, "#38bdf8", "#a78bfa", "#3b4261", "#222536")
+    assert_eq(len(term.braille_to_lines(rg, "#7aa2f7", "truecolor")), 4, "ring gauge rows")
+    let hb = term.hb_new(8, 2)
+    term.hb_fill_gradient(hb, ["#38bdf8", "#f472b6"], 0.2)
+    assert_eq(len(term.hb_to_lines(hb, "truecolor")), 2, "halfblock rows")
+
+    # 3. Upgraded Screen compositor: clipping, wide CJK, scrim, shadow, ANSI blitter, DEC 2026, SVG bg
+    let scr = term.screen_new(30, 8, "#1a1b26", "#c0caf5")
+    term.screen_push_clip(scr, 2, 1, 6, 3)
+    term.screen_write(scr, 0, 1, "ABCDEFGHIJ", "#ff0000", "#000000", true, 0)
+    term.screen_pop_clip(scr)
+    let plain = term.screen_to_plain(scr)
+    assert_true(plain.contains("CDEFGH") and (not plain.contains("AB")) and (not plain.contains("IJ")), "clip rect works")
+    term.screen_write(scr, 2, 2, "你好X", "#34d399", "#1a1b26", false, 10)
+    assert_eq(term.cell_len(term.screen_to_plain(scr).split("\n")[2]), 30, "wide cjk keeps row cell width 30")
+    term.screen_dim_rect(scr, 0, 0, 10, 4, "#000000", 0.5)
+    term.screen_drop_shadow(scr, 4, 2, 10, 3, "#05070e", 0.6)
+    let rich_tbl = term.badge("LIVE", "#0f172a", "#34d399", "truecolor")
+    term.screen_blit_ansi(scr, 2, 4, rich_tbl, 12, 1, "#c0caf5", "#1a1b26")
+    let ansi_s = term.screen_to_ansi(scr, "truecolor")
+    assert_true(ansi_s.contains("LIVE") and ansi_s.contains("38;2;"), "blit preserves truecolor")
+    let scr2 = term.screen_new(30, 8, "#1a1b26", "#c0caf5")
+    let sync_d = term.screen_diff_ansi(scr, scr2, "truecolor", true)
+    assert_true(sync_d.contains("[?2026h") and sync_d.contains("[?2026l"), "DEC 2026 sync wrap")
+    let svg = term.screen_export_svg(scr, "Screen SVG")
+    assert_true(svg.contains("<rect") and svg.contains("#34d399"), "svg includes cell bg rect")
+
+    # 4. Reactive Store (watchers + computed), easing, springs, constraint layout, fuzzy search
+    let st = term.store_new({"x": 2})
+    let watch_hits = [0]
+    fn on_x(nv, ov, s):
+        watch_hits[0] = watch_hits[0] + 1
+    fn comp_double(s):
+        return term.store_get(s, "x") * 2
+    term.store_watch(st, "x", on_x)
+    term.store_computed(st, "x2", ["x"], comp_double)
+    assert_eq(term.store_get(st, "x2"), 4, "computed initial")
+    term.store_set(st, "x", 7)
+    assert_eq(term.store_get(st, "x2"), 14, "computed updated")
+    assert_eq(watch_hits[0], 1, "watcher triggered")
+    term.store_set(st, "x", 7)
+    assert_eq(watch_hits[0], 1, "watcher skipped identical")
+
+    let sp = term.spring_new(0.0, 200.0, 24.0)
+    term.spring_set_target(sp, 100.0)
+    let k = 0
+    while k < 40:
+        let _ = term.spring_step(sp, 0.025)
+        k = k + 1
+    assert_true(math.abs(sp["val"] - 100.0) < 2.0, "spring settles")
+
+    let tw = term.tween_new(0.0, 50.0, 200.0, "out_cubic")
+    assert_true(term.tween_step(tw, 100.0) > 25.0, "out_cubic fast start")
+    assert_eq(term.tween_step(tw, 200.0), 50.0, "tween ends at target")
+
+    let r0 = term.rect_new(0, 0, 100, 30)
+    let dk = term.layout_dock(r0, 2, 1, 20, 0)
+    assert_eq(dk["center"]["x"], 20, "dock center x")
+    assert_eq(dk["center"]["w"], 80, "dock center w")
+    assert_eq(dk["center"]["h"], 27, "dock center h")
+    let sp_h = term.layout_split_h(dk["center"], [term.c_fixed(10), term.c_fr(1.0), term.c_fr(2.0)], 2)
+    assert_eq(sp_h[0]["w"], 10, "fixed col 10")
+    assert_true(sp_h[2]["w"] > sp_h[1]["w"], "fr(2) > fr(1)")
+    assert_eq(term.layout_breakpoint(70), "compact", "bp compact")
+    assert_eq(term.layout_breakpoint(100), "medium", "bp medium")
+    assert_eq(term.layout_breakpoint(140), "wide", "bp wide")
+
+    # 5. Advanced Widgets + Ctrl+P Palette + Ctrl+T Theme Switch + Mouse Click/Wheel + Responsive Reflow
+    let app = term.app_new("Pulse", 100, 28, "tokyo_night")
+    let dt = term.w_datatable("Svcs", ["Name", "MS"], [["b", "2"], ["a", "1"], ["c", "3"]], 0)
+    let tr = term.w_tree("Files", [{"label": "src", "depth": 0, "expanded": true, "is_dir": true}, {"label": "a.lm", "depth": 1, "expanded": false, "is_dir": false}], 0)
+    let sw = term.w_switch("Live", false)
+    let sl = term.w_slider("Gain", 50.0, 0.0, 100.0, 10.0, "%")
+    let sel = term.w_select("Mode", ["Fast", "Balanced", "Quality"], 0)
+    let lg = term.w_log("Logs", ["boot ok"], true)
+    let cmd_ran = [false]
+    fn do_cmd():
+        cmd_ran[0] = true
+    term.app_register_command(app, "ping", "Run Ping Test", "p", "Tools", do_cmd)
+    term.app_add(app, dt, 0, 0, 40, 8, true)
+    term.app_add(app, tr, 41, 0, 30, 8, true)
+    term.app_add(app, sw, 0, 9, 24, 1, true)
+    term.app_add(app, sl, 0, 10, 30, 1, true)
+    term.app_add(app, sel, 0, 11, 24, 1, true)
+    term.app_add(app, lg, 0, 13, 40, 6, true)
+
+    assert_eq(term.app_step(app, "s"), "sorted", "datatable sort")
+    assert_eq(dt["rows"][0][0], "a", "datatable sorted asc")
+    let _ = term.app_step(app, "tab")
+    assert_eq(term.app_step(app, "enter"), "toggled", "tree toggle")
+    assert_eq(tr["nodes"][0]["expanded"], false, "tree collapsed")
+    let _ = term.app_step(app, "tab")
+    let _ = term.app_step(app, " ")
+    assert_eq(sw["checked"], true, "switch toggled")
+    let _ = term.app_step(app, "tab")
+    let _ = term.app_step(app, "right")
+    assert_eq(sl["value"], 60.0, "slider right")
+    let _ = term.app_step(app, "tab")
+    let _ = term.app_step(app, "right")
+    assert_eq(sel["selected"], 1, "select right")
+
+    # Palette Ctrl+P fuzzy filter + exec
+    assert_eq(term.app_step(app, "ctrl_p"), "palette_open", "palette opens")
+    let _ = term.app_step(app, "p")
+    let _ = term.app_step(app, "n")
+    let _ = term.app_step(app, "g")
+    let pal_scr = term.app_render_screen(app)
+    assert_true(term.screen_to_plain(pal_scr).contains("Run Ping Test"), "palette fuzzy match")
+    assert_eq(term.app_step(app, "enter"), "cmd:ping", "palette exec")
+    assert_eq(cmd_ran[0], true, "command ran")
+
+    # Theme cycle Ctrl+T + Toast push + Mouse hit-test
+    assert_eq(term.app_step(app, "ctrl_t"), "theme:catppuccin", "ctrl_t cycles theme")
+    let _ = term.app_render_screen(app)
+    let _ = term.app_handle_event(app, {"kind": "mouse", "action": "down", "btn": "left", "x": 5, "y": 9})
+    assert_eq(sw["checked"], false, "mouse click toggles switch")

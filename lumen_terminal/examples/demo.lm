@@ -1,88 +1,215 @@
-# Lumen Terminal v0.1.0 — Visual Showcase & Gallery Demo
+# Lumen Terminal v0.2.0 — Super-Aesthetic Reactive TUI Showcase
+# Run:
+#   lumen run examples\demo.lm          -> Truecolor dashboard snapshot (Windows UTF-8 auto-enabled!)
+#   lumen run examples\demo.lm --live   -> Live 30 FPS interactive mouse + keyboard + animations
+#   lumen run examples\demo.lm --export -> Saves HTML + SVG screenshots of dashboard & Command Palette
+
+import os
+import fs
+import math
 import lumen_terminal as term
 
+fn _make_demo_app(width: i64 = 104, height: i64 = 30, theme_name: str = "tokyo_night") -> map:
+    let app = term.app_new("LUMEN PULSE", width, height, theme_name)
+    let hdr = term.w_header("LUMEN PULSE v0.2", "Ctrl+P Palette · Ctrl+T Theme · Mouse Ready", "LIVE 60FPS")
+    let tabs = term.w_tabs(["Overview", "Telemetry", "Controls", "Code"], 0, ["", "LIVE", "5", ""])
+    let ftr = term.w_footer([
+        ["Tab", "Focus"],
+        ["←/→", "Switch"],
+        ["Ctrl+P", "Palette"],
+        ["Ctrl+T", "Theme"],
+        ["s", "Sort"],
+        ["q", "Quit"],
+    ])
+
+    let wave_a = []
+    let wave_b = []
+    let i = 0
+    while i < 64:
+        let t = float(i) * 0.22
+        wave_a.push(52.0 + 26.0 * math.sin(t) + 12.0 * math.cos(t * 2.3))
+        wave_b.push(34.0 + 18.0 * math.cos(t * 0.85) + 8.0 * math.sin(t * 1.9))
+        i = i + 1
+
+    let kpi1 = term.w_kpi("THROUGHPUT", "14.8k req/s", "+18.4%", true, [18, 22, 26, 25, 34, 41, 39, 48, 56, 62], "accent")
+    let kpi2 = term.w_kpi("P99 LATENCY", "2.4 ms", "-31.2%", true, [44, 40, 38, 34, 29, 27, 24, 22, 19, 17], "accent3")
+    let kpi3 = term.w_kpi("MEM FOOTPRINT", "48.2 MB", "+2.1%", false, [40, 41, 41, 42, 43, 44, 45, 46, 47, 48], "accent2")
+
+    let chart = term.w_chart("Live Signal & Harmonics (Braille 2×4)", [
+        {"name": "signal", "values": wave_a, "color": ""},
+        {"name": "baseline", "values": wave_b, "color": ""},
+    ], "area", 0.0, 100.0, "Hz")
+
+    let gauge = term.w_gauge("Cluster Load", 68.0, 100.0, "ring", "node-us-west")
+
+    let tbl = term.w_datatable("Active Services", [
+        {"label": "Service", "align": "left", "w": 16},
+        {"label": "Status", "align": "center", "w": 7},
+        {"label": "Latency", "align": "right", "w": 7},
+        {"label": "Owner", "align": "left", "w": 0},
+    ], [
+        ["lumen_web", term.badge("OK", "#0f172a", "#34d399", "truecolor"), "1.1 ms", "edge-01"],
+        ["lumen_numpy", term.badge("OK", "#0f172a", "#34d399", "truecolor"), "0.1 ms", "ml-pool"],
+        ["lumen_dataframe", term.badge("OK", "#0f172a", "#7aa2f7", "truecolor"), "0.9 ms", "etl-02"],
+        ["lumen_image", term.badge("WARN", "#0f172a", "#fbbf24", "truecolor"), "14.2 ms", "media"],
+        ["lumen_plot", term.badge("OK", "#0f172a", "#34d399", "truecolor"), "4.8 ms", "viz-01"],
+        ["lumen_requests", term.badge("OK", "#0f172a", "#34d399", "truecolor"), "6.3 ms", "sync-03"],
+    ], 1)
+
+    let tree = term.w_tree("Workspace", [
+        {"label": "lumen_terminal/", "depth": 0, "expanded": true, "is_dir": true},
+        {"label": "src/", "depth": 1, "expanded": true, "is_dir": true},
+        {"label": "canvas.lm", "depth": 2, "expanded": false, "is_dir": false},
+        {"label": "screen.lm", "depth": 2, "expanded": false, "is_dir": false},
+        {"label": "reactive.lm", "depth": 2, "expanded": false, "is_dir": false},
+        {"label": "tui_widgets.lm", "depth": 2, "expanded": false, "is_dir": false},
+        {"label": "examples/demo.lm", "depth": 1, "expanded": false, "is_dir": false},
+    ], 2)
+
+    let logs = term.w_log("Event Stream", [
+        term.style_text("20:24:01 ", "#64748b", "truecolor") + term.style_text("OK   ", "bold #34d399", "truecolor") + "UTF-8 CP65001 + VT100",
+        term.style_text("20:24:02 ", "#64748b", "truecolor") + term.style_text("INFO ", "bold #7dcfff", "truecolor") + "DEC 2026 sync on",
+        term.style_text("20:24:02 ", "#64748b", "truecolor") + term.style_text("TIP  ", "bold #bb9af7", "truecolor") + "Ctrl+P Command Palette",
+        term.style_text("20:24:03 ", "#64748b", "truecolor") + term.style_text("WARN ", "bold #fbbf24", "truecolor") + "image burst 14.2 ms",
+        term.style_text("20:24:04 ", "#64748b", "truecolor") + term.style_text("OK   ", "bold #34d399", "truecolor") + "10 themes · mouse on",
+    ], true)
+
+    let inp = term.w_input("Filter", "", "Type to filter services...")
+    let sw = term.w_switch("Auto-refresh stream", true)
+    let sl = term.w_slider("Gain", 72.0, 0.0, 100.0, 4.0, "%")
+    let bt = term.w_button("Run Benchmark", "bench", "primary")
+
+    let state = {
+        "hdr": hdr, "tabs": tabs, "ftr": ftr,
+        "kpi1": kpi1, "kpi2": kpi2, "kpi3": kpi3,
+        "chart": chart, "gauge": gauge, "tbl": tbl,
+        "tree": tree, "logs": logs,
+        "inp": inp, "sw": sw, "sl": sl, "bt": bt,
+        "wave_a": wave_a, "wave_b": wave_b, "t": 0.0,
+    }
+    term.store_set(app["store"], "state", state)
+
+    fn layout_cb(a: map, r: map) -> list:
+        let s = term.store_get(a["store"], "state")
+        let dk = term.layout_dock(r, 2, 1, 0, 0)
+        let top_rows = term.layout_split_v(dk["center"], [term.c_fixed(2), term.c_fr(1.0)], 0)
+        let body = top_rows[1]
+        let rows = term.layout_split_v(body, [term.c_fixed(5), term.c_minmax(7, 10, 1.0), term.c_fr(1.0)], 0)
+        let kpis = term.layout_split_h(term.rect_inset(rows[0], 0, 1, 0, 1), [term.c_fr(1.0), term.c_fr(1.0), term.c_fr(1.0)], 1)
+        let bp = term.layout_breakpoint(r["w"])
+        let nodes = [
+            {"def": s["hdr"], "x": dk["header"]["x"], "y": dk["header"]["y"], "w": dk["header"]["w"], "h": dk["header"]["h"], "focusable": false},
+            {"def": s["tabs"], "x": top_rows[0]["x"], "y": top_rows[0]["y"], "w": top_rows[0]["w"], "h": top_rows[0]["h"], "focusable": true},
+            {"def": s["kpi1"], "x": kpis[0]["x"], "y": kpis[0]["y"], "w": kpis[0]["w"], "h": kpis[0]["h"], "focusable": false},
+            {"def": s["kpi2"], "x": kpis[1]["x"], "y": kpis[1]["y"], "w": kpis[1]["w"], "h": kpis[1]["h"], "focusable": false},
+            {"def": s["kpi3"], "x": kpis[2]["x"], "y": kpis[2]["y"], "w": kpis[2]["w"], "h": kpis[2]["h"], "focusable": false},
+        ]
+        if bp == "compact":
+            let mid = term.rect_inset(rows[1], 0, 1, 0, 1)
+            let bot = term.rect_inset(rows[2], 0, 1, 0, 1)
+            nodes.push({"def": s["chart"], "x": mid["x"], "y": mid["y"], "w": mid["w"], "h": mid["h"], "focusable": false})
+            nodes.push({"def": s["tbl"], "x": bot["x"], "y": bot["y"], "w": bot["w"], "h": bot["h"], "focusable": true})
+        else:
+            let mid_cols = term.layout_split_h(term.rect_inset(rows[1], 0, 1, 0, 1), [term.c_fr(3.0), term.c_fixed(22)], 1)
+            let bot_cols = term.layout_split_h(term.rect_inset(rows[2], 0, 1, 0, 1), [term.c_fixed(25), term.c_fr(1.5), term.c_fr(1.3)], 1)
+            nodes.push({"def": s["chart"], "x": mid_cols[0]["x"], "y": mid_cols[0]["y"], "w": mid_cols[0]["w"], "h": mid_cols[0]["h"], "focusable": false})
+            nodes.push({"def": s["gauge"], "x": mid_cols[1]["x"], "y": mid_cols[1]["y"], "w": mid_cols[1]["w"], "h": mid_cols[1]["h"], "focusable": false})
+            nodes.push({"def": s["tree"], "x": bot_cols[0]["x"], "y": bot_cols[0]["y"], "w": bot_cols[0]["w"], "h": bot_cols[0]["h"], "focusable": true})
+            nodes.push({"def": s["tbl"], "x": bot_cols[1]["x"], "y": bot_cols[1]["y"], "w": bot_cols[1]["w"], "h": bot_cols[1]["h"], "focusable": true})
+            nodes.push({"def": s["logs"], "x": bot_cols[2]["x"], "y": bot_cols[2]["y"], "w": bot_cols[2]["w"], "h": bot_cols[2]["h"], "focusable": true})
+        nodes.push({"def": s["ftr"], "x": dk["footer"]["x"], "y": dk["footer"]["y"], "w": dk["footer"]["w"], "h": dk["footer"]["h"], "focusable": false})
+        return nodes
+
+    term.app_set_layout(app, layout_cb)
+
+    fn tick_cb(a: map, dt_ms: f64):
+        let s = term.store_get(a["store"], "state")
+        if not s["sw"]["checked"]:
+            return
+        s["t"] = s["t"] + dt_ms / 220.0
+        let t = s["t"]
+        let next_a = []
+        let next_b = []
+        let k = 0
+        while k < 64:
+            let x = float(k) * 0.22 + t
+            next_a.push(52.0 + 26.0 * math.sin(x) + 12.0 * math.cos(x * 2.3))
+            next_b.push(34.0 + 18.0 * math.cos(x * 0.85) + 8.0 * math.sin(x * 1.9))
+            k = k + 1
+        s["chart"]["series"][0]["values"] = next_a
+        s["chart"]["series"][1]["values"] = next_b
+        s["gauge"]["value"] = 58.0 + 28.0 * math.sin(t * 0.5)
+
+    term.app_set_on_tick(app, tick_cb)
+
+    fn cmd_theme_cat():
+        term.app_set_theme(app, "catppuccin")
+        term.app_push_toast(app, "info", "Theme Switched", "Catppuccin Mocha")
+    fn cmd_theme_rose():
+        term.app_set_theme(app, "rose_pine")
+        term.app_push_toast(app, "info", "Theme Switched", "Rosé Pine")
+    fn cmd_theme_synth():
+        term.app_set_theme(app, "synthwave_84")
+        term.app_push_toast(app, "success", "Theme Switched", "Synthwave '84")
+    fn cmd_theme_ocean():
+        term.app_set_theme(app, "ocean_glass")
+        term.app_push_toast(app, "info", "Theme Switched", "Ocean Glass")
+    fn cmd_theme_vesper():
+        term.app_set_theme(app, "vesper")
+        term.app_push_toast(app, "info", "Theme Switched", "Vesper Minimal")
+    fn cmd_cycle():
+        let _ = term.app_cycle_theme(app)
+    fn cmd_sort():
+        let s = term.store_get(app["store"], "state")
+        term.dt_sort(s["tbl"], 2)
+        term.app_push_toast(app, "success", "Table Sorted", "By Latency")
+
+    term.app_register_command(app, "theme_cycle", "Cycle Next Theme", "Ctrl+T", "Theme", cmd_cycle)
+    term.app_register_command(app, "theme_cat", "Catppuccin Mocha", "", "Theme", cmd_theme_cat)
+    term.app_register_command(app, "theme_rose", "Rosé Pine", "", "Theme", cmd_theme_rose)
+    term.app_register_command(app, "theme_synth", "Synthwave '84", "", "Theme", cmd_theme_synth)
+    term.app_register_command(app, "theme_ocean", "Ocean Glass", "", "Theme", cmd_theme_ocean)
+    term.app_register_command(app, "theme_vesper", "Vesper Minimal", "", "Theme", cmd_theme_vesper)
+    term.app_register_command(app, "sort_lat", "Sort Services by Latency", "s", "Data", cmd_sort)
+
+    return app
+
 fn main():
-    let con = term.console_new(82, 32, "truecolor", "tokyo_night", true)
-    let cs = con["color_system"]
+    let _ = term.enable_utf8_console()
+    let args = os.user_args()
+    let live = false
+    let do_export = false
+    for a in args:
+        if a == "--live":
+            live = true
+        if a == "--export":
+            do_export = true
 
-    let banner = term.gradient_banner(
-        "LUMEN TERMINAL  v0.1.0",
-        "Rich + Textual aesthetics · Truecolor · Unicode · Double-buffered TUI",
-        ["#38bdf8", "#818cf8", "#f472b6"],
-        74,
-        cs,
-    )
-    term.console_print(con, banner)
-    term.console_print(con, "")
+    let app = _make_demo_app(122, 30, "tokyo_night")
+    # Focus the Active Services table so its focus gradient border shines
+    app["focus"] = 7
+    term.app_push_toast(app, "success", "UTF-8 Active", "CP65001 · Zero mojibake", 4000.0)
+    let ti = 0
+    while ti < 16:
+        term.app_tick(app, 25.0)
+        ti = ti + 1
 
-    term.console_print(con, term.callout("tip", "Design System", "Built-in themes: Tokyo Night, Catppuccin Mocha, Dracula, Nord, Gruvbox.", 72, cs))
-    term.console_print(con, "")
+    if live:
+        term.app_run_live(app, 0, "truecolor", 30)
+        return
 
-    # Rich Table with footer, zebra striping, badges, and CJK alignment
-    let tbl = term.table_new("Ecosystem Benchmarks", "Measured on Windows · Lumen 0.90.0 LLVM -O3", "rounded", true, true, false, "#3b4261", "bold #c0caf5 on #24283b", "bold #7aa2f7", ["", "on #1f2335"], 72, 1)
-    term.table_add_column(tbl, "Package", "left", "bold #7dcfff", "Total (3)")
-    term.table_add_column(tbl, "Status", "center", "", "PASS")
-    term.table_add_column(tbl, "Modules", "right", "#bb9af7", "45")
-    term.table_add_column(tbl, "Speed", "right", "#9ece6a", "native")
-    term.table_add_row(tbl, ["lumen_numpy", term.badge("READY", "#0f172a", "#34d399", cs), "14", "0.11 ms"])
-    term.table_add_row(tbl, ["lumen_dataframe", term.badge("READY", "#0f172a", "#34d399", cs), "18", "0.99 ms"])
-    term.table_add_row(tbl, ["lumen_terminal", term.badge("LIVE", "#0f172a", "#7aa2f7", cs), "13", "60 fps"])
-    term.console_print(con, term.table_render(tbl, cs))
-    term.console_print(con, "")
-
-    # Side-by-side Tree + Metrics Card
-    let root = term.tree_new("lumen_terminal/")
-    let src = term.tree_add(root, "src/")
-    term.tree_add(src, "color · style · cells · box")
-    term.tree_add(src, "layout · table · widgets")
-    term.tree_add(src, "syntax · markdown_term")
-    term.tree_add(src, "progress · console · tui")
-    term.tree_add(root, "examples/demo.lm")
-    term.tree_add(root, "tests/terminal_test.lm")
-    let tree_panel = term.panel(term.tree_render(root, cs), "Structure", "", "rounded", "#3b4261", "bold #bb9af7", 42, 0, 1, false, "left", cs)
-
-    let metrics_body = [
-        term.meter("CPU ", 42.0, 100.0, 14, cs),
-        term.meter("RAM ", 71.0, 100.0, 14, cs),
-        term.meter("GPU ", 91.0, 100.0, 14, cs),
-        "",
-        "Trend  " + term.sparkline([2, 4, 3, 7, 12, 9, 15, 18, 14, 22, 26, 24], "#38bdf8", "#f472b6", cs),
-        "Theme  " + term.style_text("Tokyo Night", "italic #7dcfff", cs),
-    ].join("\n")
-    let met_panel = term.panel(metrics_body, "Telemetry", "", "rounded", "#3b4261", "bold #34d399", 30, 1, 1, false, "left", cs)
-    term.console_print(con, term.side_by_side([tree_panel, met_panel], 2))
-    term.console_print(con, "")
-
-    # Fractional eighth-block horizontal bar chart
-    term.console_print(con, term.rule("Latency Breakdown (ms)", "left", "─", "#3b4261", 74, cs))
-    term.console_print(con, term.bar_chart(["tensor.nd_add", "ewm_mean", "rolling(20)", "groupby_sum"], [0.996, 7.602, 9.993, 52.117], 36, "#38bdf8", "#f472b6", true, cs))
-    term.console_print(con, "")
-
-    # Syntax-highlighted Lumen snippet inside panel
-    let code = [
-        "# Zero-flicker TUI + Rich tables",
-        "@test",
-        "fn greet(name: str) -> str:",
-        "    return \"Hello, \" + name + \"!\"",
-    ].join("\n")
-    term.console_print(con, term.syntax_panel(code, "lumen", "src/hello.lm", "tokyo_night", true, [3], 74, cs))
-    term.console_print(con, "")
-
-    # Multi-task progress + step tracker
-    let p = term.progress_new("dots", 24)
-    let t1 = term.progress_add_task(p, "Compile LLVM", 100.0, 100.0)
-    let t2 = term.progress_add_task(p, "Run test suite", 100.0, 68.5)
-    let _ = t1
-    let _ = t2
-    term.console_print(con, term.progress_render(p, 4.2, cs))
-    term.console_print(con, "")
-
-    # Headless TUI screen preview
-    let app = term.app_new("Lumen Studio", 72, 10, "tokyo_night")
-    term.app_add(app, term.w_header("Lumen Studio", "v0.1.0 · Tokyo Night"), 0, 0, 72, 1, false)
-    term.app_add(app, term.w_tabs(["Overview", "Packages", "Logs"], 1), 0, 1, 72, 1, true)
-    term.app_add(app, term.w_list("Packages", ["lumen_numpy", "lumen_dataframe", "lumen_terminal"], 2), 0, 2, 32, 7, true)
-    term.app_add(app, term.w_static("Inspector", "Pure Lumen · Zero deps\n13 modules · 16 box styles\nHTML + SVG screenshot export"), 33, 2, 39, 7, false)
-    term.app_add(app, term.w_footer([["Tab", "Focus"], ["↑/↓", "Move"], ["q", "Quit"]]), 0, 9, 72, 1, false)
     let scr = term.app_render_screen(app)
-    term.console_print(con, term.panel(term.screen_to_plain(scr), "Textual-Style TUI Snapshot", "", "rounded", "#bb9af7", "bold #bb9af7", 74, 0, 0, false, "left", cs))
+    print(term.screen_to_ansi(scr, "truecolor"))
+
+    if do_export:
+        fs.mkdir_all("out")
+        fs.write_text("out/showcase_dashboard.html", term.screen_export_html(scr, "LUMEN PULSE v0.2 — Reactive TUI"))
+        fs.write_text("out/showcase_dashboard.svg", term.screen_export_svg(scr, "LUMEN PULSE v0.2 — Reactive TUI"))
+        # Second screenshot: Fuzzy Command Palette overlay + dimmed backdrop scrim!
+        let _ = term.app_step(app, "ctrl_p")
+        app["palette"]["query"] = "theme"
+        let scr_pal = term.app_render_screen(app)
+        fs.write_text("out/showcase_palette.html", term.screen_export_html(scr_pal, "LUMEN PULSE v0.2 — Command Palette"))
+        fs.write_text("out/showcase_palette.svg", term.screen_export_svg(scr_pal, "LUMEN PULSE v0.2 — Command Palette"))
+        print("")
+        print(term.callout("success", "Exported", "out/showcase_dashboard.{html,svg} and out/showcase_palette.{html,svg}", 84, "truecolor"))

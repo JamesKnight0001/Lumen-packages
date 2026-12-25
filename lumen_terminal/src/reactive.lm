@@ -1,0 +1,442 @@
+# Reactive state store (signals, watchers, computed values), easing curves,
+# tween & critically-damped spring animations, toast notification queue,
+# constraint-based responsive Flexbox/Dock/Grid layout engine, z-indexed mouse
+# hit-testing, and fuzzy command matching for lumen_terminal v0.2.0.
+
+import math
+
+# ==============================================================================
+# REACTIVE SIGNALS / STORE
+# ==============================================================================
+
+pub fn store_new(initial: map = {}) -> map:
+    let data = {}
+    for k in initial.keys():
+        data[k] = initial[k]
+    return {
+        "data": data,
+        "watchers": {},
+        "computed": [],
+        "dirty": true,
+        "version": 0,
+    }
+
+pub fn store_get(st: map, key: str, dflt = nil):
+    if st["data"].has(key):
+        return st["data"][key]
+    return dflt
+
+pub fn store_watch(st: map, key: str, cb):
+    if not st["watchers"].has(key):
+        st["watchers"][key] = []
+    st["watchers"][key].push(cb)
+
+pub fn store_computed(st: map, key: str, deps: list, compute_fn):
+    st["computed"].push({"key": key, "deps": deps, "fn": compute_fn})
+    st["data"][key] = compute_fn(st)
+
+fn _recompute_deps(st: map, changed_key: str):
+    for comp in st["computed"]:
+        let matched = false
+        for d in comp["deps"]:
+            if d == changed_key:
+                matched = true
+                break
+        if matched:
+            let next_v = comp["fn"](st)
+            st["data"][comp["key"]] = next_v
+
+pub fn store_set(st: map, key: str, val):
+    let had = st["data"].has(key)
+    let old = nil
+    if had:
+        old = st["data"][key]
+    if had and old == val:
+        return
+    st["data"][key] = val
+    st["dirty"] = true
+    st["version"] = st["version"] + 1
+    _recompute_deps(st, key)
+    if st["watchers"].has(key):
+        for cb in st["watchers"][key]:
+            cb(val, old, st)
+
+pub fn store_batch(st: map, patch: map):
+    for k in patch.keys():
+        store_set(st, k, patch[k])
+
+pub fn store_is_dirty(st: map) -> bool:
+    return st["dirty"]
+
+pub fn store_clear_dirty(st: map):
+    st["dirty"] = false
+
+# ==============================================================================
+# EASING, TWEENS & CRITICALLY-DAMPED SPRINGS
+# ==============================================================================
+
+pub fn ease(name: str, t_in: f64) -> f64:
+    let t = t_in
+    if t < 0.0:
+        t = 0.0
+    if t > 1.0:
+        t = 1.0
+    if name == "linear":
+        return t
+    if name == "in_out_cubic":
+        if t < 0.5:
+            return 4.0 * t * t * t
+        let u = -2.0 * t + 2.0
+        return 1.0 - (u * u * u) / 2.0
+    if name == "out_quint":
+        let u = 1.0 - t
+        return 1.0 - u * u * u * u * u
+    if name == "out_back":
+        let c1 = 1.70158
+        let c3 = c1 + 1.0
+        let u = t - 1.0
+        return 1.0 + c3 * u * u * u + c1 * u * u
+    # Default: out_cubic
+    let u = 1.0 - t
+    return 1.0 - u * u * u
+
+pub fn tween_new(initial: f64, target: f64, duration_ms: f64 = 280.0, easing_name: str = "out_cubic") -> map:
+    return {
+        "from": initial,
+        "to": target,
+        "val": initial,
+        "elapsed": 0.0,
+        "duration": duration_ms,
+        "easing": easing_name,
+        "done": initial == target,
+    }
+
+pub fn tween_set_target(tw: map, next_target: f64, duration_ms: f64 = 280.0):
+    if tw["to"] == next_target:
+        return
+    tw["from"] = tw["val"]
+    tw["to"] = next_target
+    tw["elapsed"] = 0.0
+    tw["duration"] = duration_ms
+    tw["done"] = false
+
+pub fn tween_step(tw: map, dt_ms: f64) -> f64:
+    if tw["done"]:
+        return tw["val"]
+    tw["elapsed"] = tw["elapsed"] + dt_ms
+    let dur = tw["duration"]
+    if dur <= 0.0 or tw["elapsed"] >= dur:
+        tw["val"] = tw["to"]
+        tw["done"] = true
+        return tw["val"]
+    let p = ease(tw["easing"], tw["elapsed"] / dur)
+    tw["val"] = tw["from"] + (tw["to"] - tw["from"]) * p
+    return tw["val"]
+
+pub fn spring_new(initial: f64, stiffness: f64 = 190.0, damping: f64 = 24.0) -> map:
+    return {
+        "val": initial,
+        "vel": 0.0,
+        "target": initial,
+        "stiffness": stiffness,
+        "damping": damping,
+    }
+
+pub fn spring_set_target(sp: map, target: f64):
+    sp["target"] = target
+
+pub fn spring_step(sp: map, dt_s_in: f64) -> f64:
+    let dt = dt_s_in
+    if dt > 0.05:
+        dt = 0.05
+    if dt < 0.0:
+        dt = 0.0
+    let disp = sp["val"] - sp["target"]
+    let acc = -sp["stiffness"] * disp - sp["damping"] * sp["vel"]
+    sp["vel"] = sp["vel"] + acc * dt
+    sp["val"] = sp["val"] + sp["vel"] * dt
+    if math.abs(sp["val"] - sp["target"]) < 0.002 and math.abs(sp["vel"]) < 0.01:
+        sp["val"] = sp["target"]
+        sp["vel"] = 0.0
+    return sp["val"]
+
+# ==============================================================================
+# TOAST NOTIFICATION QUEUE
+# ==============================================================================
+
+pub fn toast_mgr_new() -> map:
+    return {"items": [], "next_id": 1}
+
+pub fn toast_push(mgr: map, kind: str, title: str, body: str = "", ttl_ms: f64 = 3200.0):
+    let id = mgr["next_id"]
+    mgr["next_id"] = id + 1
+    mgr["items"].push({
+        "id": id,
+        "kind": kind,
+        "title": title,
+        "body": body,
+        "age": 0.0,
+        "ttl": ttl_ms,
+        "slide": spring_new(0.0, 220.0, 24.0),
+    })
+    spring_set_target(mgr["items"][len(mgr["items"]) - 1]["slide"], 1.0)
+    if len(mgr["items"]) > 4:
+        mgr["items"] = mgr["items"][len(mgr["items"]) - 4:len(mgr["items"])]
+
+pub fn toast_tick(mgr: map, dt_ms: f64) -> bool:
+    if len(mgr["items"]) == 0:
+        return false
+    let kept = []
+    for it in mgr["items"]:
+        it["age"] = it["age"] + dt_ms
+        if it["age"] > it["ttl"] - 260.0:
+            spring_set_target(it["slide"], 0.0)
+        let _ = spring_step(it["slide"], dt_ms / 1000.0)
+        if it["age"] < it["ttl"]:
+            kept.push(it)
+    mgr["items"] = kept
+    return true
+
+# ==============================================================================
+# CONSTRAINT-BASED RESPONSIVE LAYOUT ENGINE (Rect / Dock / Split / Grid)
+# ==============================================================================
+
+pub fn rect_new(x: i64, y: i64, w: i64, h: i64) -> map:
+    let rw = w
+    let rh = h
+    if rw < 0:
+        rw = 0
+    if rh < 0:
+        rh = 0
+    return {"x": x, "y": y, "w": rw, "h": rh}
+
+pub fn rect_inset(r: map, top: i64, right: i64, bottom: i64, left: i64) -> map:
+    return rect_new(r["x"] + left, r["y"] + top, r["w"] - left - right, r["h"] - top - bottom)
+
+pub fn rect_contains(r: map, px: i64, py: i64) -> bool:
+    return px >= r["x"] and px < r["x"] + r["w"] and py >= r["y"] and py < r["y"] + r["h"]
+
+pub fn c_fixed(n: i64) -> map:
+    return {"kind": "fixed", "val": float(n), "min": 0, "max": 9999}
+
+pub fn c_pct(p: f64) -> map:
+    return {"kind": "pct", "val": p, "min": 0, "max": 9999}
+
+pub fn c_fr(weight: f64 = 1.0) -> map:
+    return {"kind": "fr", "val": weight, "min": 0, "max": 9999}
+
+pub fn c_minmax(min_n: i64, max_n: i64, fr_weight: f64 = 1.0) -> map:
+    return {"kind": "fr", "val": fr_weight, "min": min_n, "max": max_n}
+
+pub fn layout_breakpoint(width: i64) -> str:
+    if width < 82:
+        return "compact"
+    if width < 118:
+        return "medium"
+    return "wide"
+
+fn _solve_sizes(total: i64, constraints: list, gap: i64) -> list:
+    let n = len(constraints)
+    if n == 0:
+        return []
+    let avail = total - gap * (n - 1)
+    if avail < 0:
+        avail = 0
+    let sizes = []
+    let used = 0
+    let fr_sum = 0.0
+    for c in constraints:
+        let s = 0
+        if c["kind"] == "fixed":
+            s = int(c["val"])
+            if s < c["min"]:
+                s = c["min"]
+            if s > c["max"]:
+                s = c["max"]
+            used = used + s
+        else:
+            if c["kind"] == "pct":
+                s = int(float(avail) * (c["val"] / 100.0) + 0.5)
+                if s < c["min"]:
+                    s = c["min"]
+                if s > c["max"]:
+                    s = c["max"]
+                used = used + s
+            else:
+                fr_sum = fr_sum + c["val"]
+        sizes.push(s)
+    let rem = avail - used
+    if rem < 0:
+        rem = 0
+    if fr_sum > 0.0:
+        let given = 0
+        let last_fr = -1
+        let i = 0
+        while i < n:
+            if constraints[i]["kind"] == "fr":
+                last_fr = i
+            i = i + 1
+        i = 0
+        while i < n:
+            let c = constraints[i]
+            if c["kind"] == "fr":
+                let s = int(float(rem) * (c["val"] / fr_sum))
+                if i == last_fr:
+                    s = rem - given
+                if s < c["min"]:
+                    s = c["min"]
+                if s > c["max"]:
+                    s = c["max"]
+                sizes[i] = s
+                given = given + s
+            i = i + 1
+    # Ensure total never exceeds avail when mins pushed over
+    let sum_all = 0
+    for s in sizes:
+        sum_all = sum_all + s
+    while sum_all > avail:
+        let max_i = 0
+        let k = 1
+        while k < n:
+            if sizes[k] > sizes[max_i]:
+                max_i = k
+            k = k + 1
+        if sizes[max_i] <= 0:
+            break
+        sizes[max_i] = sizes[max_i] - 1
+        sum_all = sum_all - 1
+    return sizes
+
+pub fn layout_split_h(rect: map, constraints: list, gap: i64 = 0) -> list:
+    let sizes = _solve_sizes(rect["w"], constraints, gap)
+    let out = []
+    let cx = rect["x"]
+    for s in sizes:
+        out.push(rect_new(cx, rect["y"], s, rect["h"]))
+        cx = cx + s + gap
+    return out
+
+pub fn layout_split_v(rect: map, constraints: list, gap: i64 = 0) -> list:
+    let sizes = _solve_sizes(rect["h"], constraints, gap)
+    let out = []
+    let cy = rect["y"]
+    for s in sizes:
+        out.push(rect_new(rect["x"], cy, rect["w"], s))
+        cy = cy + s + gap
+    return out
+
+pub fn layout_grid(rect: map, cols: i64, rows: i64, gap_x: i64 = 1, gap_y: i64 = 0) -> list:
+    let r_cs = []
+    let r = 0
+    while r < rows:
+        r_cs.push(c_fr(1.0))
+        r = r + 1
+    let c_cs = []
+    let c = 0
+    while c < cols:
+        c_cs.push(c_fr(1.0))
+        c = c + 1
+    let row_rects = layout_split_v(rect, r_cs, gap_y)
+    let cells = []
+    for rr in row_rects:
+        for cr in layout_split_h(rr, c_cs, gap_x):
+            cells.push(cr)
+    return cells
+
+pub fn layout_dock(rect: map, top_h: i64 = 1, bottom_h: i64 = 1, left_w: i64 = 0, right_w: i64 = 0) -> map:
+    let header = rect_new(rect["x"], rect["y"], rect["w"], top_h)
+    let footer = rect_new(rect["x"], rect["y"] + rect["h"] - bottom_h, rect["w"], bottom_h)
+    let mid_h = rect["h"] - top_h - bottom_h
+    if mid_h < 0:
+        mid_h = 0
+    let mid_y = rect["y"] + top_h
+    let left = rect_new(rect["x"], mid_y, left_w, mid_h)
+    let right = rect_new(rect["x"] + rect["w"] - right_w, mid_y, right_w, mid_h)
+    let cw = rect["w"] - left_w - right_w
+    if cw < 0:
+        cw = 0
+    let center = rect_new(rect["x"] + left_w, mid_y, cw, mid_h)
+    return {"header": header, "footer": footer, "left": left, "right": right, "center": center}
+
+pub fn layout_center(rect: map, mw: i64, mh: i64) -> map:
+    let w = mw
+    let h = mh
+    if w > rect["w"] - 2:
+        w = rect["w"] - 2
+    if h > rect["h"] - 2:
+        h = rect["h"] - 2
+    if w < 1:
+        w = 1
+    if h < 1:
+        h = 1
+    return rect_new(rect["x"] + int((rect["w"] - w) / 2), rect["y"] + int((rect["h"] - h) / 2), w, h)
+
+# ==============================================================================
+# Z-INDEXED MOUSE HIT-TESTING
+# ==============================================================================
+
+pub fn hit_registry_new() -> list:
+    return []
+
+pub fn hit_register(reg: list, id: str, rect: map, z_index: i64 = 0):
+    reg.push({"id": id, "rect": rect, "z": z_index})
+
+pub fn hit_test(reg: list, mx: i64, my: i64) -> str:
+    let best_id = ""
+    let best_z = -999999
+    for item in reg:
+        if rect_contains(item["rect"], mx, my) and item["z"] >= best_z:
+            best_z = item["z"]
+            best_id = item["id"]
+    return best_id
+
+# ==============================================================================
+# FUZZY MATCHER (Command Palette)
+# ==============================================================================
+
+pub fn fuzzy_score(query: str, text: str) -> i64:
+    let q = query.trim().lower()
+    if q == "":
+        return 1
+    let t = text.lower()
+    let qi = 0
+    let ti = 0
+    let score = 0
+    let consec = 0
+    while qi < len(q) and ti < len(t):
+        if q[qi] == t[ti]:
+            score = score + 10 + consec * 6
+            if ti == 0 or t[ti - 1] == " " or t[ti - 1] == ":" or t[ti - 1] == "_":
+                score = score + 12
+            consec = consec + 1
+            qi = qi + 1
+        else:
+            consec = 0
+            score = score - 1
+        ti = ti + 1
+    if qi < len(q):
+        return -1
+    return score
+
+pub fn fuzzy_filter(query: str, commands: list) -> list:
+    # commands: list of {"id": str, "title": str, "shortcut": str, "category": str, "fn": ...}
+    let scored = []
+    for cmd in commands:
+        let hay = cmd["category"] + " " + cmd["title"] + " " + cmd["id"]
+        let sc = fuzzy_score(query, hay)
+        if sc >= 0:
+            scored.push({"score": sc, "cmd": cmd})
+    # Simple insertion sort descending by score
+    let i = 1
+    while i < len(scored):
+        let cur = scored[i]
+        let j = i - 1
+        while j >= 0 and scored[j]["score"] < cur["score"]:
+            scored[j + 1] = scored[j]
+            j = j - 1
+        scored[j + 1] = cur
+        i = i + 1
+    let out = []
+    for item in scored:
+        out.push(item["cmd"])
+    return out

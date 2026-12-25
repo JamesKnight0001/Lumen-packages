@@ -1,62 +1,77 @@
-# Lumen Terminal (`lumen_terminal`) v0.1.0
+# Lumen Terminal (`lumen_terminal`) v0.2.0
 
-Professional pure-Lumen rich terminal formatting, ANSI truecolor styling, Rich markup, Unicode cell-width layout, publication-grade tables, trees, charts, 12-language syntax highlighting, Markdown rendering, progress/spinners, HTML/SVG terminal screenshot export, interactive prompts, optional dynamic Windows `kernel32.dll` `cffi` raw console driver, and Textual-style double-buffered TUI primitives.
+Super-aesthetic pure-Lumen rich terminal formatting and **reactive TUI framework** modeled after Python **Rich** `15.0.0`, **Textual**, and **Ratatui** — with zero external dependencies.
 
-Zero external dependencies. 13 cohesive modules (46–457 lines each), verified across `interp`, `vm`, `llvm`, and `asm`.
+18 cohesive modules (45–671 lines each), verified across `interp`, `vm`, `llvm`, and `asm`.
 
-## Reference & License
+## What's New in v0.2.0
 
-- **Reference semantics:** Python **Rich** `15.0.0` (MIT) and **Textual** (MIT). Unicode `cell_len` verified directly against `rich 15.0.0` (`"hi" -> 2`, `"你好" -> 4`, `"世界a" -> 5`).
-- **License:** MIT — see [LICENSE](LICENSE).
+- **Fixed Windows UTF-8 Mojibake (`ГöÇГöé`):** `win_console_open()` / `win_enable_utf8()` / `enable_utf8_console()` switch Windows Console output & input codepages to **CP65001 (UTF-8)** automatically (restoring originals on `win_console_close()`), and `console_new()` enables UTF-8 + VT100 on interactive Windows TTYs.
+- **Full Windows Mouse & Modifier Input (`win_poll_events`):** Batch event drain supporting left/right/middle clicks, double-clicks, drags, hover motion, scroll wheel, `Shift+Tab`, `Ctrl+A..Z` (`Ctrl+P`, `Ctrl+T`, `Ctrl+C`, etc.), `Alt+*`, `Home`/`End`/`PgUp`/`PgDn`/`Insert`/`Delete`/`F1`–`F12`, and UTF-16 BMP characters. Disables QuickEdit while in raw mode so mouse clicks reach your app.
+- **Braille 2×4 Sub-Pixel & Half-Block Canvases (`src/canvas.lm`):** Smooth dual-series line/area charts with subtle stippled gradient fill, scatter plots, circles, lines, **radial circular arc gauges**, animated shimmer text, and aurora divider bars using pure-Lumen UTF-8 encoding.
+- **Upgraded Compositor Screen (`src/screen.lm`):** Full per-cell SGR attributes (`bold`/`dim`/`italic`/`underline`/`strike`/`reverse`), wide CJK continuation cells, clipping stack, alpha dimming scrim behind modals/palettes, translucent drop shadows, **gradient pill-badge borders**, full truecolor **ANSI-to-Screen blitter**, **`DEC 2026` synchronized delta ANSI** rendering, and pixel-accurate **HTML/SVG export** (with 1ch-locked Braille/symbol glyphs and SVG cell background `<rect>`s).
+- **Reactive Engine (`src/reactive.lm`):** Signals/Store (`store_new`/`get`/`set`/`batch`/`watch`/`computed`), easing curves, tweens, critically-damped **spring physics**, stacked animated **Toast notifications**, **constraint-based responsive Flexbox/Dock/Grid layout** (`c_fixed`, `c_pct`, `c_fr`, `c_minmax`, breakpoints `compact`/`medium`/`wide`), z-indexed mouse hit-testing, and fuzzy command matching.
+- **19 Interactive Aesthetic Widgets (`src/tui_widgets.lm` + `src/tui_controls.lm`):** `header` (shimmer aurora bar + pulsing LIVE badge), `footer` (key-cap chips), `tabs` (underlined + badges + hover), `kpi` (value + delta + mini Braille area trend), `chart` (Braille 2×4), `gauge` (spring radial ring / fractional bar), `datatable` (sticky header + click/`s` sort + zebra + scrollbar), `list`, `tree` (collapsible folders), `input` (cursor left/right/Home/End/Delete/password/error), `button` (variants + hover), `switch`, `checkbox`, `slider` (click/drag), `select`, `log` (ANSI tail viewport + scrollbar), `rich` (embeds any Rich table/syntax/markdown/half-block art), **`palette` (`Ctrl+P` fuzzy Command Palette)**, **`modal`** (focus trap + scrim + shadow), and stacked **bottom-right Toasts**.
+- **10 Elevated Designer Themes (`src/style.lm`):** `tokyo_night`, `catppuccin`, `rose_pine`, `vesper`, `synthwave_84`, `ocean_glass`, `dracula`, `nord`, `gruvbox`, and `github_light` with full surface elevation tokens (`bg_deep`, `bg`, `surface`, `surface_hi`, `overlay`, `border_focus`, `grad`, `chart_palette`).
 
 ## Quick Start
+
+```powershell
+lumen pkg check .
+lumen test --all-backends
+lumen run examples\demo.lm              # truecolor dashboard snapshot
+lumen run examples\demo.lm -- --live    # interactive 30 FPS mouse + keyboard app
+lumen run examples\demo.lm -- --export  # saves HTML + SVG screenshots to out/
+```
 
 ```lumen
 import lumen_terminal as term
 
 fn main():
-    let con = term.console_new(80, 24, "", "tokyo_night", true)
-    let cs = con["color_system"]
-    term.console_print(con, term.gradient_banner("LUMEN STUDIO", "Truecolor · Unicode · TUI", ["#38bdf8", "#818cf8", "#f472b6"], 64, cs))
-    term.console_print(con, term.render_markup("[bold #7aa2f7]Status:[/] [bold #34d399]READY[/]", cs))
-    term.console_print(con, term.syntax_panel("fn hi():\n    return 42", "lumen", "hello.lm", "tokyo_night", true, [2], 64, cs))
+    let _ = term.enable_utf8_console()
+    let app = term.app_new("Pulse", 104, 28, "tokyo_night")
+    term.app_add(app, term.w_header("LUMEN PULSE", "Ctrl+P Palette · Ctrl+T Theme"), 0, 0, 104, 2, false)
+    term.app_add(app, term.w_kpi("THROUGHPUT", "14.8k/s", "+18.4%", true, [12, 18, 22, 29, 34]), 1, 3, 32, 5, false)
+    term.app_push_toast(app, "success", "Ready", "CP65001 UTF-8 active")
+    term.app_run_live(app, 0, "truecolor", 30)
 ```
 
-Run checks, tests, and the full visual showcase:
+## Reference & License
 
-```powershell
-lumen pkg check .
-lumen test --all-backends
-lumen run examples\demo.lm
-```
+- **Reference semantics:** Python **Rich** `15.0.0` (MIT), **Textual** (MIT), and **Ratatui** (MIT). Unicode `cell_len` verified directly against `rich 15.0.0` (`"hi" -> 2`, `"你好" -> 4`, `"世界a" -> 5`).
+- **License:** MIT — see [LICENSE](LICENSE).
 
-## Supported Features (13 Modules)
+## Module Layout (18 Modules)
 
-| Module | Lines | Capabilities |
-| --- | ---: | --- |
-| `src/color.lm` | 407 | Truecolor RGB, hex (`#RGB`/`#RRGGBB`), `rgb()`, `color(N)`, 50+ ANSI/CSS named colors, Rich/xterm-256 & ANSI-16 quantization, gradients (`color_lerp`, `sample_gradient`), WCAG contrast (`contrast_ratio`, `auto_fg_for_bg`), `NO_COLOR`/`FORCE_COLOR`/`COLORTERM`/`WT_SESSION`/`isatty` detection. |
-| `src/style.lm` | 457 | Full SGR attributes (bold/dim/italic/underline/double/blink/reverse/conceal/strike/overline) + OSC-8 clickable links, Rich markup parser (`[bold #7aa2f7]...[/]`, `\[` escapes, theme tags), `gradient_text`, 5 curated themes (`tokyo_night`, `catppuccin`, `dracula`, `nord`, `gruvbox`). |
-| `src/cells.lm` | 229 | UTF-8 decoder, `cp_width` (East Asian Wide / CJK / Hangul / Emoji / zero-width), CSI/OSC ANSI stripper & tokenizer, ANSI-preserving `truncate_cells`, `pad_cells`, `fit_cells`, and `wrap_lines`. |
-| `src/box.lm` | 46 | 16 Rich-style box presets (`square`, `rounded`, `heavy`, `heavy_head`, `double`, `double_edge`, `minimal`, `minimal_heavy_head`, `minimal_double_head`, `simple`, `simple_head`, `horizontals`, `ascii`, `ascii2`, `markdown`, `none`). |
-| `src/layout.lm` | 295+ | `panel` (title/subtitle/align/padding/expand), `rule`, `badge`, `callout` (`info`/`success`/`warning`/`error`/`tip`), `gradient_banner`, `side_by_side`, `columns`, `align_text`, `padding`, red/green `unified_diff`. |
-| `src/table.lm` | 234 | `table_new` with 16 box styles, title/caption/header/footer/sections, zebra striping, proportional width shrink, ANSI + CJK alignment, multi-line nested cells, `kv_table`. |
-| `src/widgets.lm` | 234 | `tree` (`├──`/`└──`/`│`), gradient `sparkline` (`▁..█`), eighth-block fractional `bar_fractional` & `bar_chart` (`▏..▉█`), auto-threshold `meter`, colorized `pretty_data`, framed `render_error` traceback. |
-| `src/syntax.lm` | 191 | Tokenizing highlighter for 12 languages (`lumen`, `python`, `rust`, `js`/`ts`, `json`, `toml`, `yaml`, `sql`, `bash`, `html`/`xml`, `css`, `c`/`cpp`) with line numbers, highlighted lines, themes, and `syntax_panel`. |
-| `src/markdown_term.lm` | 187 | Headings, inline bold/italic/strike/code/OSC-8 links, fenced code blocks (via `syntax.lm`), blockquotes, bullet/task lists, horizontal rules, and GFM pipe tables (via `table.lm`). |
-| `src/progress.lm` | 178 | 12 spinner animations (`dots`, `dots2`, `line`, `arc`, `moon`, `bounce`, `arrow`, `bouncing_bar`, `braille_wave`, `aesthetic`, `pulse`, `toggle`), smooth gradient bars, indeterminate mode, multi-task `Progress` with elapsed/ETA, `step_tracker`. |
-| `src/console.lm` | 365+ | `Console` session, ANSI screen/cursor controls, optional dynamic Windows `kernel32.dll` `cffi` driver (VT100 enable, live size, raw mode, non-blocking key/resize events), CLI prompts (`prompt_text`, `prompt_confirm`, `prompt_select`), recording, `export_text`, dark-chrome **`export_html`**, and macOS-chrome **`export_svg`**. |
-| `src/tui.lm` | 430 | Double-buffered `Screen` cell canvas, minimal-delta **`screen_diff_ansi`**, 9 widgets (`header`, `footer`, `tabs`, `input`, `button`, `checkbox`, `list`, `static`, `modal`), deterministic `app_step`, and live `app_run_live`. |
-| `src/lib.lm` | 145 | Unified public API facade re-exporting all 12 modules. |
+| Module | Purpose |
+| --- | --- |
+| `src/color.lm` | Truecolor RGB, hex, 256/16 quantization, WCAG 21:1 contrast, gradients, color-depth detection |
+| `src/style.lm` | SGR/OSC-8 styles, Rich markup parser, `gradient_text`, **10 elevated themes** |
+| `src/cells.lm` | UTF-8 decoder, `cp_width`, ANSI stripper/tokenizer, ANSI-safe pad/truncate/wrap |
+| `src/box.lm` | 16 Rich-style box presets |
+| `src/layout.lm` | `panel`, `rule`, `badge`, `callout`, `gradient_banner`, `side_by_side`, `columns`, `unified_diff` |
+| `src/table.lm` | Multi-line ANSI/CJK tables with header/footer/sections/zebra/proportional shrink, `kv_table` |
+| `src/widgets.lm` | Rich `tree`, `sparkline`, `bar_fractional`, `bar_chart`, `meter`, `pretty_data`, `render_error` |
+| `src/syntax.lm` | 12-language tokenizing syntax highlighter + `syntax_panel` |
+| `src/markdown_term.lm` | Headings, inline formatting, task lists, GFM tables, fenced syntax blocks |
+| `src/progress.lm` | 12 spinners, gradient progress bars, ETA, `step_tracker` |
+| `src/console.lm` | Windows UTF-8 CP65001 + VT100 + mouse/modifier `cffi` driver, `DEC 2026`, prompts, HTML/SVG export |
+| `src/canvas.lm` | **Braille 2×4 sub-pixel canvas**, half-block `▀` canvas, `ring_gauge`, `shimmer_text`, `aurora_bar` |
+| `src/screen.lm` | **Upgraded compositor**: clip stack, wide CJK, scrim, drop shadow, gradient boxes, ANSI blitter, diff |
+| `src/reactive.lm` | **Reactive store** (watchers + computed), easing/tweens/springs, toasts, constraint layout, fuzzy match |
+| `src/tui_widgets.lm` | Widget constructors + header/footer/tabs/kpi/chart/gauge/datatable/list/tree renderers |
+| `src/tui_controls.lm` | Input/button/switch/checkbox/slider/select/log/static/rich/palette/modal/toast renderers + key/mouse |
+| `src/tui.lm` | Reactive `App` shell (`Ctrl+P` palette, `Ctrl+T` 10-theme switcher, resize reflow, 30 FPS sync loop) |
+| `src/lib.lm` | Public API facade re-exporting all modules |
 
 ## Verification
 
-- `lumen pkg check .` → `pkg lumen_terminal v0.1.0  OK (13 file(s))`
-- `lumen test --all-backends` → passed across `interp`, `vm`, `llvm`, and `asm` (including Rich `15.0.0` `cell_len` parity, WCAG 21:1 contrast, markup nesting/escaping, all 16 box styles, 12 syntax langs, Markdown, progress ETA, HTML/SVG export, TUI focus/key handling, minimal ANSI delta, and safe Windows `cffi` open/close).
-- `lumen run examples\demo.lm` → renders full 74-column studio dashboard cleanly.
+- `lumen pkg check .` → `pkg lumen_terminal v0.2.0  OK (18 file(s))`
+- `lumen test --all-backends` → passed across `interp`, `vm`, `llvm`, and `asm`
+- `lumen run examples\demo.lm -- --export` → verified visually via headless Chromium/Edge screenshots of `out/showcase_dashboard.html` and `out/showcase_palette.html`
 
 ## Not supported
 
-- **POSIX raw mode / `TIOCGWINSZ` / non-blocking stdin & `SIGWINCH`:** Optional live raw console backend currently targets Windows (`kernel32.dll` via dynamic `cffi`); Linux/macOS run cleanly in ANSI output / recorded / headless modes. Reported in `plan/workbench/investigations/2026-12-24-terminal-tui-os-primitives.md`.
-- **Full CSS stylesheet parser / Textual DOM selector engine, mouse drag events, Kitty/Sixel inline graphics, and full Unicode 16.0 grapheme-cluster / bidi shaping tables:** `cells.lm` embeds a compact width table covering ASCII, box/braille/block symbols, combining marks, CJK/Hangul, and major emoji blocks.
-- **Multi-line block comments (`/* ... */`, triple-quoted Python strings) in `syntax.lm`:** Lexer highlights line-by-line for speed and predictable streaming behavior.
-- **Masked password input on POSIX without raw-mode stdlib hook.**
+- **POSIX raw mode / `TIOCGWINSZ` / non-blocking stdin & `SIGWINCH`:** Optional live raw/mouse console backend targets Windows (`kernel32.dll` via dynamic `cffi`); Linux/macOS run cleanly in ANSI output, recorded, and headless modes. Reported in `plan/workbench/investigations/2026-12-24-terminal-tui-os-primitives.md`.
+- **Full CSS stylesheet parser, Kitty/Sixel inline graphics, and full Unicode 16.0 grapheme-cluster/bidi shaping tables:** `cells.lm` covers ASCII, box/braille/block symbols, combining marks, CJK/Hangul, and major emoji blocks.
+- **Multi-line block comments (`/* ... */`, triple-quoted Python strings) in `syntax.lm`.**

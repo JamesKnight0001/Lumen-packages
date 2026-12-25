@@ -296,161 +296,224 @@ pub fn strip_markup(raw: str) -> str:
         out = out + sp["text"]
     return out
 
-# --- Designer Themes ---
+# --- Designer Themes (10 Curated Palettes w/ Surface Elevation Tokens) ---
+
+fn _make_theme(
+    name: str,
+    bg_deep: str, bg: str, surface: str, surface_hi: str, overlay: str,
+    border: str, border_focus: str,
+    fg: str, fg_dim: str, muted: str,
+    accent: str, accent2: str, accent3: str,
+    info_hex: str, ok_hex: str, warn_hex: str, err_hex: str,
+    sel_bg: str, sel_fg: str, shadow: str,
+    grad: list, chart_pal: list,
+    syn_kw: str, syn_type: str, syn_fn: str, syn_str: str, syn_num: str, syn_op: str, syn_dec: str,
+) -> map:
+    return {
+        "name": name,
+        "bg_deep": bg_deep,
+        "bg": bg,
+        "surface": surface,
+        "surface_hi": surface_hi,
+        "overlay": overlay,
+        "fg": fg,
+        "fg_dim": fg_dim,
+        "muted": muted,
+        "accent": accent,
+        "accent2": accent2,
+        "accent3": accent3,
+        "glow": accent,
+        "border": border,
+        "border_focus": border_focus,
+        "selection_bg": sel_bg,
+        "selection_fg": sel_fg,
+        "shadow": shadow,
+        "grad": grad,
+        "chart_palette": chart_pal,
+        "title": "bold " + accent,
+        "subtitle": "italic " + accent3,
+        "header": "bold " + fg + " on " + surface,
+        "info": "bold " + info_hex,
+        "success": "bold " + ok_hex,
+        "warning": "bold " + warn_hex,
+        "error": "bold " + err_hex,
+        "tip": "bold " + accent2,
+        "info_hex": info_hex,
+        "success_hex": ok_hex,
+        "warning_hex": warn_hex,
+        "error_hex": err_hex,
+        "row_alt": "on " + surface,
+        "syn_kw": "bold " + syn_kw,
+        "syn_type": syn_type,
+        "syn_fn": syn_fn,
+        "syn_str": syn_str,
+        "syn_num": syn_num,
+        "syn_comment": "italic " + muted,
+        "syn_op": syn_op,
+        "syn_dec": syn_dec,
+    }
 
 pub fn theme_tokyo_night() -> map:
-    return {
-        "name": "tokyo_night",
-        "bg": "#1a1b26",
-        "surface": "#24283b",
-        "fg": "#c0caf5",
-        "muted": "#565f89",
-        "accent": "#7aa2f7",
-        "accent2": "#bb9af7",
-        "border": "#3b4261",
-        "title": "bold #7aa2f7",
-        "subtitle": "italic #7dcfff",
-        "header": "bold #c0caf5 on #24283b",
-        "info": "bold #7dcfff",
-        "success": "bold #9ece6a",
-        "warning": "bold #e0af68",
-        "error": "bold #f7768e",
-        "tip": "bold #bb9af7",
-        "row_alt": "on #1f2335",
-        "syn_kw": "bold #bb9af7",
-        "syn_type": "#2ac3de",
-        "syn_fn": "#7aa2f7",
-        "syn_str": "#9ece6a",
-        "syn_num": "#ff9e64",
-        "syn_comment": "italic #565f89",
-        "syn_op": "#89ddff",
-        "syn_dec": "#e0af68",
-    }
+    return _make_theme(
+        "tokyo_night",
+        "#0f111a", "#1a1b26", "#222536", "#2b3048", "#323854",
+        "#3b4261", "#7aa2f7",
+        "#c0caf5", "#9aa5ce", "#565f89",
+        "#7aa2f7", "#bb9af7", "#7dcfff",
+        "#7dcfff", "#9ece6a", "#e0af68", "#f7768e",
+        "#2f3b5c", "#f8fafc", "#090b12",
+        ["#38bdf8", "#818cf8", "#f472b6"],
+        ["#7aa2f7", "#7dcfff", "#9ece6a", "#bb9af7", "#f7768e"],
+        "#bb9af7", "#2ac3de", "#7aa2f7", "#9ece6a", "#ff9e64", "#89ddff", "#e0af68",
+    )
 
 pub fn theme_catppuccin() -> map:
-    return {
-        "name": "catppuccin_mocha",
-        "bg": "#1e1e2e",
-        "surface": "#313244",
-        "fg": "#cdd6f4",
-        "muted": "#6c7086",
-        "accent": "#89b4fa",
-        "accent2": "#cba6f7",
-        "border": "#45475a",
-        "title": "bold #cba6f7",
-        "subtitle": "italic #89dceb",
-        "header": "bold #cdd6f4 on #313244",
-        "info": "bold #89dceb",
-        "success": "bold #a6e3a1",
-        "warning": "bold #f9e2af",
-        "error": "bold #f38ba8",
-        "tip": "bold #f5c2e7",
-        "row_alt": "on #24273a",
-        "syn_kw": "bold #cba6f7",
-        "syn_type": "#f9e2af",
-        "syn_fn": "#89b4fa",
-        "syn_str": "#a6e3a1",
-        "syn_num": "#fab387",
-        "syn_comment": "italic #6c7086",
-        "syn_op": "#94e2d5",
-        "syn_dec": "#f5c2e7",
-    }
+    return _make_theme(
+        "catppuccin_mocha",
+        "#11111b", "#1e1e2e", "#28283d", "#313244", "#404258",
+        "#45475a", "#cba6f7",
+        "#cdd6f4", "#a6adc8", "#6c7086",
+        "#89b4fa", "#cba6f7", "#94e2d5",
+        "#89dceb", "#a6e3a1", "#f9e2af", "#f38ba8",
+        "#383a55", "#f8fafc", "#0b0b12",
+        ["#89dceb", "#89b4fa", "#f5c2e7"],
+        ["#89b4fa", "#94e2d5", "#a6e3a1", "#cba6f7", "#f38ba8"],
+        "#cba6f7", "#f9e2af", "#89b4fa", "#a6e3a1", "#fab387", "#94e2d5", "#f5c2e7",
+    )
+
+pub fn theme_rose_pine() -> map:
+    return _make_theme(
+        "rose_pine",
+        "#12101a", "#191724", "#211f30", "#2a273f", "#36324d",
+        "#403d52", "#c4a7e7",
+        "#e0def4", "#b4b0cf", "#6e6a86",
+        "#c4a7e7", "#eb6f92", "#9ccfd8",
+        "#9ccfd8", "#31748f", "#f6c177", "#eb6f92",
+        "#342e4a", "#f8f7ff", "#0a0910",
+        ["#9ccfd8", "#c4a7e7", "#eb6f92"],
+        ["#c4a7e7", "#9ccfd8", "#f6c177", "#ebbcba", "#eb6f92"],
+        "#31748f", "#9ccfd8", "#ebbcba", "#f6c177", "#eb6f92", "#908caa", "#c4a7e7",
+    )
+
+pub fn theme_vesper() -> map:
+    return _make_theme(
+        "vesper",
+        "#080808", "#101010", "#181818", "#232323", "#2e2e2e",
+        "#333333", "#ffc799",
+        "#ffffff", "#b0b0b0", "#656565",
+        "#ffc799", "#99ffe4", "#a0a0a0",
+        "#99ffe4", "#99ffe4", "#ffc799", "#ff8080",
+        "#2a231c", "#ffffff", "#040404",
+        ["#ffc799", "#ffaa88", "#99ffe4"],
+        ["#ffc799", "#99ffe4", "#ffffff", "#a0a0a0", "#ff8080"],
+        "#a0a0a0", "#ffc799", "#ffc799", "#99ffe4", "#ffc799", "#a0a0a0", "#99ffe4",
+    )
+
+pub fn theme_synthwave_84() -> map:
+    return _make_theme(
+        "synthwave_84",
+        "#130f22", "#1c1732", "#261f42", "#312854", "#3d3166",
+        "#4c3c7a", "#ff7edb",
+        "#f4f0ff", "#c4b8e8", "#7a6ba0",
+        "#36f9f6", "#ff7edb", "#fede5d",
+        "#36f9f6", "#72f1b8", "#fede5d", "#fe4450",
+        "#3d2960", "#ffffff", "#0c0916",
+        ["#36f9f6", "#ff7edb", "#fede5d"],
+        ["#36f9f6", "#ff7edb", "#72f1b8", "#fede5d", "#fe4450"],
+        "#fede5d", "#fe4450", "#36f9f6", "#ff8b39", "#f97e72", "#ff7edb", "#72f1b8",
+    )
+
+pub fn theme_ocean_glass() -> map:
+    return _make_theme(
+        "ocean_glass",
+        "#060d18", "#0b1424", "#121f35", "#192a47", "#213659",
+        "#264069", "#38bdf8",
+        "#e2ecf9", "#9cb3d4", "#5c769b",
+        "#38bdf8", "#a78bfa", "#2dd4bf",
+        "#38bdf8", "#34d399", "#fbbf24", "#fb7185",
+        "#183354", "#ffffff", "#03070e",
+        ["#2dd4bf", "#38bdf8", "#a78bfa"],
+        ["#38bdf8", "#2dd4bf", "#34d399", "#a78bfa", "#fb7185"],
+        "#a78bfa", "#2dd4bf", "#38bdf8", "#34d399", "#fbbf24", "#7dd3fc", "#f472b6",
+    )
 
 pub fn theme_dracula() -> map:
-    return {
-        "name": "dracula",
-        "bg": "#282a36",
-        "surface": "#44475a",
-        "fg": "#f8f8f2",
-        "muted": "#6272a4",
-        "accent": "#bd93f9",
-        "accent2": "#ff79c6",
-        "border": "#6272a4",
-        "title": "bold #ff79c6",
-        "subtitle": "italic #8be9fd",
-        "header": "bold #f8f8f2 on #44475a",
-        "info": "bold #8be9fd",
-        "success": "bold #50fa7b",
-        "warning": "bold #f1fa8c",
-        "error": "bold #ff5555",
-        "tip": "bold #bd93f9",
-        "row_alt": "on #2d303e",
-        "syn_kw": "bold #ff79c6",
-        "syn_type": "#8be9fd",
-        "syn_fn": "#50fa7b",
-        "syn_str": "#f1fa8c",
-        "syn_num": "#bd93f9",
-        "syn_comment": "italic #6272a4",
-        "syn_op": "#ff79c6",
-        "syn_dec": "#ffb86c",
-    }
+    return _make_theme(
+        "dracula",
+        "#191a24", "#282a36", "#313444", "#3d4054", "#44475a",
+        "#525670", "#bd93f9",
+        "#f8f8f2", "#c8cad8", "#6272a4",
+        "#bd93f9", "#ff79c6", "#8be9fd",
+        "#8be9fd", "#50fa7b", "#f1fa8c", "#ff5555",
+        "#44475a", "#ffffff", "#12131c",
+        ["#8be9fd", "#bd93f9", "#ff79c6"],
+        ["#bd93f9", "#8be9fd", "#50fa7b", "#ff79c6", "#ffb86c"],
+        "#ff79c6", "#8be9fd", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#ffb86c",
+    )
 
 pub fn theme_nord() -> map:
-    return {
-        "name": "nord",
-        "bg": "#2e3440",
-        "surface": "#3b4252",
-        "fg": "#eceff4",
-        "muted": "#616e88",
-        "accent": "#88c0d0",
-        "accent2": "#81a1c1",
-        "border": "#4c566a",
-        "title": "bold #88c0d0",
-        "subtitle": "italic #8fbcbb",
-        "header": "bold #eceff4 on #3b4252",
-        "info": "bold #81a1c1",
-        "success": "bold #a3be8c",
-        "warning": "bold #ebcb8b",
-        "error": "bold #bf616a",
-        "tip": "bold #b48ead",
-        "row_alt": "on #333a47",
-        "syn_kw": "bold #81a1c1",
-        "syn_type": "#8fbcbb",
-        "syn_fn": "#88c0d0",
-        "syn_str": "#a3be8c",
-        "syn_num": "#b48ead",
-        "syn_comment": "italic #616e88",
-        "syn_op": "#81a1c1",
-        "syn_dec": "#d08770",
-    }
+    return _make_theme(
+        "nord",
+        "#212630", "#2e3440", "#363e4c", "#3f4859", "#485266",
+        "#4c566a", "#88c0d0",
+        "#eceff4", "#c8d0de", "#697791",
+        "#88c0d0", "#81a1c1", "#8fbcbb",
+        "#81a1c1", "#a3be8c", "#ebcb8b", "#bf616a",
+        "#434c5e", "#eceff4", "#171a22",
+        ["#8fbcbb", "#88c0d0", "#b48ead"],
+        ["#88c0d0", "#8fbcbb", "#a3be8c", "#ebcb8b", "#b48ead"],
+        "#81a1c1", "#8fbcbb", "#88c0d0", "#a3be8c", "#b48ead", "#81a1c1", "#d08770",
+    )
 
 pub fn theme_gruvbox() -> map:
-    return {
-        "name": "gruvbox",
-        "bg": "#282828",
-        "surface": "#3c3836",
-        "fg": "#ebdbb2",
-        "muted": "#928374",
-        "accent": "#fe8019",
-        "accent2": "#fabd2f",
-        "border": "#504945",
-        "title": "bold #fabd2f",
-        "subtitle": "italic #83a598",
-        "header": "bold #ebdbb2 on #3c3836",
-        "info": "bold #83a598",
-        "success": "bold #b8bb26",
-        "warning": "bold #fabd2f",
-        "error": "bold #fb4934",
-        "tip": "bold #d3869b",
-        "row_alt": "on #32302f",
-        "syn_kw": "bold #fb4934",
-        "syn_type": "#fabd2f",
-        "syn_fn": "#b8bb26",
-        "syn_str": "#b8bb26",
-        "syn_num": "#d3869b",
-        "syn_comment": "italic #928374",
-        "syn_op": "#fe8019",
-        "syn_dec": "#8ec07c",
-    }
+    return _make_theme(
+        "gruvbox",
+        "#1b1b1b", "#282828", "#32302f", "#3c3836", "#504945",
+        "#504945", "#fabd2f",
+        "#ebdbb2", "#d5c4a1", "#928374",
+        "#fe8019", "#fabd2f", "#8ec07c",
+        "#83a598", "#b8bb26", "#fabd2f", "#fb4934",
+        "#4c423a", "#fbf1c7", "#111111",
+        ["#fb4934", "#fe8019", "#fabd2f"],
+        ["#fe8019", "#fabd2f", "#b8bb26", "#83a598", "#d3869b"],
+        "#fb4934", "#fabd2f", "#b8bb26", "#b8bb26", "#d3869b", "#fe8019", "#8ec07c",
+    )
+
+pub fn theme_github_light() -> map:
+    return _make_theme(
+        "github_light",
+        "#e8ecf2", "#f6f8fa", "#ffffff", "#eef2f6", "#e2e8f0",
+        "#cbd5e1", "#0969da",
+        "#1f2328", "#4b5563", "#6e7781",
+        "#0969da", "#8250df", "#0550ae",
+        "#0969da", "#1a7f37", "#9a6700", "#cf222e",
+        "#dbeafe", "#0f172a", "#94a3b8",
+        ["#0969da", "#8250df", "#bf3989"],
+        ["#0969da", "#1a7f37", "#8250df", "#bf3989", "#d97706"],
+        "#cf222e", "#953800", "#8250df", "#0a3069", "#0550ae", "#cf222e", "#1a7f37",
+    )
+
+pub fn theme_list() -> list:
+    return ["tokyo_night", "catppuccin", "rose_pine", "vesper", "synthwave_84", "ocean_glass", "dracula", "nord", "gruvbox", "github_light"]
 
 pub fn theme_get(name: str) -> map:
     let n = name.trim().lower()
     if n == "catppuccin" or n == "catppuccin_mocha":
         return theme_catppuccin()
+    if n == "rose_pine" or n == "rosepine":
+        return theme_rose_pine()
+    if n == "vesper":
+        return theme_vesper()
+    if n == "synthwave_84" or n == "synthwave":
+        return theme_synthwave_84()
+    if n == "ocean_glass" or n == "ocean":
+        return theme_ocean_glass()
     if n == "dracula":
         return theme_dracula()
     if n == "nord":
         return theme_nord()
     if n == "gruvbox":
         return theme_gruvbox()
+    if n == "github_light" or n == "light":
+        return theme_github_light()
     return theme_tokyo_night()

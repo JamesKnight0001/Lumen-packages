@@ -1,0 +1,672 @@
+# Interactive control/overlay widget renderers, toast stack, and keyboard/mouse
+# handlers split cleanly from tui_widgets.lm for lumen_terminal v0.2.0.
+
+import .color
+import .cells
+import .screen
+import .reactive
+
+pub fn draw_scrollbar(scr: map, x: i64, y: i64, height: i64, total: i64, scroll: i64, theme: map):
+    if height < 1 or total <= height:
+        return
+    let thumb_h = int((float(height) * float(height)) / float(total) + 0.5)
+    if thumb_h < 1:
+        thumb_h = 1
+    let max_scroll = total - height
+    let max_top = height - thumb_h
+    let thumb_y = 0
+    if max_scroll > 0:
+        thumb_y = int((float(scroll) / float(max_scroll)) * float(max_top) + 0.5)
+    let r = 0
+    while r < height:
+        if r >= thumb_y and r < thumb_y + thumb_h:
+            screen.screen_put_ex(scr, x, y + r, "┃", theme["accent"], theme["bg"], 0, 1)
+        else:
+            screen.screen_put_ex(scr, x, y + r, "│", theme["border"], theme["bg"], 2, 1)
+        r = r + 1
+
+pub fn fmt_short(v: f64) -> str:
+    let neg = v < 0.0
+    let ax = v
+    if neg:
+        ax = -ax
+    if ax >= 100.0:
+        let r = int(ax + 0.5)
+        if neg:
+            return "-" + str(r)
+        return str(r)
+    let scaled = int(ax * 10.0 + 0.5)
+    let ip = int(scaled / 10)
+    let fp = scaled - ip * 10
+    let pref = ""
+    if neg:
+        pref = "-"
+    return pref + str(ip) + "." + str(fp)
+
+pub fn dt_sort(tbl: map, col_idx: i64):
+    if tbl["sort_col"] == col_idx:
+        tbl["sort_asc"] = not tbl["sort_asc"]
+    else:
+        tbl["sort_col"] = col_idx
+        tbl["sort_asc"] = true
+    let asc = tbl["sort_asc"]
+    let rows = tbl["rows"]
+    let i = 1
+    while i < len(rows):
+        let cur = rows[i]
+        let key_cur = cells.strip_ansi(str(cur[col_idx])).lower()
+        let j = i - 1
+        while j >= 0:
+            let key_j = cells.strip_ansi(str(rows[j][col_idx])).lower()
+            let swap = false
+            if asc and key_j > key_cur:
+                swap = true
+            if (not asc) and key_j < key_cur:
+                swap = true
+            if not swap:
+                break
+            rows[j + 1] = rows[j]
+            j = j - 1
+        rows[j + 1] = cur
+        i = i + 1
+
+pub fn visible_tree_indices(nodes: list) -> list:
+    let vis = []
+    let collapsed_depth = 9999
+    let i = 0
+    while i < len(nodes):
+        let nd = nodes[i]
+        let d = nd["depth"]
+        if d <= collapsed_depth:
+            collapsed_depth = 9999
+            vis.push(i)
+            if nd["is_dir"] and (not nd["expanded"]):
+                collapsed_depth = d
+        i = i + 1
+    return vis
+
+# ==============================================================================
+# WIDGET RENDERERS
+# ==============================================================================
+
+pub fn render_control_widget(scr: map, w_def: map, x: i64, y: i64, rw: i64, rh: i64, focused: bool, hovered: bool, theme: map, phase: f64, bcol: str, grads: list, card_bg: str):
+    let k = w_def["kind"]
+    if k == "input":
+        let ib_col = bcol
+        if w_def["error"] != "":
+            ib_col = theme["error_hex"]
+        screen.screen_draw_box_ex(scr, x, y, rw, 3, "rounded", ib_col, theme["surface"], w_def["label"], theme["accent"], "", theme["bg_deep"], ib_col, grads, phase * 0.2, "", "")
+        let raw = w_def["value"]
+        let shown = raw
+        if w_def["password"]:
+            shown = "•".repeat(len(raw))
+        let tfg = theme["fg"]
+        if shown == "" and not focused:
+            shown = w_def["placeholder"]
+            tfg = theme["muted"]
+        if focused:
+            let cur = w_def["cursor"]
+            if cur > len(shown):
+                cur = len(shown)
+            let before = shown[0:cur]
+            let after = shown[cur:len(shown)]
+            screen.screen_write_ex(scr, x + 2, y + 1, before, theme["fg"], theme["surface"], 0, rw - 4)
+            let cx = x + 2 + cells.cell_len(before)
+            if cx < x + rw - 2:
+                screen.screen_put_ex(scr, cx, y + 1, "▏", theme["accent"], theme["surface"], 1, 1)
+                screen.screen_write_ex(scr, cx + 1, y + 1, after, theme["fg"], theme["surface"], 0, x + rw - 2 - (cx + 1))
+        else:
+            screen.screen_write_ex(scr, x + 2, y + 1, shown, tfg, theme["surface"], 0, rw - 4)
+        if w_def["error"] != "" and rh >= 4:
+            screen.screen_write_ex(scr, x + 2, y + 3, "✖ " + w_def["error"], theme["error_hex"], card_bg, 0, rw - 4)
+        return
+
+    if k == "button":
+        let bg = theme["surface_hi"]
+        let fg = theme["fg"]
+        let v = w_def["variant"]
+        if v == "primary" and (focused or hovered):
+            bg = theme["accent"]
+            fg = theme["bg_deep"]
+        else:
+            if v == "danger":
+                bg = theme["error_hex"]
+                fg = theme["bg_deep"]
+            else:
+                if focused:
+                    bg = theme["accent2"]
+                    fg = theme["bg_deep"]
+                else:
+                    if hovered:
+                        bg = theme["overlay"]
+        let lbl = cells.fit_cells(w_def["label"], rw, "center", "…")
+        screen.screen_write_ex(scr, x, y, lbl, fg, bg, 1, rw)
+        return
+
+    if k == "switch":
+        let bg = card_bg
+        if focused or hovered:
+            bg = theme["surface"]
+        let fl_f = 0
+        if focused:
+            fl_f = 1
+        screen.screen_fill_ex(scr, x, y, rw, 1, " ", theme["fg"], bg, 0)
+        if w_def["checked"]:
+            screen.screen_write_ex(scr, x, y, "━━●", theme["success_hex"], bg, 1, 3)
+        else:
+            screen.screen_write_ex(scr, x, y, "●──", theme["muted"], bg, 0, 3)
+        screen.screen_write_ex(scr, x + 5, y, w_def["label"], theme["fg"], bg, fl_f, rw - 5)
+        return
+
+    if k == "checkbox":
+        let bg = card_bg
+        if focused or hovered:
+            bg = theme["surface"]
+        let fl_f = 0
+        if focused:
+            fl_f = 1
+        screen.screen_fill_ex(scr, x, y, rw, 1, " ", theme["fg"], bg, 0)
+        if w_def["checked"]:
+            screen.screen_write_ex(scr, x, y, "☑", theme["success_hex"], bg, 1, 1)
+        else:
+            screen.screen_write_ex(scr, x, y, "☐", theme["muted"], bg, 0, 1)
+        screen.screen_write_ex(scr, x + 2, y, w_def["label"], theme["fg"], bg, fl_f, rw - 2)
+        return
+
+    if k == "slider":
+        let bg = card_bg
+        if focused or hovered:
+            bg = theme["surface"]
+        let fl_f = 0
+        if focused:
+            fl_f = 1
+        screen.screen_fill_ex(scr, x, y, rw, 1, " ", theme["fg"], bg, 0)
+        let lbl = w_def["label"] + " "
+        let lw = cells.cell_len(lbl)
+        let val_s = " " + fmt_short(w_def["value"]) + w_def["unit"]
+        let vw = cells.cell_len(val_s)
+        let track_w = rw - lw - vw
+        if track_w < 5:
+            track_w = 5
+        screen.screen_write_ex(scr, x, y, lbl, theme["fg_dim"], bg, fl_f, lw)
+        let frac = 0.0
+        if w_def["max"] > w_def["min"]:
+            frac = (w_def["value"] - w_def["min"]) / (w_def["max"] - w_def["min"])
+        if frac < 0.0:
+            frac = 0.0
+        if frac > 1.0:
+            frac = 1.0
+        let knob = int(frac * float(track_w - 1) + 0.5)
+        let tx = x + lw
+        let i = 0
+        while i < track_w:
+            if i == knob:
+                screen.screen_put_ex(scr, tx + i, y, "●", theme["accent2"], bg, 1, 1)
+            else:
+                if i < knob:
+                    screen.screen_put_ex(scr, tx + i, y, "━", theme["accent"], bg, 0, 1)
+                else:
+                    screen.screen_put_ex(scr, tx + i, y, "─", theme["border"], bg, 0, 1)
+            i = i + 1
+        screen.screen_write_ex(scr, tx + track_w, y, val_s, theme["accent3"], bg, 1, vw)
+        return
+
+    if k == "select":
+        let bg = theme["surface"]
+        if focused or hovered:
+            bg = theme["surface_hi"]
+        let opt = ""
+        if w_def["selected"] >= 0 and w_def["selected"] < len(w_def["options"]):
+            opt = w_def["options"][w_def["selected"]]
+        let txt = w_def["label"] + ":  " + opt + " ▾"
+        screen.screen_fill_ex(scr, x, y, rw, 1, " ", theme["fg"], bg, 0)
+        let fl_f = 0
+        if focused:
+            fl_f = 1
+        screen.screen_write_ex(scr, x + 1, y, txt, theme["accent3"], bg, fl_f, rw - 2)
+        return
+
+    if k == "log":
+        let badge = "TAIL"
+        if not w_def["auto_follow"]:
+            badge = "PAUSED"
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, theme["bg_deep"], w_def["title"], theme["accent"], badge, theme["bg_deep"], theme["border_focus"], grads, phase * 0.15, "", "")
+        let vis_h = rh - 2
+        if vis_h < 1:
+            return
+        let lns = w_def["lines"]
+        let max_sc = len(lns) - vis_h
+        if max_sc < 0:
+            max_sc = 0
+        if w_def["auto_follow"]:
+            w_def["scroll"] = max_sc
+        if w_def["scroll"] > max_sc:
+            w_def["scroll"] = max_sc
+        let sc = w_def["scroll"]
+        let r = 0
+        while r < vis_h and sc + r < len(lns):
+            screen.screen_blit_ansi(scr, x + 2, y + 1 + r, lns[sc + r], rw - 4, 1, theme["fg"], theme["bg_deep"])
+            r = r + 1
+        draw_scrollbar(scr, x + rw - 2, y + 1, vis_h, len(lns), sc, theme)
+        return
+
+    if k == "static":
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, card_bg, w_def["title"], theme["accent"], "", theme["bg_deep"], theme["accent"], grads, phase * 0.15, "", "")
+        let lns = w_def["text"].split("\n")
+        let r = 0
+        while r < rh - 2 and r < len(lns):
+            screen.screen_write_ex(scr, x + 2, y + 1 + r, lns[r], theme["fg"], card_bg, 0, rw - 4)
+            r = r + 1
+        return
+
+    if k == "rich":
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, card_bg, w_def["title"], theme["accent"], w_def["badge"], theme["bg_deep"], theme["accent"], grads, phase * 0.15, "", "")
+        let vis_h = rh - 2
+        let lns = w_def["ansi"].split("\n")
+        let sc = w_def["scroll"]
+        let max_sc = len(lns) - vis_h
+        if max_sc < 0:
+            max_sc = 0
+        if sc > max_sc:
+            sc = max_sc
+        w_def["scroll"] = sc
+        let r = 0
+        while r < vis_h and sc + r < len(lns):
+            screen.screen_blit_ansi(scr, x + 2, y + 1 + r, lns[sc + r], rw - 4, 1, theme["fg"], card_bg)
+            r = r + 1
+        draw_scrollbar(scr, x + rw - 2, y + 1, vis_h, len(lns), sc, theme)
+        return
+
+    if k == "palette" and w_def["open"]:
+        screen.screen_dim_rect(scr, x, y, rw, rh, theme["shadow"], 0.62)
+        let pw = int(float(rw) * 0.62)
+        if pw < 42:
+            pw = 42
+        if pw > rw - 4:
+            pw = rw - 4
+        let ph = 13
+        if ph > rh - 2:
+            ph = rh - 2
+        let px = x + int((rw - pw) / 2)
+        let py = y + int((rh - ph) / 3)
+        screen.screen_drop_shadow(scr, px, py, pw, ph, theme["shadow"], 0.72)
+        screen.screen_draw_box_ex(scr, px, py, pw, ph, "rounded", theme["accent"], theme["overlay"], "⌘ Command Palette", theme["accent"], "Esc", theme["bg_deep"], theme["accent2"], theme["grad"], phase * 0.4, "↑/↓ enter", theme["fg_dim"])
+        screen.screen_fill_ex(scr, px + 2, py + 1, pw - 4, 1, " ", theme["fg"], theme["surface_hi"], 0)
+        screen.screen_write_ex(scr, px + 3, py + 1, "❯ " + w_def["query"] + "▏", theme["accent3"], theme["surface_hi"], 1, pw - 6)
+        screen.screen_fill_ex(scr, px + 1, py + 2, pw - 2, 1, "─", theme["border"], theme["overlay"], 0)
+        let filtered = reactive.fuzzy_filter(w_def["query"], w_def["commands"])
+        let vis_h = ph - 4
+        let sel = w_def["selected"]
+        if sel >= len(filtered):
+            sel = len(filtered) - 1
+        if sel < 0:
+            sel = 0
+        w_def["selected"] = sel
+        let r = 0
+        while r < vis_h and r < len(filtered):
+            let cmd = filtered[r]
+            let is_sel = r == sel
+            let bg = theme["overlay"]
+            let fg = theme["fg"]
+            if is_sel:
+                bg = theme["selection_bg"]
+                fg = theme["selection_fg"]
+            screen.screen_fill_ex(scr, px + 1, py + 3 + r, pw - 2, 1, " ", fg, bg, 0)
+            let line_lbl = cmd["category"] + " › " + cmd["title"]
+            let sel_fl = 0
+            if is_sel:
+                sel_fl = 1
+            screen.screen_write_ex(scr, px + 3, py + 3 + r, line_lbl, fg, bg, sel_fl, pw - 14)
+            if cmd["shortcut"] != "":
+                let sc_s = " " + cmd["shortcut"] + " "
+                screen.screen_write_ex(scr, px + pw - len(sc_s) - 3, py + 3 + r, sc_s, theme["bg_deep"], theme["accent"], 1, len(sc_s))
+            r = r + 1
+        return
+
+    if k == "modal" and w_def["open"]:
+        screen.screen_dim_rect(scr, x, y, rw, rh, theme["shadow"], 0.58)
+        let mw = int(float(rw) * 0.58)
+        if mw < 34:
+            mw = 34
+        if mw > rw - 4:
+            mw = rw - 4
+        let mh = 9
+        let mx = x + int((rw - mw) / 2)
+        let my = y + int((rh - mh) / 2)
+        screen.screen_drop_shadow(scr, mx, my, mw, mh, theme["shadow"], 0.72)
+        screen.screen_draw_box_ex(scr, mx, my, mw, mh, "rounded", theme["accent2"], theme["overlay"], w_def["title"], theme["accent2"], "", theme["bg_deep"], theme["accent2"], theme["grad"], phase * 0.25, "", "")
+        let mlns = cells.wrap_lines(w_def["message"], mw - 6)
+        let mr = 0
+        while mr < len(mlns) and mr < 3:
+            screen.screen_write_ex(scr, mx + 3, my + 2 + mr, mlns[mr], theme["fg"], theme["overlay"], 0, mw - 6)
+            mr = mr + 1
+        let ok_b = "  " + w_def["ok_label"] + " [Enter]  "
+        let cx_b = "  " + w_def["cancel_label"] + " [Esc]  "
+        let bx0 = mx + int((mw - len(ok_b) - len(cx_b) - 2) / 2)
+        screen.screen_write_ex(scr, bx0, my + mh - 3, ok_b, theme["bg_deep"], theme["accent"], 1, len(ok_b))
+        screen.screen_write_ex(scr, bx0 + len(ok_b) + 2, my + mh - 3, cx_b, theme["fg"], theme["surface_hi"], 0, len(cx_b))
+
+pub fn render_toasts(scr: map, mgr: map, theme: map):
+    let items = mgr["items"]
+    if len(items) == 0:
+        return
+    let tw = 34
+    if tw > scr["width"] - 4:
+        tw = scr["width"] - 4
+    # Stack from bottom-right (just above footer bar) so header/tabs/KPIs stay unobstructed
+    let ty = scr["height"] - 4
+    let i = len(items) - 1
+    while i >= 0 and ty >= 2:
+        let it = items[i]
+        let slide = it["slide"]["val"]
+        let off_x = int((1.0 - slide) * float(tw + 2) + 0.5)
+        let tx = scr["width"] - tw - 2 + off_x
+        let col = theme["info_hex"]
+        let icon = "ℹ"
+        if it["kind"] == "success":
+            col = theme["success_hex"]
+            icon = "✔"
+        else:
+            if it["kind"] == "warning":
+                col = theme["warning_hex"]
+                icon = "⚠"
+            else:
+                if it["kind"] == "error":
+                    col = theme["error_hex"]
+                    icon = "✖"
+        screen.screen_drop_shadow(scr, tx, ty, tw, 3, theme["shadow"], 0.6)
+        screen.screen_draw_box_ex(scr, tx, ty, tw, 3, "rounded", col, theme["overlay"], icon + " " + it["title"], col, "", theme["bg_deep"], col, [], 0.0, "", "")
+        if it["body"] != "":
+            screen.screen_write_ex(scr, tx + 2, ty + 1, it["body"], theme["fg"], theme["overlay"], 0, tw - 4)
+        ty = ty - 4
+        i = i - 1
+
+# ==============================================================================
+# KEY & MOUSE INTERACTION HANDLERS
+# ==============================================================================
+
+pub fn handle_widget_key(w_def: map, key: str) -> str:
+    let k = w_def["kind"]
+    if k == "list":
+        let n = len(w_def["items"])
+        if key == "down" and w_def["selected"] < n - 1:
+            w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if key == "up" and w_def["selected"] > 0:
+            w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if key == "home":
+            w_def["selected"] = 0
+            return "changed"
+        if key == "end" and n > 0:
+            w_def["selected"] = n - 1
+            return "changed"
+        if key == "enter":
+            return "submit"
+    if k == "datatable":
+        let n = len(w_def["rows"])
+        if key == "down" and w_def["selected"] < n - 1:
+            w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if key == "up" and w_def["selected"] > 0:
+            w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if key == "s" and len(w_def["columns"]) > 0:
+            let next_c = (w_def["sort_col"] + 1) % len(w_def["columns"])
+            dt_sort(w_def, next_c)
+            return "sorted"
+        if key == "enter":
+            return "submit"
+    if k == "tree":
+        let vis = visible_tree_indices(w_def["nodes"])
+        if key == "down" and w_def["selected"] < len(vis) - 1:
+            w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if key == "up" and w_def["selected"] > 0:
+            w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if (key == "enter" or key == " ") and len(vis) > 0:
+            let nd = w_def["nodes"][vis[w_def["selected"]]]
+            if nd["is_dir"]:
+                nd["expanded"] = not nd["expanded"]
+                return "toggled"
+            return "submit"
+    if k == "tabs":
+        let n = len(w_def["labels"])
+        if key == "right" and w_def["active"] < n - 1:
+            w_def["active"] = w_def["active"] + 1
+            return "changed"
+        if key == "left" and w_def["active"] > 0:
+            w_def["active"] = w_def["active"] - 1
+            return "changed"
+    if k == "checkbox" or k == "switch":
+        if key == " " or key == "enter":
+            w_def["checked"] = not w_def["checked"]
+            return "changed"
+    if k == "slider":
+        if key == "right" or key == "+":
+            let nv = w_def["value"] + w_def["step"]
+            if nv > w_def["max"]:
+                nv = w_def["max"]
+            w_def["value"] = nv
+            return "changed"
+        if key == "left" or key == "-":
+            let nv = w_def["value"] - w_def["step"]
+            if nv < w_def["min"]:
+                nv = w_def["min"]
+            w_def["value"] = nv
+            return "changed"
+    if k == "select":
+        let n = len(w_def["options"])
+        if n > 0 and (key == "right" or key == " " or key == "enter"):
+            w_def["selected"] = (w_def["selected"] + 1) % n
+            return "changed"
+        if n > 0 and key == "left":
+            w_def["selected"] = (w_def["selected"] + n - 1) % n
+            return "changed"
+    if k == "button":
+        if key == "enter" or key == " ":
+            w_def["pressed_count"] = w_def["pressed_count"] + 1
+            w_def["flash"] = 1.0
+            return "pressed"
+    if k == "log" or k == "rich":
+        if key == "up":
+            if w_def["scroll"] > 0:
+                w_def["scroll"] = w_def["scroll"] - 1
+            if k == "log":
+                w_def["auto_follow"] = false
+            return "scrolled"
+        if key == "down":
+            w_def["scroll"] = w_def["scroll"] + 1
+            return "scrolled"
+        if key == "page_up":
+            w_def["scroll"] = w_def["scroll"] - 6
+            if w_def["scroll"] < 0:
+                w_def["scroll"] = 0
+            if k == "log":
+                w_def["auto_follow"] = false
+            return "scrolled"
+        if key == "page_down":
+            w_def["scroll"] = w_def["scroll"] + 6
+            return "scrolled"
+        if key == "end" and k == "log":
+            w_def["auto_follow"] = true
+            return "scrolled"
+    if k == "input":
+        let v = w_def["value"]
+        let cur = w_def["cursor"]
+        if key == "left":
+            if cur > 0:
+                w_def["cursor"] = cur - 1
+            return "cursor"
+        if key == "right":
+            if cur < len(v):
+                w_def["cursor"] = cur + 1
+            return "cursor"
+        if key == "home":
+            w_def["cursor"] = 0
+            return "cursor"
+        if key == "end":
+            w_def["cursor"] = len(v)
+            return "cursor"
+        if key == "backspace":
+            if cur > 0:
+                w_def["value"] = v[0:cur - 1] + v[cur:len(v)]
+                w_def["cursor"] = cur - 1
+            return "changed"
+        if key == "delete":
+            if cur < len(v):
+                w_def["value"] = v[0:cur] + v[cur + 1:len(v)]
+            return "changed"
+        if len(key) == 1 and ord(key) >= 32 and ord(key) < 127:
+            w_def["value"] = v[0:cur] + key + v[cur:len(v)]
+            w_def["cursor"] = cur + 1
+            return "changed"
+        if key == "enter":
+            return "submit"
+    if k == "modal" and w_def["open"]:
+        if key == "esc" or key == "enter":
+            w_def["open"] = false
+            if key == "enter":
+                return "ok"
+            return "closed"
+    if k == "palette" and w_def["open"]:
+        let filtered = reactive.fuzzy_filter(w_def["query"], w_def["commands"])
+        if key == "esc":
+            w_def["open"] = false
+            return "closed"
+        if key == "down" and w_def["selected"] < len(filtered) - 1:
+            w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if key == "up" and w_def["selected"] > 0:
+            w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if key == "backspace":
+            if len(w_def["query"]) > 0:
+                w_def["query"] = w_def["query"][0:len(w_def["query"]) - 1]
+                w_def["selected"] = 0
+            return "changed"
+        if key == "enter" and len(filtered) > 0:
+            let cmd = filtered[w_def["selected"]]
+            w_def["open"] = false
+            w_def["query"] = ""
+            if cmd.has("fn") and cmd["fn"] != nil:
+                cmd["fn"]()
+            return "cmd:" + cmd["id"]
+        if len(key) == 1 and ord(key) >= 32 and ord(key) < 127:
+            w_def["query"] = w_def["query"] + key
+            w_def["selected"] = 0
+            return "changed"
+    return "none"
+
+pub fn handle_widget_mouse(w_def: map, rect: map, ev: map) -> str:
+    let k = w_def["kind"]
+    let lx = ev["x"] - rect["x"]
+    let ly = ev["y"] - rect["y"]
+    let act = ev["action"]
+    if k == "tabs" and (act == "down" or act == "move"):
+        let cx = 2
+        let i = 0
+        for lbl in w_def["labels"]:
+            let btxt = ""
+            if i < len(w_def["badges"]) and w_def["badges"][i] != "":
+                btxt = " " + w_def["badges"][i]
+            let tw = cells.cell_len("  " + lbl + btxt + "  ")
+            if lx >= cx and lx < cx + tw:
+                if act == "move":
+                    w_def["hover_idx"] = i
+                    return "hover"
+                w_def["active"] = i
+                return "changed"
+            cx = cx + tw + 1
+            i = i + 1
+        return "none"
+    if k == "list":
+        if act == "wheel_up":
+            if w_def["selected"] > 0:
+                w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if act == "wheel_down":
+            if w_def["selected"] < len(w_def["items"]) - 1:
+                w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if ly >= 1 and ly < rect["h"] - 1:
+            let idx = w_def["scroll"] + (ly - 1)
+            if idx >= 0 and idx < len(w_def["items"]):
+                if act == "move":
+                    w_def["hover_idx"] = idx
+                    return "hover"
+                if act == "down":
+                    w_def["selected"] = idx
+                    return "changed"
+    if k == "datatable":
+        if act == "wheel_up":
+            if w_def["selected"] > 0:
+                w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if act == "wheel_down":
+            if w_def["selected"] < len(w_def["rows"]) - 1:
+                w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if act == "down" and ly == 1 and len(w_def["columns"]) > 0:
+            let col_w = int((rect["w"] - 3) / len(w_def["columns"]))
+            if col_w < 1:
+                col_w = 1
+            let ci = int((lx - 2) / col_w)
+            if ci >= 0 and ci < len(w_def["columns"]):
+                dt_sort(w_def, ci)
+                return "sorted"
+        if ly >= 2 and ly < rect["h"] - 1:
+            let idx = w_def["scroll"] + (ly - 2)
+            if idx >= 0 and idx < len(w_def["rows"]):
+                if act == "move":
+                    w_def["hover_row"] = idx
+                    return "hover"
+                if act == "down":
+                    w_def["selected"] = idx
+                    return "changed"
+    if k == "tree" and act == "down" and ly >= 1 and ly < rect["h"] - 1:
+        let vis = visible_tree_indices(w_def["nodes"])
+        let idx = w_def["scroll"] + (ly - 1)
+        if idx >= 0 and idx < len(vis):
+            w_def["selected"] = idx
+            let nd = w_def["nodes"][vis[idx]]
+            if nd["is_dir"]:
+                nd["expanded"] = not nd["expanded"]
+                return "toggled"
+            return "changed"
+    if (k == "checkbox" or k == "switch") and act == "down":
+        w_def["checked"] = not w_def["checked"]
+        return "changed"
+    if k == "button" and act == "down":
+        w_def["pressed_count"] = w_def["pressed_count"] + 1
+        w_def["flash"] = 1.0
+        return "pressed"
+    if k == "select" and act == "down" and len(w_def["options"]) > 0:
+        w_def["selected"] = (w_def["selected"] + 1) % len(w_def["options"])
+        return "changed"
+    if k == "slider" and (act == "down" or act == "drag"):
+        let lbl_w = cells.cell_len(w_def["label"] + " ")
+        let val_w = cells.cell_len(" " + fmt_short(w_def["value"]) + w_def["unit"])
+        let tw = rect["w"] - lbl_w - val_w
+        if tw < 5:
+            tw = 5
+        let frac = float(lx - lbl_w) / float(tw - 1)
+        if frac < 0.0:
+            frac = 0.0
+        if frac > 1.0:
+            frac = 1.0
+        w_def["value"] = w_def["min"] + frac * (w_def["max"] - w_def["min"])
+        return "changed"
+    if k == "log" or k == "rich":
+        if act == "wheel_up":
+            w_def["scroll"] = w_def["scroll"] - 2
+            if w_def["scroll"] < 0:
+                w_def["scroll"] = 0
+            if k == "log":
+                w_def["auto_follow"] = false
+            return "scrolled"
+        if act == "wheel_down":
+            w_def["scroll"] = w_def["scroll"] + 2
+            return "scrolled"
+    return "none"

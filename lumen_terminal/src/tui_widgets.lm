@@ -1,0 +1,535 @@
+# 19 Aesthetic, reactive, mouse-aware widgets for lumen_terminal v0.2.0:
+#   header, footer, tabs, kpi, chart (Braille 2x4), gauge (bar/ring),
+#   datatable (sortable + scrollbar), list, tree, input (cursor/mask/error),
+#   button (variants + hover), switch, checkbox, slider (click/drag),
+#   select, log (ANSI tail viewport), rich (ANSI blitter), palette (fuzzy Ctrl+P),
+#   modal (scrim + shadow + actions), and stacked animated toasts.
+
+import .color
+import .style
+import .cells
+import .canvas
+import .screen
+import .reactive
+import .tui_controls
+
+# ==============================================================================
+# CONSTRUCTORS
+# ==============================================================================
+
+pub fn w_header(title: str, subtitle: str = "", badge_text: str = "LIVE") -> map:
+    return {"kind": "header", "id": "header", "title": title, "subtitle": subtitle, "badge": badge_text}
+
+pub fn w_footer(bindings: list) -> map:
+    return {"kind": "footer", "id": "footer", "bindings": bindings}
+
+pub fn w_tabs(labels: list, active: i64 = 0, badges: list = []) -> map:
+    return {"kind": "tabs", "id": "tabs", "labels": labels, "active": active, "badges": badges, "hover_idx": -1, "on_change": nil}
+
+pub fn w_kpi(title: str, value: str, delta: str = "", positive: bool = true, trend: list = [], accent_key: str = "accent") -> map:
+    return {"kind": "kpi", "id": "", "title": title, "value": value, "delta": delta, "positive": positive, "trend": trend, "accent_key": accent_key}
+
+pub fn w_chart(title: str, series_list: list, mode: str = "area", y_min = nil, y_max = nil, unit: str = "") -> map:
+    # series_list: [{"name": str, "values": list, "color": hex_opt}]
+    return {"kind": "chart", "id": "", "title": title, "series": series_list, "mode": mode, "y_min": y_min, "y_max": y_max, "unit": unit}
+
+pub fn w_gauge(title: str, value: f64, max_val: f64 = 100.0, style_mode: str = "ring", subtitle: str = "") -> map:
+    return {"kind": "gauge", "id": "", "title": title, "value": value, "max": max_val, "mode": style_mode, "subtitle": subtitle, "anim": reactive.spring_new(value, 160.0, 22.0)}
+
+pub fn w_datatable(title: str, columns: list, rows: list, selected: i64 = 0) -> map:
+    # columns: [{"key": str, "label": str, "align": "left"|"right"|"center", "w": 0}] or plain strings
+    let cols = []
+    for c in columns:
+        if type(c) == "str":
+            cols.push({"label": c, "align": "left", "w": 0})
+        else:
+            cols.push(c)
+    return {
+        "kind": "datatable", "id": "", "title": title, "columns": cols, "rows": rows,
+        "selected": selected, "scroll": 0, "sort_col": -1, "sort_asc": true, "hover_row": -1,
+    }
+
+pub fn w_list(title: str, items: list, selected: i64 = 0, meta: list = []) -> map:
+    return {"kind": "list", "id": "", "title": title, "items": items, "meta": meta, "selected": selected, "scroll": 0, "hover_idx": -1}
+
+pub fn w_tree(title: str, nodes: list, selected: i64 = 0) -> map:
+    # nodes: [{"label": str, "depth": i64, "expanded": bool, "is_dir": bool, "meta": str, "parent": i64}]
+    return {"kind": "tree", "id": "", "title": title, "nodes": nodes, "selected": selected, "scroll": 0}
+
+pub fn w_input(label: str, value: str = "", placeholder: str = "", password: bool = false, error: str = "") -> map:
+    return {"kind": "input", "id": "", "label": label, "value": value, "placeholder": placeholder, "password": password, "error": error, "cursor": len(value)}
+
+pub fn w_button(label: str, id: str = "", variant: str = "primary") -> map:
+    return {"kind": "button", "id": id, "label": label, "variant": variant, "pressed_count": 0, "hovered": false, "flash": 0.0}
+
+pub fn w_switch(label: str, checked: bool = false) -> map:
+    return {"kind": "switch", "id": "", "label": label, "checked": checked, "anim": reactive.spring_new(0.0, 260.0, 24.0)}
+
+pub fn w_checkbox(label: str, checked: bool = false) -> map:
+    return {"kind": "checkbox", "id": "", "label": label, "checked": checked}
+
+pub fn w_slider(label: str, value: f64 = 50.0, min_v: f64 = 0.0, max_v: f64 = 100.0, step: f64 = 5.0, unit: str = "%") -> map:
+    return {"kind": "slider", "id": "", "label": label, "value": value, "min": min_v, "max": max_v, "step": step, "unit": unit}
+
+pub fn w_select(label: str, options: list, selected: i64 = 0) -> map:
+    return {"kind": "select", "id": "", "label": label, "options": options, "selected": selected}
+
+pub fn w_log(title: str, lines: list = [], auto_follow: bool = true) -> map:
+    return {"kind": "log", "id": "", "title": title, "lines": lines, "scroll": 0, "auto_follow": auto_follow}
+
+pub fn w_static(title: str, text: str) -> map:
+    return {"kind": "static", "id": "", "title": title, "text": text}
+
+pub fn w_rich(title: str, ansi_text: str, badge_text: str = "") -> map:
+    return {"kind": "rich", "id": "", "title": title, "ansi": ansi_text, "badge": badge_text, "scroll": 0}
+
+pub fn w_palette(commands: list = [], open: bool = false) -> map:
+    return {"kind": "palette", "id": "palette", "commands": commands, "open": open, "query": "", "selected": 0}
+
+pub fn w_modal(title: str, message: str, open: bool = false, ok_label: str = "OK", cancel_label: str = "Cancel") -> map:
+    return {"kind": "modal", "id": "modal", "title": title, "message": message, "open": open, "ok_label": ok_label, "cancel_label": cancel_label}
+
+# ==============================================================================
+# SHARED HELPERS (Scrollbar, Sorting, Visible Tree Flatten)
+# ==============================================================================
+
+
+pub fn render_widget(scr: map, w_def: map, x: i64, y: i64, rw: i64, rh: i64, focused: bool, hovered: bool, theme: map, phase: f64 = 0.0):
+    if rw < 1 or rh < 1:
+        return
+    let k = w_def["kind"]
+    let bcol = theme["border"]
+    let grads = []
+    if focused:
+        bcol = theme["border_focus"]
+        grads = theme["grad"]
+    else:
+        if hovered:
+            bcol = theme["accent3"]
+    let card_bg = theme["bg"]
+
+    if k == "header":
+        # Row 0: shimmering top aurora line if rh >= 2, elevated header bar below
+        let bar_y = y
+        if rh >= 2:
+            let x_i = 0
+            let stops = []
+            for s in theme["grad"]:
+                stops.push(color.parse_color(s))
+            while x_i < rw:
+                let t = (float(x_i) / float(rw)) + phase * 0.35
+                t = t - float(int(t))
+                if t < 0.0:
+                    t = t + 1.0
+                let c = color.color_to_hex(color.sample_gradient(stops, t))
+                screen.screen_put_ex(scr, x + x_i, y, "▀", c, theme["surface"], 0, 1)
+                x_i = x_i + 1
+            bar_y = y + 1
+        screen.screen_fill_ex(scr, x, bar_y, rw, 1, " ", theme["fg"], theme["surface"], 1)
+        let cx = x + 1
+        let brand = " ◆ " + w_def["title"] + " "
+        screen.screen_write_gradient(scr, cx, bar_y, brand, theme["grad"], theme["surface"], true, phase * 0.25, rw - 4)
+        cx = cx + cells.cell_len(brand) + 1
+        if w_def["badge"] != "" and cx + cells.cell_len(w_def["badge"]) + 6 < x + rw:
+            let pulse_on = (int(phase * 4.0) % 2) == 0
+            let dot = "● "
+            if not pulse_on:
+                dot = "◉ "
+            let bt = " " + dot + w_def["badge"] + " "
+            screen.screen_write_ex(scr, cx, bar_y, bt, theme["bg_deep"], theme["success_hex"], 1, cells.cell_len(bt))
+        if w_def["subtitle"] != "":
+            let sw = cells.cell_len(w_def["subtitle"])
+            if sw + 3 < rw:
+                screen.screen_write_ex(scr, x + rw - sw - 2, bar_y, w_def["subtitle"], theme["fg_dim"], theme["surface"], 2, sw)
+        return
+
+    if k == "footer":
+        screen.screen_fill_ex(scr, x, y, rw, 1, " ", theme["fg_dim"], theme["surface"], 0)
+        let cx = x + 1
+        for b in w_def["bindings"]:
+            let key_s = " " + b[0] + " "
+            let desc_s = " " + b[1] + "  "
+            let need = cells.cell_len(key_s) + cells.cell_len(desc_s)
+            if cx + need > x + rw - 1:
+                break
+            screen.screen_write_ex(scr, cx, y, key_s, theme["bg_deep"], theme["accent"], 1, cells.cell_len(key_s))
+            cx = cx + cells.cell_len(key_s)
+            screen.screen_write_ex(scr, cx, y, desc_s, theme["fg_dim"], theme["surface"], 0, cells.cell_len(desc_s))
+            cx = cx + cells.cell_len(desc_s)
+        return
+
+    if k == "tabs":
+        screen.screen_fill_ex(scr, x, y, rw, rh, " ", theme["fg"], theme["bg_deep"], 0)
+        if rh >= 2:
+            screen.screen_fill_ex(scr, x, y + 1, rw, 1, "─", theme["border"], theme["bg_deep"], 0)
+        let cx = x + 2
+        let i = 0
+        for lbl in w_def["labels"]:
+            let btxt = ""
+            if i < len(w_def["badges"]) and w_def["badges"][i] != "":
+                btxt = " " + w_def["badges"][i]
+            let txt = "  " + lbl + btxt + "  "
+            let tw = cells.cell_len(txt)
+            if cx + tw > x + rw:
+                break
+            let is_act = i == w_def["active"]
+            let is_hov = i == w_def["hover_idx"]
+            if is_act:
+                screen.screen_write_ex(scr, cx, y, txt, theme["accent"], theme["surface_hi"], 1, tw)
+                if rh >= 2:
+                    screen.screen_fill_ex(scr, cx, y + 1, tw, 1, "━", theme["accent"], theme["bg_deep"], 1)
+            else:
+                let tfg = theme["muted"]
+                let tbg = theme["bg_deep"]
+                if is_hov:
+                    tfg = theme["fg"]
+                    tbg = theme["surface"]
+                screen.screen_write_ex(scr, cx, y, txt, tfg, tbg, 0, tw)
+            cx = cx + tw + 1
+            i = i + 1
+        return
+
+    if k == "kpi":
+        let ak = theme[w_def["accent_key"]]
+        if ak == nil:
+            ak = theme["accent"]
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, theme["surface"], w_def["title"], ak, "", theme["bg_deep"], ak, grads, phase * 0.2, "", "")
+        if rh >= 3:
+            screen.screen_write_ex(scr, x + 2, y + 1, w_def["value"], theme["fg"], theme["surface"], 1, rw - 4)
+        if rh >= 4 and w_def["delta"] != "":
+            let dcol = theme["success_hex"]
+            let arrow = "▲ "
+            if not w_def["positive"]:
+                dcol = theme["error_hex"]
+                arrow = "▼ "
+            let dt = arrow + w_def["delta"]
+            screen.screen_write_ex(scr, x + 2, y + 2, dt, dcol, theme["surface"], 1, rw - 4)
+        if rh >= 5 and len(w_def["trend"]) > 1:
+            let cw = rw - 4
+            if cw > 2:
+                let cv = canvas.braille_new(cw, 1, theme["surface"])
+                let lo = float(w_def["trend"][0])
+                let hi = float(w_def["trend"][0])
+                for tv in w_def["trend"]:
+                    let fv = float(tv)
+                    if fv < lo:
+                        lo = fv
+                    if fv > hi:
+                        hi = fv
+                canvas.braille_plot_series(cv, w_def["trend"], lo, hi, ak, theme["accent2"], true)
+                let lines = canvas.braille_to_lines(cv, ak, "truecolor")
+                screen.screen_blit_ansi(scr, x + 2, y + rh - 2, lines[0], cw, 1, ak, theme["surface"])
+        return
+
+    if k == "chart":
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, card_bg, w_def["title"], theme["accent"], w_def["unit"], theme["bg_deep"], theme["accent"], grads, phase * 0.18, "", "")
+        let inner_w = rw - 9
+        let inner_h = rh - 2
+        if inner_w < 4 or inner_h < 2:
+            return
+        let lo = 0.0
+        let hi = 1.0
+        let first = true
+        for ser in w_def["series"]:
+            for v in ser["values"]:
+                let fv = float(v)
+                if first:
+                    lo = fv
+                    hi = fv
+                    first = false
+                else:
+                    if fv < lo:
+                        lo = fv
+                    if fv > hi:
+                        hi = fv
+        if w_def["y_min"] != nil:
+            lo = float(w_def["y_min"])
+        if w_def["y_max"] != nil:
+            hi = float(w_def["y_max"])
+        if hi <= lo:
+            hi = lo + 1.0
+        # Y axis labels
+        let top_lbl = cells.pad_cells(tui_controls.fmt_short(hi), 6, "right", " ")
+        let mid_lbl = cells.pad_cells(tui_controls.fmt_short((hi + lo) * 0.5), 6, "right", " ")
+        let bot_lbl = cells.pad_cells(tui_controls.fmt_short(lo), 6, "right", " ")
+        screen.screen_write_ex(scr, x + 1, y + 1, top_lbl, theme["muted"], card_bg, 2, 6)
+        if inner_h >= 3:
+            screen.screen_write_ex(scr, x + 1, y + 1 + int(inner_h / 2), mid_lbl, theme["muted"], card_bg, 2, 6)
+        screen.screen_write_ex(scr, x + 1, y + inner_h, bot_lbl, theme["muted"], card_bg, 2, 6)
+        # Render Braille 2x4 plot
+        let cv = canvas.braille_new(inner_w, inner_h, card_bg)
+        let pal = theme["chart_palette"]
+        let si = 0
+        for ser in w_def["series"]:
+            let c1 = pal[si % len(pal)]
+            if ser.has("color") and ser["color"] != "":
+                c1 = ser["color"]
+            let c2 = pal[(si + 1) % len(pal)]
+            canvas.braille_plot_series(cv, ser["values"], lo, hi, c1, c2, w_def["mode"] == "area" and si == 0)
+            si = si + 1
+        let lines = canvas.braille_to_lines(cv, theme["accent"], "truecolor")
+        let ly = 0
+        while ly < len(lines) and ly < inner_h:
+            screen.screen_blit_ansi(scr, x + 8, y + 1 + ly, lines[ly], inner_w, 1, theme["accent"], card_bg)
+            ly = ly + 1
+        return
+
+    if k == "gauge":
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, theme["surface"], w_def["title"], theme["accent"], "", theme["bg_deep"], theme["accent"], grads, phase * 0.2, "", "")
+        let val = w_def["anim"]["val"]
+        let frac = 0.0
+        if w_def["max"] > 0.0:
+            frac = val / w_def["max"]
+        if frac < 0.0:
+            frac = 0.0
+        if frac > 1.0:
+            frac = 1.0
+        let col_lo = theme["accent3"]
+        let col_hi = theme["accent"]
+        if frac >= 0.85:
+            col_lo = theme["warning_hex"]
+            col_hi = theme["error_hex"]
+        else:
+            if frac >= 0.65:
+                col_lo = theme["accent"]
+                col_hi = theme["warning_hex"]
+        let pct_s = str(int(frac * 100.0 + 0.5)) + "%"
+        if w_def["mode"] == "ring" and rh >= 5 and rw >= 14:
+            let rad = rh - 3
+            if rad > 4:
+                rad = 4
+            if rad * 2 + 4 > rw:
+                rad = int((rw - 4) / 2)
+            if rad >= 2:
+                let cv = canvas.ring_gauge(frac, rad, col_lo, col_hi, theme["border"], theme["surface"])
+                let gx = x + int((rw - cv["cw"]) / 2)
+                let gy = y + 1
+                let glines = canvas.braille_to_lines(cv, col_hi, "truecolor")
+                let ly = 0
+                while ly < len(glines):
+                    screen.screen_blit_ansi(scr, gx, gy + ly, glines[ly], cv["cw"], 1, col_hi, theme["surface"])
+                    ly = ly + 1
+                screen.screen_write_ex(scr, x + int((rw - len(pct_s)) / 2), gy + int(cv["ch"] / 2), pct_s, theme["fg"], theme["surface"], 1, len(pct_s))
+                if w_def["subtitle"] != "" and y + rh - 2 > gy + int(cv["ch"] / 2):
+                    let sw = cells.cell_len(w_def["subtitle"])
+                    screen.screen_write_ex(scr, x + int((rw - sw) / 2), y + rh - 2, w_def["subtitle"], theme["muted"], theme["surface"], 2, sw)
+                return
+        # Sleek fractional bar fallback
+        let bw = rw - 10
+        if bw < 4:
+            bw = 4
+        let parts = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+        let eighths = int(frac * float(bw * 8) + 0.5)
+        let full = int(eighths / 8)
+        let rem = eighths % 8
+        let c0 = color.parse_color(col_lo)
+        let c1 = color.parse_color(col_hi)
+        let bar_y = y + int(rh / 2)
+        let bx_i = 0
+        while bx_i < bw:
+            let ch = "░"
+            let col = theme["border"]
+            if bx_i < full:
+                ch = "█"
+                col = color.color_to_hex(color.color_lerp(c0, c1, float(bx_i) / float(bw)))
+            else:
+                if bx_i == full and rem > 0:
+                    ch = parts[rem]
+                    col = col_hi
+            screen.screen_put_ex(scr, x + 2 + bx_i, bar_y, ch, col, theme["surface"], 0, 1)
+            bx_i = bx_i + 1
+        screen.screen_write_ex(scr, x + rw - len(pct_s) - 2, bar_y, pct_s, col_hi, theme["surface"], 1, len(pct_s))
+        return
+
+    if k == "datatable":
+        let cnt_badge = str(len(w_def["rows"])) + " rows"
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, card_bg, w_def["title"], theme["accent"], cnt_badge, theme["bg_deep"], theme["accent"], grads, phase * 0.15, "click col to sort", theme["muted"])
+        let cols = w_def["columns"]
+        let ncols = len(cols)
+        if ncols == 0 or rh < 4:
+            return
+        let inner_w = rw - 3
+        let c_ws = []
+        let auto_cnt = 0
+        let used_w = 0
+        for c in cols:
+            let cw = c["w"]
+            if cw > 0:
+                used_w = used_w + cw
+            else:
+                auto_cnt = auto_cnt + 1
+            c_ws.push(cw)
+        if auto_cnt > 0:
+            let rem_w = inner_w - used_w - (ncols - 1)
+            let each_w = int(rem_w / auto_cnt)
+            if each_w < 4:
+                each_w = 4
+            let ci = 0
+            while ci < ncols:
+                if c_ws[ci] <= 0:
+                    c_ws[ci] = each_w
+                ci = ci + 1
+        # Sticky header row
+        screen.screen_fill_ex(scr, x + 1, y + 1, rw - 2, 1, " ", theme["fg"], theme["surface_hi"], 1)
+        let hx = x + 2
+        let ci = 0
+        while ci < ncols:
+            let lbl = cols[ci]["label"]
+            if w_def["sort_col"] == ci:
+                if w_def["sort_asc"]:
+                    lbl = lbl + " ▲"
+                else:
+                    lbl = lbl + " ▼"
+            let fitted = cells.fit_cells(lbl, c_ws[ci], cols[ci]["align"], "…")
+            screen.screen_write_ex(scr, hx, y + 1, fitted, theme["accent3"], theme["surface_hi"], 1, c_ws[ci])
+            hx = hx + c_ws[ci] + 1
+            ci = ci + 1
+        let vis_h = rh - 3
+        let rows = w_def["rows"]
+        let sel = w_def["selected"]
+        let sc = w_def["scroll"]
+        if sel < sc:
+            sc = sel
+        if sel >= sc + vis_h:
+            sc = sel - vis_h + 1
+        if sc < 0:
+            sc = 0
+        w_def["scroll"] = sc
+        let ri = 0
+        while ri < vis_h and sc + ri < len(rows):
+            let idx = sc + ri
+            let is_sel = idx == sel
+            let rbg = card_bg
+            let rfg = theme["fg"]
+            let rfl = 0
+            if is_sel:
+                if focused:
+                    rbg = theme["selection_bg"]
+                    rfg = theme["selection_fg"]
+                    rfl = 1
+                else:
+                    rbg = theme["surface_hi"]
+            else:
+                if idx == w_def["hover_row"]:
+                    rbg = theme["surface"]
+                else:
+                    if idx % 2 == 1:
+                        rbg = theme["surface"]
+            screen.screen_fill_ex(scr, x + 1, y + 2 + ri, rw - 3, 1, " ", rfg, rbg, rfl)
+            let cx = x + 2
+            ci = 0
+            while ci < ncols:
+                let cell_s = ""
+                if ci < len(rows[idx]):
+                    cell_s = str(rows[idx][ci])
+                let fitted = cells.fit_cells(cell_s, c_ws[ci], cols[ci]["align"], "…")
+                if cells.has_ansi(cell_s):
+                    screen.screen_blit_ansi(scr, cx, y + 2 + ri, fitted, c_ws[ci], 1, rfg, rbg)
+                else:
+                    screen.screen_write_ex(scr, cx, y + 2 + ri, fitted, rfg, rbg, rfl, c_ws[ci])
+                cx = cx + c_ws[ci] + 1
+                ci = ci + 1
+            ri = ri + 1
+        tui_controls.draw_scrollbar(scr, x + rw - 2, y + 2, vis_h, len(rows), sc, theme)
+        return
+
+    if k == "list":
+        let cnt_b = str(w_def["selected"] + 1) + "/" + str(len(w_def["items"]))
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, card_bg, w_def["title"], theme["accent"], cnt_b, theme["bg_deep"], theme["border_focus"], grads, phase * 0.2, "", "")
+        let vis_h = rh - 2
+        if vis_h < 1:
+            return
+        let sel = w_def["selected"]
+        let sc = w_def["scroll"]
+        if sel < sc:
+            sc = sel
+        if sel >= sc + vis_h:
+            sc = sel - vis_h + 1
+        w_def["scroll"] = sc
+        let r = 0
+        while r < vis_h and sc + r < len(w_def["items"]):
+            let idx = sc + r
+            let item = w_def["items"][idx]
+            let is_sel = idx == sel
+            let sbg = card_bg
+            let sfg = theme["fg"]
+            let pref = "  "
+            let fl = 0
+            if is_sel:
+                if focused:
+                    sbg = theme["selection_bg"]
+                    sfg = theme["selection_fg"]
+                    pref = "▌ "
+                    fl = 1
+                else:
+                    sbg = theme["surface"]
+                    pref = "▸ "
+            else:
+                if idx == w_def["hover_idx"]:
+                    sbg = theme["surface"]
+            screen.screen_fill_ex(scr, x + 1, y + 1 + r, rw - 3, 1, " ", sfg, sbg, fl)
+            screen.screen_write_ex(scr, x + 2, y + 1 + r, pref + item, sfg, sbg, fl, rw - 6)
+            if idx < len(w_def["meta"]) and w_def["meta"][idx] != "":
+                let mt = w_def["meta"][idx]
+                let mw = cells.cell_len(mt)
+                if mw + 6 < rw:
+                    screen.screen_write_ex(scr, x + rw - mw - 3, y + 1 + r, mt, theme["muted"], sbg, 2, mw)
+            r = r + 1
+        tui_controls.draw_scrollbar(scr, x + rw - 2, y + 1, vis_h, len(w_def["items"]), sc, theme)
+        return
+
+    if k == "tree":
+        screen.screen_draw_box_ex(scr, x, y, rw, rh, "rounded", bcol, card_bg, w_def["title"], theme["accent"], "", theme["bg_deep"], theme["accent"], grads, phase * 0.15, "enter toggle", theme["muted"])
+        let vis = tui_controls.visible_tree_indices(w_def["nodes"])
+        let vis_h = rh - 2
+        if vis_h < 1:
+            return
+        let sel = w_def["selected"]
+        if sel >= len(vis):
+            sel = len(vis) - 1
+        if sel < 0:
+            sel = 0
+        w_def["selected"] = sel
+        let sc = w_def["scroll"]
+        if sel < sc:
+            sc = sel
+        if sel >= sc + vis_h:
+            sc = sel - vis_h + 1
+        w_def["scroll"] = sc
+        let r = 0
+        while r < vis_h and sc + r < len(vis):
+            let nd = w_def["nodes"][vis[sc + r]]
+            let is_sel = (sc + r) == sel
+            let bg = card_bg
+            let fg = theme["fg"]
+            let fl = 0
+            if is_sel:
+                bg = theme["surface_hi"]
+                if focused:
+                    bg = theme["selection_bg"]
+                    fg = theme["selection_fg"]
+                    fl = 1
+            screen.screen_fill_ex(scr, x + 1, y + 1 + r, rw - 3, 1, " ", fg, bg, fl)
+            let indent = "  ".repeat(nd["depth"])
+            let icon = "· "
+            let ic_fg = theme["muted"]
+            if nd["is_dir"]:
+                ic_fg = theme["accent3"]
+                if nd["expanded"]:
+                    icon = "▾ "
+                else:
+                    icon = "▸ "
+            screen.screen_write_ex(scr, x + 2, y + 1 + r, indent, theme["border"], bg, 0, rw - 4)
+            let ix = x + 2 + len(indent)
+            screen.screen_write_ex(scr, ix, y + 1 + r, icon, ic_fg, bg, 1, 2)
+            screen.screen_write_ex(scr, ix + 2, y + 1 + r, nd["label"], fg, bg, fl, rw - 6 - len(indent))
+            r = r + 1
+        tui_controls.draw_scrollbar(scr, x + rw - 2, y + 1, vis_h, len(vis), sc, theme)
+        return
+
+    tui_controls.render_control_widget(scr, w_def, x, y, rw, rh, focused, hovered, theme, phase, bcol, grads, card_bg)
+
+pub fn dt_sort(tbl: map, col_idx: i64) = tui_controls.dt_sort(tbl, col_idx)
+pub fn render_toasts(scr: map, mgr: map, theme: map) = tui_controls.render_toasts(scr, mgr, theme)
+pub fn handle_widget_key(w_def: map, key: str) -> str = tui_controls.handle_widget_key(w_def, key)
+pub fn handle_widget_mouse(w_def: map, rect: map, ev: map) -> str = tui_controls.handle_widget_mouse(w_def, rect, ev)

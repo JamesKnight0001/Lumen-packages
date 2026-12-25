@@ -1,11 +1,11 @@
 [package]
 name = "lumen_terminal"
-version = "0.1.0"
-description = "Professional pure-Lumen rich terminal formatting, ANSI truecolor styling, Rich markup, Unicode cell-width layout, tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners, HTML/SVG export, prompts, Windows kernel32 cffi raw console, and Textual-style double-buffered TUI primitives"
+version = "0.2.0"
+description = "Super-aesthetic pure-Lumen Rich + Textual/Ratatui-caliber terminal & reactive TUI framework: 10 elevated themes, Braille 2x4 sub-pixel charts, radial arc gauges, ANSI-to-Screen compositor with scrim/drop-shadow/gradient borders, reactive signals/springs/toasts, responsive constraint layout, 19 mouse-aware widgets, fuzzy Ctrl+P palette, Windows UTF-8 CP65001 + mouse/modifier cffi driver, DEC 2026 sync rendering, and HTML/SVG export"
 license = "MIT"
 entry = "src/lib.lm"
 repository = "https://github.com/JamesKnight0001/Lumen-packages"
-keywords = ["terminal", "tui", "rich", "textual", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
+keywords = ["terminal", "tui", "rich", "textual", "ratatui", "reactive", "braille", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
 files = [
     "src/lib.lm",
     "src/color.lm",
@@ -19,5 +19,10 @@ files = [
     "src/markdown_term.lm",
     "src/progress.lm",
     "src/console.lm",
+    "src/canvas.lm",
+    "src/screen.lm",
+    "src/reactive.lm",
+    "src/tui_widgets.lm",
+    "src/tui_controls.lm",
     "src/tui.lm",
 ]

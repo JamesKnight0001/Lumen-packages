@@ -1,7 +1,8 @@
-# Console session, ANSI control sequences, optional Windows kernel32.dll cffi
-# console driver (VT100 enable, live size, raw mode, non-blocking key/resize poll),
-# interactive CLI prompts, recording, and HTML / SVG screenshot export
-# for lumen_terminal v0.1.0.
+# Console session, ANSI control sequences (incl. synchronized output DEC 2026 &
+# SGR mouse tracking), upgraded Windows kernel32.dll cffi console driver
+# (UTF-8 CP65001 auto-fix, VT100 enable, raw + mouse mode, modifier/F-key/wheel/drag
+# batch event polling, live resize, full restore on close), interactive prompts,
+# recording, and HTML / SVG screenshot export for lumen_terminal v0.2.0.
 
 import os
 import io
@@ -11,7 +12,18 @@ import .color
 import .style
 import .cells
 
-# --- ANSI Screen & Cursor Control ---
+# --- UTF-8 Codepoint Encoder (safe across interp / vm / llvm / asm) ---
+
+pub fn utf8_char(cp: i64) -> str:
+    if cp < 128:
+        return bytes.to_str([cp])
+    if cp < 2048:
+        return bytes.to_str([192 | (cp >> 6), 128 | (cp & 63)])
+    if cp < 65536:
+        return bytes.to_str([224 | (cp >> 12), 128 | ((cp >> 6) & 63), 128 | (cp & 63)])
+    return bytes.to_str([240 | (cp >> 18), 128 | ((cp >> 12) & 63), 128 | ((cp >> 6) & 63), 128 | (cp & 63)])
+
+# --- ANSI Screen, Cursor, Synchronized Output & Mouse Control ---
 
 pub fn alt_screen_enter() -> str = style.esc() + "[?1049h"
 pub fn alt_screen_exit() -> str = style.esc() + "[?1049l"
@@ -20,26 +32,44 @@ pub fn cursor_show() -> str = style.esc() + "[?25h"
 pub fn cursor_move(row_1: i64, col_1: i64) -> str = style.esc() + "[" + str(row_1) + ";" + str(col_1) + "H"
 pub fn clear_screen() -> str = style.esc() + "[2J" + style.esc() + "[H"
 pub fn clear_line() -> str = style.esc() + "[2K\r"
+pub fn sync_begin() -> str = style.esc() + "[?2026h"
+pub fn sync_end() -> str = style.esc() + "[?2026l"
+pub fn mouse_enable() -> str = style.esc() + "[?1000h" + style.esc() + "[?1002h" + style.esc() + "[?1003h" + style.esc() + "[?1006h"
+pub fn mouse_disable() -> str = style.esc() + "[?1006l" + style.esc() + "[?1003l" + style.esc() + "[?1002l" + style.esc() + "[?1000l"
+pub fn bracketed_paste_enable() -> str = style.esc() + "[?2004h"
+pub fn bracketed_paste_disable() -> str = style.esc() + "[?2004l"
 pub fn set_window_title(title: str) -> str = style.esc() + "]0;" + title + chr(7)
 pub fn bell() -> str = chr(7)
+
+pub fn cursor_shape(shape: str = "bar") -> str:
+    let s = shape.trim().lower()
+    if s == "block":
+        return style.esc() + "[2 q"
+    if s == "underline":
+        return style.esc() + "[4 q"
+    return style.esc() + "[6 q"
 
 # --- Optional Dynamic Windows kernel32.dll Console Backend ---
 
 pub fn win_console_open() -> map:
     if os.platform() != "windows":
-        return {"active": false, "k32": 0}
+        return {"active": false, "has_in": false, "k32": 0, "prev_btn": 0}
     let k32 = cffi.dlopen("kernel32.dll")
     if k32 == 0:
-        return {"active": false, "k32": 0}
+        return {"active": false, "has_in": false, "k32": 0, "prev_btn": 0}
     let fn_std = cffi.dlsym(k32, "GetStdHandle")
     let fn_get_mode = cffi.dlsym(k32, "GetConsoleMode")
     let fn_set_mode = cffi.dlsym(k32, "SetConsoleMode")
     let fn_info = cffi.dlsym(k32, "GetConsoleScreenBufferInfo")
     let fn_cnt = cffi.dlsym(k32, "GetNumberOfConsoleInputEvents")
     let fn_read = cffi.dlsym(k32, "ReadConsoleInputW")
+    let fn_get_ocp = cffi.dlsym(k32, "GetConsoleOutputCP")
+    let fn_set_ocp = cffi.dlsym(k32, "SetConsoleOutputCP")
+    let fn_get_icp = cffi.dlsym(k32, "GetConsoleCP")
+    let fn_set_icp = cffi.dlsym(k32, "SetConsoleCP")
     if fn_std == 0 or fn_get_mode == 0 or fn_set_mode == 0 or fn_info == 0:
         cffi.dlclose(k32)
-        return {"active": false, "k32": 0}
+        return {"active": false, "has_in": false, "k32": 0, "prev_btn": 0}
     let h_out = cffi.call_raw(fn_std, [-11], 0)
     let h_in = cffi.call_raw(fn_std, [-10], 0)
     let mode_buf = cffi.cbuf(8)
@@ -47,6 +77,12 @@ pub fn win_console_open() -> map:
     let orig_out = cffi.get_i32(mode_buf, 0) & 4294967295
     let ok_in = cffi.call_raw(fn_get_mode, [h_in, cffi.addr(mode_buf)], 0)
     let orig_in = cffi.get_i32(mode_buf, 0) & 4294967295
+    let orig_ocp = 0
+    if fn_get_ocp != 0:
+        orig_ocp = cffi.call_raw(fn_get_ocp, [], 0) & 4294967295
+    let orig_icp = 0
+    if fn_get_icp != 0:
+        orig_icp = cffi.call_raw(fn_get_icp, [], 0) & 4294967295
     return {
         "active": ok_out != 0,
         "has_in": ok_in != 0,
@@ -55,17 +91,70 @@ pub fn win_console_open() -> map:
         "h_in": h_in,
         "orig_out": orig_out,
         "orig_in": orig_in,
+        "orig_ocp": orig_ocp,
+        "orig_icp": orig_icp,
         "fn_set_mode": fn_set_mode,
         "fn_info": fn_info,
         "fn_cnt": fn_cnt,
         "fn_read": fn_read,
+        "fn_get_ocp": fn_get_ocp,
+        "fn_set_ocp": fn_set_ocp,
+        "fn_get_icp": fn_get_icp,
+        "fn_set_icp": fn_set_icp,
+        "prev_btn": 0,
     }
+
+pub fn win_enable_utf8(drv: map) -> bool:
+    # Switches Windows Console output & input codepages to UTF-8 (65001)
+    # so box-drawing, Braille, arrows, and CJK render cleanly with zero mojibake.
+    if drv["k32"] == 0:
+        return false
+    let ok = true
+    if drv["fn_set_ocp"] != 0:
+        let r1 = cffi.call_raw(drv["fn_set_ocp"], [65001], 0)
+        if r1 == 0:
+            ok = false
+    if drv["fn_set_icp"] != 0:
+        let _ = cffi.call_raw(drv["fn_set_icp"], [65001], 0)
+    return ok
+
+pub fn win_get_output_cp(drv: map) -> i64:
+    if drv["k32"] == 0 or drv["fn_get_ocp"] == 0:
+        return 0
+    return cffi.call_raw(drv["fn_get_ocp"], [], 0) & 4294967295
+
+pub fn enable_utf8_console() -> bool:
+    # One-call convenience for CLI tools on Windows: sets CP 65001 + VT processing.
+    if os.platform() != "windows":
+        return true
+    let k32 = cffi.dlopen("kernel32.dll")
+    if k32 == 0:
+        return false
+    let fn_set_ocp = cffi.dlsym(k32, "SetConsoleOutputCP")
+    let fn_set_icp = cffi.dlsym(k32, "SetConsoleCP")
+    let fn_std = cffi.dlsym(k32, "GetStdHandle")
+    let fn_get_mode = cffi.dlsym(k32, "GetConsoleMode")
+    let fn_set_mode = cffi.dlsym(k32, "SetConsoleMode")
+    let ok = false
+    if fn_set_ocp != 0:
+        ok = cffi.call_raw(fn_set_ocp, [65001], 0) != 0
+    if fn_set_icp != 0:
+        let _ = cffi.call_raw(fn_set_icp, [65001], 0)
+    if fn_std != 0 and fn_get_mode != 0 and fn_set_mode != 0:
+        let h_out = cffi.call_raw(fn_std, [-11], 0)
+        let mode_buf = cffi.cbuf(8)
+        if cffi.call_raw(fn_get_mode, [h_out, cffi.addr(mode_buf)], 0) != 0:
+            let orig = cffi.get_i32(mode_buf, 0) & 4294967295
+            let _ = cffi.call_raw(fn_set_mode, [h_out, orig | 5], 0)
+    cffi.dlclose(k32)
+    return ok
 
 pub fn win_enable_vt(drv: map) -> bool:
     if not drv["active"]:
         return false
-    # ENABLE_VIRTUAL_TERMINAL_PROCESSING (0x0004)
-    let res = cffi.call_raw(drv["fn_set_mode"], [drv["h_out"], drv["orig_out"] | 4], 0)
+    # ENABLE_PROCESSED_OUTPUT (1) | ENABLE_VIRTUAL_TERMINAL_PROCESSING (4)
+    let _ = win_enable_utf8(drv)
+    let res = cffi.call_raw(drv["fn_set_mode"], [drv["h_out"], drv["orig_out"] | 5], 0)
     return res != 0
 
 pub fn win_set_raw_input(drv: map, raw: bool) -> bool:
@@ -73,8 +162,9 @@ pub fn win_set_raw_input(drv: map, raw: bool) -> bool:
         return false
     let mode = drv["orig_in"]
     if raw:
-        # Disable LINE_INPUT (2), ECHO_INPUT (4), PROCESSED_INPUT (1); enable WINDOW_INPUT (8)
-        mode = (mode & (-8)) | 8
+        # Clear LINE_INPUT (2), ECHO_INPUT (4), PROCESSED_INPUT (1), QUICK_EDIT_MODE (64)
+        # Set WINDOW_INPUT (8), MOUSE_INPUT (16), EXTENDED_FLAGS (128)
+        mode = (mode & (-72)) | 152
     let res = cffi.call_raw(drv["fn_set_mode"], [drv["h_in"], mode], 0)
     return res != 0
 
@@ -85,56 +175,186 @@ pub fn win_term_size(drv: map) -> map:
     let ok = cffi.call_raw(drv["fn_info"], [drv["h_out"], cffi.addr(buf)], 0)
     if ok == 0:
         return {"width": 80, "height": 24, "live": false}
-    # CONSOLE_SCREEN_BUFFER_INFO.srWindow is at offset 10 (Left, Top, Right, Bottom as i16)
     let left = cffi.get_i16(buf, 10)
     let top = cffi.get_i16(buf, 12)
     let right = cffi.get_i16(buf, 14)
     let bottom = cffi.get_i16(buf, 16)
-    return {"width": right - left + 1, "height": bottom - top + 1, "live": true}
+    let w = right - left + 1
+    let h = bottom - top + 1
+    if w < 10:
+        w = 80
+    if h < 5:
+        h = 24
+    return {"width": w, "height": h, "live": true}
 
-pub fn win_poll_event(drv: map) -> map:
+fn _mods_from_state(ctrl_state: i64) -> map:
+    return {
+        "alt": (ctrl_state & 3) != 0,
+        "ctrl": (ctrl_state & 12) != 0,
+        "shift": (ctrl_state & 16) != 0,
+    }
+
+fn _decode_win_key(rec) -> map:
+    let key_down = cffi.get_i32(rec, 4)
+    if key_down == 0:
+        return {"kind": "none", "key": "", "char": ""}
+    let vk = cffi.get_i16(rec, 10) & 65535
+    let u_char = cffi.get_i16(rec, 14) & 65535
+    let ctrl_state = cffi.get_i32(rec, 16) & 4294967295
+    let mods = _mods_from_state(ctrl_state)
+    let key_name = ""
+    let ch_out = ""
+    if vk == 38:
+        key_name = "up"
+    else:
+        if vk == 40:
+            key_name = "down"
+        else:
+            if vk == 37:
+                key_name = "left"
+            else:
+                if vk == 39:
+                    key_name = "right"
+                else:
+                    if vk == 36:
+                        key_name = "home"
+                    else:
+                        if vk == 35:
+                            key_name = "end"
+                        else:
+                            if vk == 33:
+                                key_name = "page_up"
+                            else:
+                                if vk == 34:
+                                    key_name = "page_down"
+                                else:
+                                    if vk == 45:
+                                        key_name = "insert"
+                                    else:
+                                        if vk == 46:
+                                            key_name = "delete"
+                                        else:
+                                            if vk == 13:
+                                                key_name = "enter"
+                                            else:
+                                                if vk == 27:
+                                                    key_name = "esc"
+                                                else:
+                                                    if vk == 8:
+                                                        key_name = "backspace"
+                                                    else:
+                                                        if vk == 9:
+                                                            if mods["shift"]:
+                                                                key_name = "shift_tab"
+                                                            else:
+                                                                key_name = "tab"
+                                                        else:
+                                                            if vk >= 112 and vk <= 123:
+                                                                key_name = "f" + str(vk - 111)
+    if key_name == "":
+        if u_char >= 1 and u_char <= 26:
+            key_name = "ctrl_" + bytes.to_str([96 + u_char])
+        else:
+            if u_char >= 32 and u_char != 127:
+                ch_out = utf8_char(u_char)
+                if mods["ctrl"] and u_char < 127:
+                    key_name = "ctrl_" + ch_out.lower()
+                else:
+                    if mods["alt"] and u_char < 127:
+                        key_name = "alt_" + ch_out.lower()
+                    else:
+                        key_name = ch_out
+    if key_name == "":
+        return {"kind": "none", "key": "", "char": ""}
+    return {"kind": "key", "key": key_name, "char": ch_out, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+
+fn _decode_win_mouse(drv: map, rec) -> map:
+    let mx = cffi.get_i16(rec, 4)
+    let my = cffi.get_i16(rec, 6)
+    let btn_state = cffi.get_i32(rec, 8) & 4294967295
+    let ctrl_state = cffi.get_i32(rec, 12) & 4294967295
+    let flags = cffi.get_i32(rec, 16) & 4294967295
+    let mods = _mods_from_state(ctrl_state)
+    let prev = drv["prev_btn"]
+    let cur_btns = btn_state & 7
+    drv["prev_btn"] = cur_btns
+    if (flags & 4) != 0:
+        # MOUSE_WHEELED: high 16 bits signed delta
+        let raw_delta = (btn_state >> 16) & 65535
+        if raw_delta >= 32768:
+            raw_delta = raw_delta - 65536
+        let act = "wheel_down"
+        if raw_delta > 0:
+            act = "wheel_up"
+        return {"kind": "mouse", "action": act, "btn": "wheel", "x": mx, "y": my, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+    if (flags & 2) != 0:
+        return {"kind": "mouse", "action": "double_click", "btn": "left", "x": mx, "y": my, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+    if (flags & 1) != 0:
+        let act = "move"
+        let bn = "none"
+        if (cur_btns & 1) != 0:
+            act = "drag"
+            bn = "left"
+        else:
+            if (cur_btns & 2) != 0:
+                act = "drag"
+                bn = "right"
+        return {"kind": "mouse", "action": act, "btn": bn, "x": mx, "y": my, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+    # Button press or release
+    let changed = cur_btns ^ prev
+    if (changed & 1) != 0:
+        let act = "up"
+        if (cur_btns & 1) != 0:
+            act = "down"
+        return {"kind": "mouse", "action": act, "btn": "left", "x": mx, "y": my, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+    if (changed & 2) != 0:
+        let act = "up"
+        if (cur_btns & 2) != 0:
+            act = "down"
+        return {"kind": "mouse", "action": act, "btn": "right", "x": mx, "y": my, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+    if (changed & 4) != 0:
+        let act = "up"
+        if (cur_btns & 4) != 0:
+            act = "down"
+        return {"kind": "mouse", "action": act, "btn": "middle", "x": mx, "y": my, "shift": mods["shift"], "ctrl": mods["ctrl"], "alt": mods["alt"]}
+    return {"kind": "none", "key": "", "char": ""}
+
+pub fn win_poll_events(drv: map, max_events: i64 = 32) -> list:
     if not drv["active"] or not drv["has_in"] or drv["fn_cnt"] == 0 or drv["fn_read"] == 0:
-        return {"kind": "none", "key": "", "char": ""}
+        return []
+    let evs = []
     let cnt_buf = cffi.cbuf(8)
-    let ok = cffi.call_raw(drv["fn_cnt"], [drv["h_in"], cffi.addr(cnt_buf)], 0)
-    if ok == 0 or cffi.get_i32(cnt_buf, 0) <= 0:
-        return {"kind": "none", "key": "", "char": ""}
     let rec = cffi.cbuf(24)
     let read_buf = cffi.cbuf(8)
-    let rok = cffi.call_raw(drv["fn_read"], [drv["h_in"], cffi.addr(rec), 1, cffi.addr(read_buf)], 0)
-    if rok == 0 or cffi.get_i32(read_buf, 0) <= 0:
-        return {"kind": "none", "key": "", "char": ""}
-    let ev_type = cffi.get_i16(rec, 0)
-    if ev_type == 4:
-        let sz = win_term_size(drv)
-        return {"kind": "resize", "key": "resize", "char": "", "width": sz["width"], "height": sz["height"]}
-    if ev_type == 1:
-        let key_down = cffi.get_i32(rec, 4)
-        if key_down == 0:
-            return {"kind": "none", "key": "", "char": ""}
-        let vk = cffi.get_i16(rec, 10)
-        let u_char = cffi.get_i16(rec, 14) & 65535
-        if vk == 38:
-            return {"kind": "key", "key": "up", "char": ""}
-        if vk == 40:
-            return {"kind": "key", "key": "down", "char": ""}
-        if vk == 37:
-            return {"kind": "key", "key": "left", "char": ""}
-        if vk == 39:
-            return {"kind": "key", "key": "right", "char": ""}
-        if vk == 13:
-            return {"kind": "key", "key": "enter", "char": ""}
-        if vk == 27:
-            return {"kind": "key", "key": "esc", "char": ""}
-        if vk == 8:
-            return {"kind": "key", "key": "backspace", "char": ""}
-        if vk == 9:
-            return {"kind": "key", "key": "tab", "char": ""}
-        if u_char == 3:
-            return {"kind": "key", "key": "ctrl_c", "char": ""}
-        if u_char >= 32 and u_char < 127:
-            let ch = chr(u_char)
-            return {"kind": "key", "key": ch, "char": ch}
+    let iter = 0
+    while iter < max_events:
+        let ok = cffi.call_raw(drv["fn_cnt"], [drv["h_in"], cffi.addr(cnt_buf)], 0)
+        if ok == 0 or cffi.get_i32(cnt_buf, 0) <= 0:
+            break
+        let rok = cffi.call_raw(drv["fn_read"], [drv["h_in"], cffi.addr(rec), 1, cffi.addr(read_buf)], 0)
+        if rok == 0 or cffi.get_i32(read_buf, 0) <= 0:
+            break
+        let ev_type = cffi.get_i16(rec, 0) & 65535
+        if ev_type == 4:
+            let sz = win_term_size(drv)
+            evs.push({"kind": "resize", "key": "resize", "char": "", "width": sz["width"], "height": sz["height"]})
+        else:
+            if ev_type == 1:
+                let kev = _decode_win_key(rec)
+                if kev["kind"] != "none":
+                    evs.push(kev)
+            else:
+                if ev_type == 2:
+                    let mev = _decode_win_mouse(drv, rec)
+                    if mev["kind"] != "none":
+                        evs.push(mev)
+        iter = iter + 1
+    return evs
+
+pub fn win_poll_event(drv: map) -> map:
+    let evs = win_poll_events(drv, 4)
+    if len(evs) > 0:
+        return evs[0]
     return {"kind": "none", "key": "", "char": ""}
 
 pub fn win_console_close(drv: map):
@@ -143,11 +363,17 @@ pub fn win_console_close(drv: map):
             cffi.call_raw(drv["fn_set_mode"], [drv["h_out"], drv["orig_out"]], 0)
             if drv["has_in"]:
                 cffi.call_raw(drv["fn_set_mode"], [drv["h_in"], drv["orig_in"]], 0)
+        if drv["fn_set_ocp"] != 0 and drv["orig_ocp"] > 0:
+            let _ = cffi.call_raw(drv["fn_set_ocp"], [drv["orig_ocp"]], 0)
+        if drv["fn_set_icp"] != 0 and drv["orig_icp"] > 0:
+            let _ = cffi.call_raw(drv["fn_set_icp"], [drv["orig_icp"]], 0)
         cffi.dlclose(drv["k32"])
 
 # --- Console Session, Recording & Export (HTML / SVG / Plain Text) ---
 
 pub fn console_new(width: i64 = 0, height: i64 = 0, color_sys: str = "", theme_name: str = "tokyo_night", record: bool = false) -> map:
+    if os.platform() == "windows" and io.isatty(1):
+        let _ = enable_utf8_console()
     let cs = color_sys
     if cs == "":
         cs = color.detect_color_system()
@@ -178,25 +404,27 @@ pub fn console_record(con: map, text: str):
 pub fn console_export_text(con: map) -> str:
     return cells.strip_ansi("\n".join(con["buffer"]))
 
-fn _html_esc(s: str) -> str:
+pub fn html_esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-fn _ansi_lines_to_spans(raw: str) -> list:
-    # Parses basic SGR truecolor/256/16/bold/italic/underline into styled HTML/SVG spans
+pub fn ansi_lines_to_spans(raw: str) -> list:
     let bs = bytes.from_str(raw)
     let spans = []
     let fg = ""
     let bg = ""
     let bold = false
+    let dim = false
     let italic = false
     let under = false
+    let strike = false
+    let rev = false
     let buf = []
     let i = 0
     let n = len(bs)
     while i < n:
         if bs[i] == 27 and i + 1 < n and bs[i + 1] == 91:
             if len(buf) > 0:
-                spans.push({"text": bytes.to_str(buf), "fg": fg, "bg": bg, "bold": bold, "italic": italic, "under": under})
+                spans.push({"text": bytes.to_str(buf), "fg": fg, "bg": bg, "bold": bold, "dim": dim, "italic": italic, "under": under, "strike": strike, "rev": rev})
                 buf = []
             let j = i + 2
             while j < n and (bs[j] < 64 or bs[j] > 126):
@@ -215,65 +443,132 @@ fn _ansi_lines_to_spans(raw: str) -> list:
                         fg = ""
                         bg = ""
                         bold = false
+                        dim = false
                         italic = false
                         under = false
+                        strike = false
+                        rev = false
                     else:
                         if p == "1":
                             bold = true
                         else:
-                            if p == "3":
-                                italic = true
+                            if p == "2":
+                                dim = true
                             else:
-                                if p == "4":
-                                    under = true
+                                if p == "3":
+                                    italic = true
                                 else:
-                                    if p == "38" and pi + 4 < len(parts) and parts[pi + 1] == "2":
-                                        fg = color.color_to_hex(color.rgb(int(float(parts[pi + 2])), int(float(parts[pi + 3])), int(float(parts[pi + 4]))))
-                                        pi = pi + 4
+                                    if p == "4":
+                                        under = true
                                     else:
-                                        if p == "48" and pi + 4 < len(parts) and parts[pi + 1] == "2":
-                                            bg = color.color_to_hex(color.rgb(int(float(parts[pi + 2])), int(float(parts[pi + 3])), int(float(parts[pi + 4]))))
-                                            pi = pi + 4
+                                        if p == "7":
+                                            rev = true
+                                        else:
+                                            if p == "9":
+                                                strike = true
+                                            else:
+                                                if p == "38" and pi + 4 < len(parts) and parts[pi + 1] == "2":
+                                                    fg = color.color_to_hex(color.rgb(int(float(parts[pi + 2])), int(float(parts[pi + 3])), int(float(parts[pi + 4]))))
+                                                    pi = pi + 4
+                                                else:
+                                                    if p == "48" and pi + 4 < len(parts) and parts[pi + 1] == "2":
+                                                        bg = color.color_to_hex(color.rgb(int(float(parts[pi + 2])), int(float(parts[pi + 3])), int(float(parts[pi + 4]))))
+                                                        pi = pi + 4
+                                                    else:
+                                                        if p == "38" and pi + 2 < len(parts) and parts[pi + 1] == "5":
+                                                            let c2 = color.ansi_to_rgb(int(float(parts[pi + 2])))
+                                                            fg = color.color_to_hex(c2)
+                                                            pi = pi + 2
+                                                        else:
+                                                            if p == "48" and pi + 2 < len(parts) and parts[pi + 1] == "5":
+                                                                let c2 = color.ansi_to_rgb(int(float(parts[pi + 2])))
+                                                                bg = color.color_to_hex(c2)
+                                                                pi = pi + 2
                     pi = pi + 1
             i = j + 1
             continue
         buf.push(bs[i])
         i = i + 1
     if len(buf) > 0:
-        spans.push({"text": bytes.to_str(buf), "fg": fg, "bg": bg, "bold": bold, "italic": italic, "under": under})
+        spans.push({"text": bytes.to_str(buf), "fg": fg, "bg": bg, "bold": bold, "dim": dim, "italic": italic, "under": under, "strike": strike, "rev": rev})
     return spans
 
 pub fn console_export_html(con: map, title: str = "Lumen Terminal") -> str:
     let theme = style.theme_get(con["theme_name"])
     let body_parts = []
     let raw = "\n".join(con["buffer"])
-    for sp in _ansi_lines_to_spans(raw):
+    for sp in ansi_lines_to_spans(raw):
         let css = []
-        if sp["fg"] != "":
-            css.push("color:" + sp["fg"])
-        if sp["bg"] != "":
-            css.push("background:" + sp["bg"])
+        let fg = sp["fg"]
+        let bg = sp["bg"]
+        if sp["rev"]:
+            let tmp = fg
+            fg = bg
+            bg = tmp
+        if fg != "":
+            css.push("color:" + fg)
+        if bg != "":
+            css.push("background:" + bg)
         if sp["bold"]:
             css.push("font-weight:700")
+        if sp["dim"]:
+            css.push("opacity:.58")
         if sp["italic"]:
             css.push("font-style:italic")
-        if sp["under"]:
-            css.push("text-decoration:underline")
-        let esc_t = _html_esc(sp["text"])
-        if len(css) > 0:
-            body_parts.push("<span style=\"" + ";".join(css) + "\">" + esc_t + "</span>")
+        if sp["under"] and sp["strike"]:
+            css.push("text-decoration:underline line-through")
         else:
-            body_parts.push(esc_t)
+            if sp["under"]:
+                css.push("text-decoration:underline")
+            else:
+                if sp["strike"]:
+                    css.push("text-decoration:line-through")
+        let st_attr = ""
+        if len(css) > 0:
+            st_attr = " style=\"" + ";".join(css) + "\""
+        # Lock Braille (U+2800..U+28FF) and misc symbols to exact 1ch cell width
+        # so browser font fallback never shifts box borders or overlays!
+        let bs = bytes.from_str(sp["text"])
+        let run_buf = []
+        let bi = 0
+        while bi < len(bs):
+            let dec = cells.utf8_decode_one(bs, bi)
+            let cp = dec["cp"]
+            let cb = []
+            let k = bi
+            while k < bi + dec["len"] and k < len(bs):
+                cb.push(bs[k])
+                k = k + 1
+            let ch_s = bytes.to_str(cb)
+            if (cp >= 10240 and cp <= 10495) or cp == 8984 or cp == 10095 or cp == 10004 or cp == 10006 or cp == 9888 or cp == 8505 or cp == 9745 or cp == 9744:
+                if len(run_buf) > 0:
+                    let rt = html_esc("".join(run_buf))
+                    if st_attr != "":
+                        body_parts.push("<span" + st_attr + ">" + rt + "</span>")
+                    else:
+                        body_parts.push(rt)
+                    run_buf = []
+                body_parts.push("<span class=\"g\"" + st_attr + ">" + html_esc(ch_s) + "</span>")
+            else:
+                run_buf.push(ch_s)
+            bi = bi + dec["len"]
+        if len(run_buf) > 0:
+            let rt = html_esc("".join(run_buf))
+            if st_attr != "":
+                body_parts.push("<span" + st_attr + ">" + rt + "</span>")
+            else:
+                body_parts.push(rt)
     let html_parts = [
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + _html_esc(title) + "</title>",
-        "<style>body{background:#0b1020;margin:0;padding:28px;font-family:ui-monospace,'Cascadia Code','JetBrains Mono',monospace}",
-        ".win{background:" + theme["bg"] + ";border:1px solid " + theme["border"] + ";border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.55);display:inline-block;overflow:hidden}",
-        ".bar{background:" + theme["surface"] + ";padding:10px 14px;display:flex;align-items:center;gap:8px;color:" + theme["muted"] + ";font-size:12px}",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + html_esc(title) + "</title>",
+        "<style>body{background:" + theme["bg_deep"] + ";margin:0;padding:28px;font-family:'Cascadia Mono','Cascadia Code','JetBrains Mono',Consolas,monospace}",
+        ".win{background:" + theme["bg"] + ";border:1px solid " + theme["border"] + ";border-radius:14px;box-shadow:0 24px 72px rgba(0,0,0,.62);display:inline-block;overflow:hidden}",
+        ".bar{background:" + theme["surface"] + ";padding:10px 16px;display:flex;align-items:center;gap:8px;color:" + theme["muted"] + ";font-size:12px;border-bottom:1px solid " + theme["border"] + "}",
         ".dot{width:11px;height:11px;border-radius:50%;display:inline-block}",
-        "pre{margin:0;padding:18px 22px;color:" + theme["fg"] + ";font-size:13px;line-height:1.42}</style></head>",
+        ".g{display:inline-block;width:1ch;text-align:center;line-height:1}",
+        "pre{margin:0;padding:16px 20px;color:" + theme["fg"] + ";font-size:13px;line-height:1.18;font-family:'Cascadia Mono','Cascadia Code','JetBrains Mono',Consolas,monospace}</style></head>",
         "<body><div class=\"win\"><div class=\"bar\"><span class=\"dot\" style=\"background:#ff5f56\"></span>",
         "<span class=\"dot\" style=\"background:#ffbd2e\"></span><span class=\"dot\" style=\"background:#27c93f\"></span>",
-        "<span style=\"margin-left:8px\">" + _html_esc(title) + "</span></div><pre>" + "".join(body_parts) + "</pre></div></body></html>\n",
+        "<span style=\"margin-left:8px\">" + html_esc(title) + "</span></div><pre>" + "".join(body_parts) + "</pre></div></body></html>\n",
     ]
     return "".join(html_parts)
 
@@ -287,10 +582,10 @@ pub fn console_export_svg(con: map, title: str = "Lumen Terminal") -> str:
             max_cols = cw
     let char_w = 8.0
     let line_h = 18.0
-    let pad_x = 22.0
+    let pad_x = 20.0
     let hdr_h = 36.0
     let w = int(pad_x * 2.0 + float(max_cols) * char_w)
-    let h = int(hdr_h + 24.0 + float(len(lines)) * line_h)
+    let h = int(hdr_h + 22.0 + float(len(lines)) * line_h)
     let svg = [
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + str(w) + "\" height=\"" + str(h) + "\" viewBox=\"0 0 " + str(w) + " " + str(h) + "\">",
         "<rect width=\"" + str(w) + "\" height=\"" + str(h) + "\" rx=\"12\" fill=\"" + theme["bg"] + "\" stroke=\"" + theme["border"] + "\" stroke-width=\"1.5\"/>",
@@ -298,29 +593,48 @@ pub fn console_export_svg(con: map, title: str = "Lumen Terminal") -> str:
         "<circle cx=\"20\" cy=\"18\" r=\"5.5\" fill=\"#ff5f56\"/>",
         "<circle cx=\"38\" cy=\"18\" r=\"5.5\" fill=\"#ffbd2e\"/>",
         "<circle cx=\"56\" cy=\"18\" r=\"5.5\" fill=\"#27c93f\"/>",
-        "<text x=\"" + str(int(w / 2)) + "\" y=\"22\" text-anchor=\"middle\" fill=\"" + theme["muted"] + "\" font-family=\"monospace\" font-size=\"12\">" + _html_esc(title) + "</text>",
+        "<text x=\"" + str(int(w / 2)) + "\" y=\"22\" text-anchor=\"middle\" fill=\"" + theme["muted"] + "\" font-family=\"monospace\" font-size=\"12\">" + html_esc(title) + "</text>",
     ]
     let ri = 0
     while ri < len(lines):
-        let y = int(hdr_h + 20.0 + float(ri) * line_h)
-        let spans = _ansi_lines_to_spans(lines[ri])
+        let row_top = int(hdr_h + 6.0 + float(ri) * line_h)
+        let baseline = row_top + 13
+        let spans = ansi_lines_to_spans(lines[ri])
+        let col_x = pad_x
         let tspans = []
         for sp in spans:
-            let fill = theme["fg"]
+            let cw = float(cells.cell_len(sp["text"])) * char_w
+            let fg = theme["fg"]
             if sp["fg"] != "":
-                fill = sp["fg"]
+                fg = sp["fg"]
+            let bg = sp["bg"]
+            if sp["rev"]:
+                let tmp = fg
+                fg = bg
+                bg = tmp
+                if fg == "":
+                    fg = theme["bg"]
+            if bg != "":
+                svg.push("<rect x=\"" + str(int(col_x)) + "\" y=\"" + str(row_top) + "\" width=\"" + str(int(cw + 0.9)) + "\" height=\"" + str(int(line_h)) + "\" fill=\"" + bg + "\"/>")
             let extra = ""
             if sp["bold"]:
                 extra = extra + " font-weight=\"700\""
             if sp["italic"]:
                 extra = extra + " font-style=\"italic\""
-            tspans.push("<tspan fill=\"" + fill + "\"" + extra + ">" + _html_esc(sp["text"]) + "</tspan>")
-        svg.push("<text x=\"20\" y=\"" + str(y) + "\" xml:space=\"preserve\" font-family=\"'Cascadia Code','JetBrains Mono',Consolas,monospace\" font-size=\"13\">" + "".join(tspans) + "</text>")
+            if sp["dim"]:
+                extra = extra + " opacity=\"0.58\""
+            if sp["strike"]:
+                extra = extra + " text-decoration=\"line-through\""
+            if sp["under"]:
+                extra = extra + " text-decoration=\"underline\""
+            tspans.push("<tspan x=\"" + str(int(col_x)) + "\" textLength=\"" + str(int(cw)) + "\" lengthAdjust=\"spacingAndGlyphs\" fill=\"" + fg + "\"" + extra + ">" + html_esc(sp["text"]) + "</tspan>")
+            col_x = col_x + cw
+        svg.push("<text x=\"" + str(int(pad_x)) + "\" y=\"" + str(baseline) + "\" xml:space=\"preserve\" font-family=\"'Cascadia Code','JetBrains Mono',Consolas,monospace\" font-size=\"13\">" + "".join(tspans) + "</text>")
         ri = ri + 1
     svg.push("</svg>")
     return "\n".join(svg) + "\n"
 
-# --- Interactive CLI Prompts (with clean default & validation) ---
+# --- Interactive CLI Prompts ---
 
 pub fn prompt_text(question: str, default_val: str = "", color_sys: str = "truecolor") -> str:
     let q = style.style_text("? ", "bold #7aa2f7", color_sys) + style.style_text(question, "bold #e2e8f0", color_sys)
