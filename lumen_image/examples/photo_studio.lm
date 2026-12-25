@@ -1,0 +1,37 @@
+import lumen_image as li
+
+fn main():
+    # HDR synthesis -> ACES tone mapping -> bloom -> vignette -> watermark -> quality metrics
+    let w = 48
+    let h = 32
+    let hdr_buf = []
+    for y in 0..h:
+        for x in 0..w:
+            let fx = (x * 1.0) / (w * 1.0)
+            let fy = (y * 1.0) / (h * 1.0)
+            let r = 0.2 + fx * 1.8
+            let g = 0.1 + (1.0 - fy) * 1.2
+            let b = 0.4 + (1.0 - fx) * 0.9
+            if x >= 18 and x <= 30 and y >= 10 and y <= 20:
+                r = 4.5
+                g = 3.2
+                b = 1.4
+            hdr_buf.push(r)
+            hdr_buf.push(g)
+            hdr_buf.push(b)
+
+    let hdr_img = li.img_hdr_new(w, h, hdr_buf)
+    let ldr = li.img_tone_map(hdr_img, "aces", 1.0)
+    let glow = li.bloom(ldr, 200, 1.5, 0.4)
+    let graded = li.vignette(glow, 0.45)
+    let final_img = li.watermark_text(graded, "STUDIO", 4, 22, [255, 255, 255, 255], 1, 0.75)
+
+    let tiff = li.tiff_encode(final_img)
+    let tiff_back = li.tiff_decode(tiff, nil)
+    assert(li.images_equal(final_img, tiff_back))
+
+    print("photo_studio OK")
+    print("  TIFF bytes: " + str(len(tiff)))
+    print("  SSIM(ldr, final): " + str(li.ssim(ldr, final_img)))
+    print("  dHash(final):     " + li.dhash(final_img))
+    print("  Entropy(final):   " + str(li.image_entropy(final_img)))

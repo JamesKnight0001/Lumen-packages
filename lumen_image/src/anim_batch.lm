@@ -1,0 +1,288 @@
+# Multi-frame animation editing, unified format decode/encode & file/URL I/O,
+# favicon generation, portable batch_process, and native parallel batch_process_parallel.
+
+import bytes
+import fs
+import thread
+import .core
+import .transform
+import .composite
+import .analysis
+import .codec_png
+import .codec_bmp_tga_pnm
+import .codec_gif_ico
+import .codec_jpeg
+import .codec_tiff_misc
+import .svg_render
+
+# --- Animation Helpers ---
+pub fn anim_new(width: i64, height: i64, loop_count: i64) -> map:
+    core.validate_dims(width, height, nil)
+    return {"width": width, "height": height, "loop_count": loop_count, "frames": []}
+
+pub fn anim_add_frame(anim: map, img: map, delay_ms: i64, disposal: i64):
+    let frames = anim["frames"]
+    frames.push({"image": img, "delay_ms": delay_ms, "disposal": disposal})
+
+pub fn anim_insert_frame(anim: map, index: i64, img: map, delay_ms: i64, disposal: i64):
+    let old = anim["frames"]
+    let idx = core.clamp_i(index, 0, len(old))
+    let updated = []
+    for i in 0..idx:
+        updated.push(old[i])
+    updated.push({"image": img, "delay_ms": delay_ms, "disposal": disposal})
+    for i in idx..len(old):
+        updated.push(old[i])
+    anim["frames"] = updated
+
+pub fn anim_remove_frame(anim: map, index: i64):
+    let old = anim["frames"]
+    if index < 0 or index >= len(old):
+        raise "lumen_image: animation frame index out of range"
+    let updated = []
+    for i in 0..len(old):
+        if i != index:
+            updated.push(old[i])
+    anim["frames"] = updated
+
+pub fn anim_resize(anim: map, new_w: i64, new_h: i64, method: str) -> map:
+    let out = anim_new(new_w, new_h, int(anim["loop_count"]))
+    for fr in anim["frames"]:
+        anim_add_frame(out, transform.resize(fr["image"], new_w, new_h, method), int(fr["delay_ms"]), int(fr.get("disposal", 2)))
+    return out
+
+pub fn anim_crop(anim: map, x: i64, y: i64, cw: i64, ch: i64) -> map:
+    let out = anim_new(cw, ch, int(anim["loop_count"]))
+    for fr in anim["frames"]:
+        anim_add_frame(out, transform.crop(fr["image"], x, y, cw, ch), int(fr["delay_ms"]), int(fr.get("disposal", 2)))
+    return out
+
+pub fn anim_map_frames(anim: map, fn_cb) -> map:
+    let out = anim_new(int(anim["width"]), int(anim["height"]), int(anim["loop_count"]))
+    for fr in anim["frames"]:
+        anim_add_frame(out, fn_cb(fr["image"]), int(fr["delay_ms"]), int(fr.get("disposal", 2)))
+    return out
+
+pub fn anim_total_duration_ms(anim: map) -> i64:
+    let total = 0
+    for fr in anim["frames"]:
+        total = total + int(fr["delay_ms"])
+    return total
+
+pub fn anim_dedupe_frames(anim: map) -> map:
+    let out = anim_new(int(anim["width"]), int(anim["height"]), int(anim["loop_count"]))
+    let frames = anim["frames"]
+    for i in 0..len(frames):
+        let fr = frames[i]
+        let prevs = out["frames"]
+        if len(prevs) > 0 and analysis.images_equal(prevs[len(prevs) - 1]["image"], fr["image"]):
+            prevs[len(prevs) - 1]["delay_ms"] = int(prevs[len(prevs) - 1]["delay_ms"]) + int(fr["delay_ms"])
+        else:
+            anim_add_frame(out, fr["image"], int(fr["delay_ms"]), int(fr.get("disposal", 2)))
+    return out
+
+pub fn anim_to_sprite_sheet(anim: map, cols: i64, padding: i64) -> map:
+    let imgs = []
+    for fr in anim["frames"]:
+        imgs.push(fr["image"])
+    return composite.make_sprite_sheet(imgs, cols, padding)
+
+pub fn anim_from_sprite_sheet(sheet: map, frame_w: i64, frame_h: i64, padding: i64, delay_ms: i64) -> map:
+    let imgs = composite.split_sprite_sheet(sheet, frame_w, frame_h, padding)
+    let out = anim_new(frame_w, frame_h, 0)
+    for im in imgs:
+        anim_add_frame(out, im, delay_ms, 2)
+    return out
+
+# --- Unified Codec Dispatch & File I/O ---
+fn ext_from_path(path: str) -> str:
+    let p = path.replace("\\", "/")
+    let dot = p.rfind(".")
+    if dot < 0:
+        return ""
+    return p[dot + 1:len(p)].lower()
+
+pub fn normalize_format(fmt: str) -> str:
+    let f = fmt.trim().lower().replace(".", "")
+    if f == "jpg" or f == "jpe" or f == "jfif":
+        return "jpeg"
+    if f == "tif":
+        return "tiff"
+    if f == "dib":
+        return "bmp"
+    if f == "pbm" or f == "pgm" or f == "ppm" or f == "pam":
+        return "pnm"
+    return f
+
+pub fn decode_bytes(data: list, fmt_opt: str?, limits_opt: map?, registry_opt: map?) -> map:
+    let lim = core.default_limits()
+    if limits_opt != nil:
+        for k in limits_opt.keys():
+            lim[k] = limits_opt[k]
+    if len(data) > int(lim["max_file_bytes"]):
+        raise "lumen_image: input byte size exceeds limit"
+    let fmt = ""
+    if fmt_opt != nil and len(str(fmt_opt)) > 0:
+        fmt = normalize_format(str(fmt_opt))
+    else:
+        fmt = codec_tiff_misc.detect_format(data)
+    if registry_opt != nil:
+        let decs = registry_opt["decoders"]
+        if decs.has(fmt):
+            let fn_dec = decs[fmt]
+            return fn_dec(data, limits_opt)
+    if fmt == "png" or fmt == "apng":
+        return codec_png.png_decode(data, limits_opt)
+    if fmt == "jpeg":
+        return codec_jpeg.jpeg_decode(data, limits_opt)
+    if fmt == "gif":
+        return codec_gif_ico.gif_decode(data, limits_opt)
+    if fmt == "bmp":
+        return codec_bmp_tga_pnm.bmp_decode(data, limits_opt)
+    if fmt == "tga":
+        return codec_bmp_tga_pnm.tga_decode(data, limits_opt)
+    if fmt == "pnm":
+        return codec_bmp_tga_pnm.pnm_decode(data, limits_opt)
+    if fmt == "qoi":
+        return codec_bmp_tga_pnm.qoi_decode(data, limits_opt)
+    if fmt == "hdr":
+        return codec_bmp_tga_pnm.hdr_decode(data, limits_opt)
+    if fmt == "tiff":
+        return codec_tiff_misc.tiff_decode(data, limits_opt)
+    if fmt == "ico" or fmt == "cur":
+        let imgs = codec_gif_ico.ico_decode(data, limits_opt)
+        return imgs[0]
+    if fmt == "icns":
+        let imgs = codec_gif_ico.icns_decode(data, limits_opt)
+        return imgs[0]
+    if fmt == "pcx":
+        return codec_tiff_misc.pcx_decode(data, limits_opt)
+    if fmt == "xbm":
+        return codec_tiff_misc.xbm_decode(bytes.to_str(data), limits_opt)
+    if fmt == "svg":
+        return svg_render.svg_rasterize(bytes.to_str(data), 256, 256, [0, 0, 0, 0])
+    raise "lumen_image: unsupported or unrecognized image format: " + fmt
+
+pub fn encode_bytes(img: map, fmt: str, opts_opt: map?, registry_opt: map?) -> list:
+    let f = normalize_format(fmt)
+    if registry_opt != nil:
+        let encs = registry_opt["encoders"]
+        if encs.has(f):
+            let fn_enc = encs[f]
+            return fn_enc(img, opts_opt)
+    if f == "png":
+        return codec_png.png_encode(img)
+    if f == "jpeg":
+        let q = 85
+        if opts_opt != nil and opts_opt.has("quality"):
+            q = int(opts_opt["quality"])
+        return codec_jpeg.jpeg_encode(img, q)
+    if f == "gif":
+        return codec_gif_ico.gif_encode(img)
+    if f == "bmp":
+        return codec_bmp_tga_pnm.bmp_encode(img)
+    if f == "tga":
+        let rle = true
+        if opts_opt != nil and opts_opt.has("rle"):
+            rle = opts_opt["rle"] == true
+        return codec_bmp_tga_pnm.tga_encode(img, rle)
+    if f == "pnm":
+        let magic = "P6"
+        if opts_opt != nil and opts_opt.has("magic"):
+            magic = str(opts_opt["magic"])
+        return codec_bmp_tga_pnm.pnm_encode(img, magic)
+    if f == "qoi":
+        return codec_bmp_tga_pnm.qoi_encode(img)
+    if f == "hdr":
+        return codec_bmp_tga_pnm.hdr_encode(img)
+    if f == "tiff":
+        return codec_tiff_misc.tiff_encode(img)
+    if f == "ico":
+        return codec_gif_ico.ico_encode([img])
+    if f == "icns":
+        return codec_gif_ico.icns_encode([img])
+    if f == "xbm":
+        return bytes.from_str(codec_tiff_misc.xbm_encode(img, "img"))
+    if f == "xpm":
+        return bytes.from_str(codec_tiff_misc.xpm_encode(img, "img"))
+    raise "lumen_image: encoding not supported for format: " + f
+
+pub fn open_file(path: str, limits_opt: map?, registry_opt: map?) -> map:
+    let raw = fs.read_bytes(path)
+    let fmt = codec_tiff_misc.detect_format(raw)
+    if fmt == "unknown":
+        fmt = normalize_format(ext_from_path(path))
+    return decode_bytes(raw, fmt, limits_opt, registry_opt)
+
+pub fn save_file(img: map, path: str, opts_opt: map?, registry_opt: map?) -> i64:
+    let fmt = normalize_format(ext_from_path(path))
+    if opts_opt != nil and opts_opt.has("format"):
+        fmt = normalize_format(str(opts_opt["format"]))
+    let data = encode_bytes(img, fmt, opts_opt, registry_opt)
+    fs.write_bytes(path, data)
+    return len(data)
+
+# Integration hook for HTTP client packages (pass fetcher_fn(url) -> bytes list)
+pub fn open_url(url: str, fetcher_fn, limits_opt: map?) -> map:
+    let raw = fetcher_fn(url)
+    return decode_bytes(raw, nil, limits_opt, nil)
+
+pub fn convert_file(src_path: str, dst_path: str, opts_opt: map?) -> map:
+    let img = open_file(src_path, nil, nil)
+    let out_img = img
+    if opts_opt != nil and opts_opt.has("resize"):
+        let sz = opts_opt["resize"]
+        out_img = transform.resize(out_img, int(sz[0]), int(sz[1]), str(opts_opt.get("method", "bilinear")))
+    let nbytes = save_file(out_img, dst_path, opts_opt, nil)
+    return {"src": src_path, "dst": dst_path, "bytes": nbytes, "width": out_img["width"], "height": out_img["height"]}
+
+pub fn generate_favicon_ico(img: map, sizes: list) -> list:
+    let imgs = []
+    for sz in sizes:
+        let s = int(sz)
+        imgs.push(transform.resize(img, s, s, "bicubic"))
+    return codec_gif_ico.ico_encode(imgs)
+
+# --- Batch Processing ---
+pub fn batch_process(items: list, transform_fn) -> list:
+    let results = []
+    for it in items:
+        results.push(transform_fn(it))
+    return results
+
+fn batch_worker(pair: map) -> map:
+    let op = str(pair["op"])
+    let img = pair["image"]
+    if op == "grayscale":
+        let w = int(img["width"])
+        let h = int(img["height"])
+        let spx = img["pixels"]
+        let opx = []
+        for i in 0..(w * h):
+            let o = i * 4
+            let lv = core.clamp_u8(0.299 * (spx[o] & 255) + 0.587 * (spx[o + 1] & 255) + 0.114 * (spx[o + 2] & 255))
+            opx.push(lv)
+            opx.push(lv)
+            opx.push(lv)
+            opx.push(spx[o + 3] & 255)
+        return {"index": pair["index"], "image": core.img_from_rgba(w, h, opx), "bytes": []}
+    if op == "encode_png":
+        return {"index": pair["index"], "image": img, "bytes": codec_png.png_encode(img)}
+    if op == "encode_qoi":
+        return {"index": pair["index"], "image": img, "bytes": codec_bmp_tga_pnm.qoi_encode(img)}
+    if op == "resize_half":
+        let nw = core.clamp_i(int(img["width"]) / 2, 1, 16384)
+        let nh = core.clamp_i(int(img["height"]) / 2, 1, 16384)
+        return {"index": pair["index"], "image": transform.resize(img, nw, nh, "bilinear"), "bytes": []}
+    return {"index": pair["index"], "image": img, "bytes": []}
+
+# Native LLVM/ASM parallel batch processor using real OS threads (2-arg thread.spawn)
+pub fn batch_process_parallel(images: list, op: str) -> list:
+    let handles = []
+    for i in 0..len(images):
+        let arg = {"index": i, "image": images[i], "op": op}
+        handles.push(thread.spawn(batch_worker, arg))
+    let results = []
+    for h in handles:
+        results.push(thread.join(h))
+    return results

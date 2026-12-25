@@ -1,0 +1,286 @@
+# 2D antialiased drawing primitives:
+# points, lines (stroke width + dashed), polylines, rect, rounded rect, circle, ellipse,
+# arc, pie slice, triangle, polygon, star, quadratic/cubic Bezier curves, and flood fill.
+
+import math
+import .core
+
+pub fn draw_pixel_blend(img: map, x: i64, y: i64, rgba: list, coverage: f64):
+    let w = int(img["width"])
+    let h = int(img["height"])
+    if x < 0 or y < 0 or x >= w or y >= h:
+        return
+    let sa = 1.0
+    if len(rgba) >= 4:
+        sa = core.to_f64(rgba[3]) / 255.0
+    let a = core.clamp_f(sa * coverage, 0.0, 1.0)
+    if a <= 0.0001:
+        return
+    let o = (y * w + x) * 4
+    let px = img["pixels"]
+    let da = px[o + 3] / 255.0
+    let out_a = a + da * (1.0 - a)
+    if out_a <= 0.0001:
+        return
+    px[o] = core.clamp_u8((core.to_f64(rgba[0]) * a + px[o] * da * (1.0 - a)) / out_a)
+    px[o + 1] = core.clamp_u8((core.to_f64(rgba[1]) * a + px[o + 1] * da * (1.0 - a)) / out_a)
+    px[o + 2] = core.clamp_u8((core.to_f64(rgba[2]) * a + px[o + 2] * da * (1.0 - a)) / out_a)
+    px[o + 3] = core.clamp_u8(out_a * 255.0)
+
+fn point_to_seg_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64:
+    let vx = x1 - x0
+    let vy = y1 - y0
+    let l2 = vx * vx + vy * vy
+    if l2 < 0.000001:
+        return math.hypot(px - x0, py - y0)
+    let t = core.clamp_f(((px - x0) * vx + (py - y0) * vy) / l2, 0.0, 1.0)
+    return math.hypot(px - (x0 + t * vx), py - (y0 + t * vy))
+
+pub fn draw_line(img: map, x0: f64, y0: f64, x1: f64, y1: f64, rgba: list, width: f64):
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let half = math.max(0.5, width * 0.5)
+    let min_x = core.clamp_i(int(math.floor(math.min(x0, x1) - half - 1.0)), 0, w - 1)
+    let max_x = core.clamp_i(int(math.ceil(math.max(x0, x1) + half + 1.0)), 0, w - 1)
+    let min_y = core.clamp_i(int(math.floor(math.min(y0, y1) - half - 1.0)), 0, h - 1)
+    let max_y = core.clamp_i(int(math.ceil(math.max(y0, y1) + half + 1.0)), 0, h - 1)
+    for y in min_y..(max_y + 1):
+        for x in min_x..(max_x + 1):
+            let d = point_to_seg_dist(x * 1.0, y * 1.0, x0, y0, x1, y1)
+            let cov = core.clamp_f(half + 0.5 - d, 0.0, 1.0)
+            if cov > 0.0:
+                draw_pixel_blend(img, x, y, rgba, cov)
+
+pub fn draw_dashed_line(img: map, x0: f64, y0: f64, x1: f64, y1: f64, rgba: list, width: f64, dash_len: f64, gap_len: f64):
+    let total = math.hypot(x1 - x0, y1 - y0)
+    if total < 0.001:
+        return
+    let ux = (x1 - x0) / total
+    let uy = (y1 - y0) / total
+    let pos = 0.0
+    while pos < total:
+        let stop = math.min(total, pos + dash_len)
+        draw_line(img, x0 + ux * pos, y0 + uy * pos, x0 + ux * stop, y0 + uy * stop, rgba, width)
+        pos = pos + dash_len + gap_len
+
+pub fn draw_polyline(img: map, pts: list, rgba: list, width: f64, closed: bool):
+    let n = len(pts)
+    if n < 2:
+        return
+    for i in 0..(n - 1):
+        draw_line(img, core.to_f64(pts[i][0]), core.to_f64(pts[i][1]), core.to_f64(pts[i + 1][0]), core.to_f64(pts[i + 1][1]), rgba, width)
+    if closed and n >= 3:
+        draw_line(img, core.to_f64(pts[n - 1][0]), core.to_f64(pts[n - 1][1]), core.to_f64(pts[0][0]), core.to_f64(pts[0][1]), rgba, width)
+
+pub fn draw_rect(img: map, x: i64, y: i64, rw: i64, rh: i64, rgba: list, filled: bool, stroke_w: f64):
+    if filled:
+        let x0 = core.clamp_i(x, 0, int(img["width"]))
+        let y0 = core.clamp_i(y, 0, int(img["height"]))
+        let x1 = core.clamp_i(x + rw, 0, int(img["width"]))
+        let y1 = core.clamp_i(y + rh, 0, int(img["height"]))
+        for py in y0..y1:
+            for px in x0..x1:
+                draw_pixel_blend(img, px, py, rgba, 1.0)
+    else:
+        let xf = x * 1.0
+        let yf = y * 1.0
+        let x2 = (x + rw - 1) * 1.0
+        let y2 = (y + rh - 1) * 1.0
+        draw_polyline(img, [[xf, yf], [x2, yf], [x2, y2], [xf, y2]], rgba, stroke_w, true)
+
+pub fn draw_rounded_rect(img: map, x: f64, y: f64, rw: f64, rh: f64, radius: f64, rgba: list, filled: bool, stroke_w: f64):
+    let r = core.clamp_f(radius, 0.0, math.min(rw, rh) * 0.5)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let min_x = core.clamp_i(int(math.floor(x - stroke_w - 1.0)), 0, w - 1)
+    let max_x = core.clamp_i(int(math.ceil(x + rw + stroke_w + 1.0)), 0, w - 1)
+    let min_y = core.clamp_i(int(math.floor(y - stroke_w - 1.0)), 0, h - 1)
+    let max_y = core.clamp_i(int(math.ceil(y + rh + stroke_w + 1.0)), 0, h - 1)
+    let cx = x + rw * 0.5
+    let cy = y + rh * 0.5
+    let bx = rw * 0.5 - r
+    let by = rh * 0.5 - r
+    let half = math.max(0.5, stroke_w * 0.5)
+    for py in min_y..(max_y + 1):
+        for px in min_x..(max_x + 1):
+            let qx = math.abs(px - cx) - bx
+            let qy = math.abs(py - cy) - by
+            let sd = math.hypot(math.max(qx, 0.0), math.max(qy, 0.0)) + math.min(math.max(qx, qy), 0.0) - r
+            let cov = 0.0
+            if filled:
+                cov = core.clamp_f(0.5 - sd, 0.0, 1.0)
+            else:
+                cov = core.clamp_f(half + 0.5 - math.abs(sd), 0.0, 1.0)
+            if cov > 0.0:
+                draw_pixel_blend(img, px, py, rgba, cov)
+
+pub fn draw_circle(img: map, cx: f64, cy: f64, radius: f64, rgba: list, filled: bool, stroke_w: f64):
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let half = math.max(0.5, stroke_w * 0.5)
+    let pad = radius + half + 1.5
+    let min_x = core.clamp_i(int(math.floor(cx - pad)), 0, w - 1)
+    let max_x = core.clamp_i(int(math.ceil(cx + pad)), 0, w - 1)
+    let min_y = core.clamp_i(int(math.floor(cy - pad)), 0, h - 1)
+    let max_y = core.clamp_i(int(math.ceil(cy + pad)), 0, h - 1)
+    for py in min_y..(max_y + 1):
+        for px in min_x..(max_x + 1):
+            let d = math.hypot(px - cx, py - cy)
+            let cov = 0.0
+            if filled:
+                cov = core.clamp_f(radius + 0.5 - d, 0.0, 1.0)
+            else:
+                cov = core.clamp_f(half + 0.5 - math.abs(d - radius), 0.0, 1.0)
+            if cov > 0.0:
+                draw_pixel_blend(img, px, py, rgba, cov)
+
+pub fn draw_ellipse(img: map, cx: f64, cy: f64, rx: f64, ry: f64, rgba: list, filled: bool, stroke_w: f64):
+    if rx <= 0.1 or ry <= 0.1:
+        return
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let min_x = core.clamp_i(int(math.floor(cx - rx - stroke_w - 2.0)), 0, w - 1)
+    let max_x = core.clamp_i(int(math.ceil(cx + rx + stroke_w + 2.0)), 0, w - 1)
+    let min_y = core.clamp_i(int(math.floor(cy - ry - stroke_w - 2.0)), 0, h - 1)
+    let max_y = core.clamp_i(int(math.ceil(cy + ry + stroke_w + 2.0)), 0, h - 1)
+    let inv_r = 1.0 / math.min(rx, ry)
+    for py in min_y..(max_y + 1):
+        for px in min_x..(max_x + 1):
+            let nx = (px - cx) / rx
+            let ny = (py - cy) / ry
+            let nd = math.hypot(nx, ny)
+            let d_px = (nd - 1.0) / inv_r
+            let cov = 0.0
+            if filled:
+                cov = core.clamp_f(0.5 - d_px, 0.0, 1.0)
+            else:
+                cov = core.clamp_f(stroke_w * 0.5 + 0.5 - math.abs(d_px), 0.0, 1.0)
+            if cov > 0.0:
+                draw_pixel_blend(img, px, py, rgba, cov)
+
+pub fn draw_arc(img: map, cx: f64, cy: f64, radius: f64, start_deg: f64, end_deg: f64, rgba: list, width: f64):
+    let segs = core.clamp_i(int(math.abs(end_deg - start_deg) / 3.0), 8, 128)
+    let pts = []
+    for i in 0..(segs + 1):
+        let ang = math.rad(start_deg + (end_deg - start_deg) * i / (segs * 1.0))
+        pts.push([cx + math.cos(ang) * radius, cy + math.sin(ang) * radius])
+    draw_polyline(img, pts, rgba, width, false)
+
+pub fn draw_pie(img: map, cx: f64, cy: f64, radius: f64, start_deg: f64, end_deg: f64, rgba: list):
+    let segs = core.clamp_i(int(math.abs(end_deg - start_deg) / 3.0), 8, 128)
+    let pts = [[cx, cy]]
+    for i in 0..(segs + 1):
+        let ang = math.rad(start_deg + (end_deg - start_deg) * i / (segs * 1.0))
+        pts.push([cx + math.cos(ang) * radius, cy + math.sin(ang) * radius])
+    draw_polygon(img, pts, rgba, true, 1.0)
+
+fn point_in_poly(px: f64, py: f64, pts: list) -> bool:
+    let n = len(pts)
+    let inside = false
+    let j = n - 1
+    for i in 0..n:
+        let xi = core.to_f64(pts[i][0])
+        let yi = core.to_f64(pts[i][1])
+        let xj = core.to_f64(pts[j][0])
+        let yj = core.to_f64(pts[j][1])
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi + 0.0000001) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+pub fn draw_polygon(img: map, pts: list, rgba: list, filled: bool, stroke_w: f64):
+    if len(pts) < 3:
+        return
+    if not filled:
+        draw_polyline(img, pts, rgba, stroke_w, true)
+        return
+    let min_x = core.to_f64(pts[0][0])
+    let max_x = min_x
+    let min_y = core.to_f64(pts[0][1])
+    let max_y = min_y
+    for p in pts:
+        let x = core.to_f64(p[0])
+        let y = core.to_f64(p[1])
+        if x < min_x:
+            min_x = x
+        if x > max_x:
+            max_x = x
+        if y < min_y:
+            min_y = y
+        if y > max_y:
+            max_y = y
+    let x0 = core.clamp_i(int(math.floor(min_x)), 0, int(img["width"]) - 1)
+    let x1 = core.clamp_i(int(math.ceil(max_x)), 0, int(img["width"]) - 1)
+    let y0 = core.clamp_i(int(math.floor(min_y)), 0, int(img["height"]) - 1)
+    let y1 = core.clamp_i(int(math.ceil(max_y)), 0, int(img["height"]) - 1)
+    for y in y0..(y1 + 1):
+        for x in x0..(x1 + 1):
+            if point_in_poly(x * 1.0 + 0.5, y * 1.0 + 0.5, pts):
+                draw_pixel_blend(img, x, y, rgba, 1.0)
+
+pub fn draw_triangle(img: map, p0: list, p1: list, p2: list, rgba: list, filled: bool, stroke_w: f64):
+    draw_polygon(img, [p0, p1, p2], rgba, filled, stroke_w)
+
+pub fn draw_star(img: map, cx: f64, cy: f64, r_outer: f64, r_inner: f64, points_n: i64, rgba: list, filled: bool, stroke_w: f64):
+    let n = points_n
+    if n < 3:
+        n = 5
+    let pts = []
+    let total = n * 2
+    let p = math.pi()
+    for i in 0..total:
+        let ang = -p * 0.5 + (p * i) / (n * 1.0)
+        let rad = r_outer
+        if (i % 2) == 1:
+            rad = r_inner
+        pts.push([cx + math.cos(ang) * rad, cy + math.sin(ang) * rad])
+    draw_polygon(img, pts, rgba, filled, stroke_w)
+
+pub fn draw_quad_bezier(img: map, p0: list, p1: list, p2: list, rgba: list, width: f64, steps: i64):
+    let n = core.clamp_i(steps, 8, 256)
+    let pts = []
+    for i in 0..(n + 1):
+        let t = (i * 1.0) / (n * 1.0)
+        let u = 1.0 - t
+        let x = u * u * core.to_f64(p0[0]) + 2.0 * u * t * core.to_f64(p1[0]) + t * t * core.to_f64(p2[0])
+        let y = u * u * core.to_f64(p0[1]) + 2.0 * u * t * core.to_f64(p1[1]) + t * t * core.to_f64(p2[1])
+        pts.push([x, y])
+    draw_polyline(img, pts, rgba, width, false)
+
+pub fn draw_cubic_bezier(img: map, p0: list, p1: list, p2: list, p3: list, rgba: list, width: f64, steps: i64):
+    let n = core.clamp_i(steps, 8, 256)
+    let pts = []
+    for i in 0..(n + 1):
+        let t = (i * 1.0) / (n * 1.0)
+        let u = 1.0 - t
+        let x = u * u * u * core.to_f64(p0[0]) + 3.0 * u * u * t * core.to_f64(p1[0]) + 3.0 * u * t * t * core.to_f64(p2[0]) + t * t * t * core.to_f64(p3[0])
+        let y = u * u * u * core.to_f64(p0[1]) + 3.0 * u * u * t * core.to_f64(p1[1]) + 3.0 * u * t * t * core.to_f64(p2[1]) + t * t * t * core.to_f64(p3[1])
+        pts.push([x, y])
+    draw_polyline(img, pts, rgba, width, false)
+
+pub fn draw_flood_fill(img: map, sx: i64, sy: i64, fill_rgba: list, tolerance: i64):
+    let w = int(img["width"])
+    let h = int(img["height"])
+    if sx < 0 or sy < 0 or sx >= w or sy >= h:
+        return
+    let target = core.get_pixel(img, sx, sy)
+    let visited = {}
+    let stack = [[sx, sy]]
+    while len(stack) > 0:
+        let p = stack.pop()
+        let x = p[0]
+        let y = p[1]
+        if x < 0 or y < 0 or x >= w or y >= h:
+            continue
+        let k = str(y * w + x)
+        if visited.has(k):
+            continue
+        let cur = core.get_pixel(img, x, y)
+        if math.abs(cur[0] - target[0]) > tolerance or math.abs(cur[1] - target[1]) > tolerance or math.abs(cur[2] - target[2]) > tolerance:
+            continue
+        visited[k] = true
+        core.set_pixel(img, x, y, fill_rgba)
+        stack.push([x + 1, y])
+        stack.push([x - 1, y])
+        stack.push([x, y + 1])
+        stack.push([x, y - 1])

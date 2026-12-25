@@ -1,0 +1,29 @@
+import lumen_image as li
+
+fn main():
+    # Generate a procedural game/web asset pack: icons, sprite sheet, animated GIF, PNG/JPEG
+    let f0 = li.img_new(24, 24, [15, 23, 42, 255])
+    li.draw_star(f0, 12.0, 12.0, 9.0, 4.0, 5, [250, 204, 21, 255], true, 1.0)
+
+    let f1 = li.img_new(24, 24, [15, 23, 42, 255])
+    li.draw_star(f1, 12.0, 12.0, 10.0, 5.0, 5, [56, 189, 248, 255], true, 1.0)
+
+    let f2 = li.img_new(24, 24, [15, 23, 42, 255])
+    li.draw_circle(f2, 12.0, 12.0, 8.0, [52, 211, 153, 255], true, 1.0)
+
+    let fav_ico = li.generate_favicon_ico(f0, [16, 24, 32])
+    let icns = li.icns_encode([li.resize(f0, 16, 16, "bicubic"), li.resize(f0, 32, 32, "bicubic")])
+    let sheet = li.make_sprite_sheet([f0, f1, f2], 3, 2)
+    let anim = li.anim_new(24, 24, 0)
+    li.anim_add_frame(anim, f0, 120, 2)
+    li.anim_add_frame(anim, f1, 120, 2)
+    li.anim_add_frame(anim, f2, 120, 2)
+    let gif = li.gif_encode_frames(anim["frames"], 0)
+    let atlas = li.pack_atlas({"star_gold": f0, "star_sky": f1, "gem": f2}, 64, 2)
+
+    print("asset_pipeline OK")
+    print("  favicon.ico: " + str(len(fav_ico)) + " B (3 sizes)")
+    print("  app.icns:    " + str(len(icns)) + " B (2 entries)")
+    print("  sheet.png:   " + str(len(li.png_encode(sheet["image"]))) + " B")
+    print("  pulse.gif:   " + str(len(gif)) + " B (" + str(li.anim_total_duration_ms(anim)) + " ms loop)")
+    print("  atlas keys:  " + str(len(atlas["rects"].keys())))

@@ -1,0 +1,446 @@
+# Pure-Lumen PNG & APNG codec using stdlib compress.zlib_* and crypto.crc32.
+# Supports color types 0/2/3/4/6, 8 & 16-bit, PLTE+tRNS, all 5 scanline filters,
+# Adam7 interlaced decoding, pHYs DPI, tEXt metadata, eXIf chunk, and APNG acTL/fcTL/fdAT.
+
+import bytes
+import compress
+import crypto
+import math
+import .core
+
+fn png_chunk(ctype: str, data: list) -> list:
+    let out = []
+    core.push_u32_be(out, len(data))
+    let body = bytes.from_str(ctype)
+    for b in data:
+        body.push(b & 255)
+    let crc = crypto.crc32(body)
+    for b in body:
+        out.push(b & 255)
+    core.push_u32_be(out, crc)
+    return out
+
+fn paeth(a: i64, b: i64, c: i64) -> i64:
+    let p = a + b - c
+    let pa = math.abs(p - a)
+    let pb = math.abs(p - b)
+    let pc = math.abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+fn unfilter_scanlines(raw: list, w: i64, h: i64, bpp: i64) -> list:
+    let stride = w * bpp
+    let out = []
+    for _ in 0..(h * stride):
+        out.push(0)
+    let pos = 0
+    for y in 0..h:
+        if pos >= len(raw):
+            raise "lumen_image: truncated PNG scanline data"
+        let flt = raw[pos] & 255
+        pos = pos + 1
+        let row_off = y * stride
+        for i in 0..stride:
+            let x = raw[pos + i] & 255
+            let a = 0
+            if i >= bpp:
+                a = out[row_off + i - bpp]
+            let b = 0
+            if y > 0:
+                b = out[row_off - stride + i]
+            let c = 0
+            if y > 0 and i >= bpp:
+                c = out[row_off - stride + i - bpp]
+            let v = x
+            if flt == 1:
+                v = (x + a) & 255
+            elif flt == 2:
+                v = (x + b) & 255
+            elif flt == 3:
+                v = (x + ((a + b) / 2)) & 255
+            elif flt == 4:
+                v = (x + paeth(a, b, c)) & 255
+            out[row_off + i] = v
+        pos = pos + stride
+    return out
+
+fn samples_to_rgba(raw: list, w: i64, h: i64, ctype: i64, bit_depth: i64, plte: list, trns: list) -> list:
+    let n = w * h
+    let out = []
+    let step = 1
+    if bit_depth == 16:
+        step = 2
+    let ch = 1
+    if ctype == 2:
+        ch = 3
+    elif ctype == 4:
+        ch = 2
+    elif ctype == 6:
+        ch = 4
+    let bpp = ch * step
+    for i in 0..n:
+        let o = i * bpp
+        if ctype == 6:
+            out.push(raw[o])
+            out.push(raw[o + step])
+            out.push(raw[o + step * 2])
+            out.push(raw[o + step * 3])
+        elif ctype == 2:
+            out.push(raw[o])
+            out.push(raw[o + step])
+            out.push(raw[o + step * 2])
+            out.push(255)
+        elif ctype == 4:
+            let g = raw[o]
+            out.push(g)
+            out.push(g)
+            out.push(g)
+            out.push(raw[o + step])
+        elif ctype == 0:
+            let g = raw[o]
+            out.push(g)
+            out.push(g)
+            out.push(g)
+            out.push(255)
+        elif ctype == 3:
+            let idx = raw[i] & 255
+            if idx * 3 + 2 < len(plte):
+                out.push(plte[idx * 3])
+                out.push(plte[idx * 3 + 1])
+                out.push(plte[idx * 3 + 2])
+            else:
+                out.push(0)
+                out.push(0)
+                out.push(0)
+            if idx < len(trns):
+                out.push(trns[idx])
+            else:
+                out.push(255)
+    return out
+
+fn decode_adam7(zdata: list, w: i64, h: i64, ctype: i64, bit_depth: i64, plte: list, trns: list) -> list:
+    let x_starts = [0, 4, 0, 2, 0, 1, 0]
+    let y_starts = [0, 0, 4, 0, 2, 0, 1]
+    let x_steps = [8, 8, 4, 4, 2, 2, 1]
+    let y_steps = [8, 8, 8, 4, 4, 2, 2]
+    let step = 1
+    if bit_depth == 16:
+        step = 2
+    let ch = 1
+    if ctype == 2:
+        ch = 3
+    elif ctype == 4:
+        ch = 2
+    elif ctype == 6:
+        ch = 4
+    let bpp = ch * step
+    let final_px = []
+    for _ in 0..(w * h * 4):
+        final_px.push(0)
+    let pos = 0
+    for p in 0..7:
+        let xs = x_starts[p]
+        let ys = y_starts[p]
+        let xstep = x_steps[p]
+        let ystep = y_steps[p]
+        if xs >= w or ys >= h:
+            continue
+        let pw = (w - xs + xstep - 1) / xstep
+        let ph = (h - ys + ystep - 1) / ystep
+        let pass_len = ph * (1 + pw * bpp)
+        let slice = []
+        for i in 0..pass_len:
+            slice.push(zdata[pos + i])
+        pos = pos + pass_len
+        let unf = unfilter_scanlines(slice, pw, ph, bpp)
+        let prgba = samples_to_rgba(unf, pw, ph, ctype, bit_depth, plte, trns)
+        for py in 0..ph:
+            for px_i in 0..pw:
+                let dx = xs + px_i * xstep
+                let dy = ys + py * ystep
+                let so = (py * pw + px_i) * 4
+                let doff = (dy * w + dx) * 4
+                final_px[doff] = prgba[so]
+                final_px[doff + 1] = prgba[so + 1]
+                final_px[doff + 2] = prgba[so + 2]
+                final_px[doff + 3] = prgba[so + 3]
+    return final_px
+
+fn unpack_idat(idat: list, w: i64, h: i64, ctype: i64, bit_depth: i64, interlace: i64, plte: list, trns: list) -> list:
+    let raw = compress.zlib_decompress(idat)
+    if interlace == 1:
+        return decode_adam7(raw, w, h, ctype, bit_depth, plte, trns)
+    let step = 1
+    if bit_depth == 16:
+        step = 2
+    let ch = 1
+    if ctype == 2:
+        ch = 3
+    elif ctype == 4:
+        ch = 2
+    elif ctype == 6:
+        ch = 4
+    let bpp = ch * step
+    if bit_depth < 8:
+        let expanded = []
+        let row_bytes = (w * bit_depth + 7) / 8
+        let pos = 0
+        for _ in 0..h:
+            pos = pos + 1
+            for x in 0..w:
+                let bi = x * bit_depth / 8
+                let shift = 8 - bit_depth - ((x * bit_depth) % 8)
+                let mask = (1 << bit_depth) - 1
+                let v = (raw[pos + bi] >> shift) & mask
+                if ctype == 0:
+                    v = (v * 255) / mask
+                expanded.push(v)
+            pos = pos + row_bytes
+        return samples_to_rgba(expanded, w, h, ctype, 8, plte, trns)
+    let unf = unfilter_scanlines(raw, w, h, bpp)
+    return samples_to_rgba(unf, w, h, ctype, bit_depth, plte, trns)
+
+pub fn png_decode(data: list, limits_opt: map?) -> map:
+    if len(data) < 33:
+        raise "lumen_image: truncated PNG data"
+    let sig = [137, 80, 78, 71, 13, 10, 26, 10]
+    for i in 0..8:
+        if (data[i] & 255) != sig[i]:
+            raise "lumen_image: invalid PNG signature"
+    let pos = 8
+    let w = 0
+    let h = 0
+    let bit_depth = 8
+    let ctype = 6
+    let interlace = 0
+    let idat = []
+    let plte = []
+    let trns = []
+    let meta = {}
+    let dpi_x = 72
+    let dpi_y = 72
+    let exif_raw = []
+
+    while pos + 8 <= len(data):
+        let clen = core.read_u32_be(data, pos)
+        if clen < 0 or pos + 12 + clen > len(data):
+            raise "lumen_image: truncated PNG chunk"
+        let ct_bytes = [data[pos + 4] & 255, data[pos + 5] & 255, data[pos + 6] & 255, data[pos + 7] & 255]
+        let cname = bytes.to_str(ct_bytes)
+        let dstart = pos + 8
+        if cname == "IHDR":
+            w = core.read_u32_be(data, dstart)
+            h = core.read_u32_be(data, dstart + 4)
+            core.validate_dims(w, h, limits_opt)
+            bit_depth = data[dstart + 8] & 255
+            ctype = data[dstart + 9] & 255
+            interlace = data[dstart + 12] & 255
+        elif cname == "PLTE":
+            for i in 0..clen:
+                plte.push(data[dstart + i] & 255)
+        elif cname == "tRNS":
+            for i in 0..clen:
+                trns.push(data[dstart + i] & 255)
+        elif cname == "IDAT":
+            for i in 0..clen:
+                idat.push(data[dstart + i] & 255)
+        elif cname == "pHYs" and clen >= 9:
+            let ppm_x = core.read_u32_be(data, dstart)
+            let ppm_y = core.read_u32_be(data, dstart + 4)
+            if (data[dstart + 8] & 255) == 1:
+                dpi_x = int(math.round(ppm_x * 0.0254))
+                dpi_y = int(math.round(ppm_y * 0.0254))
+        elif cname == "tEXt":
+            let tbytes = []
+            for i in 0..clen:
+                tbytes.push(data[dstart + i] & 255)
+            let nul = -1
+            for i in 0..len(tbytes):
+                if tbytes[i] == 0:
+                    nul = i
+                    break
+            if nul > 0:
+                let kb = []
+                let vb = []
+                for i in 0..nul:
+                    kb.push(tbytes[i])
+                for i in (nul + 1)..len(tbytes):
+                    vb.push(tbytes[i])
+                meta[bytes.to_str(kb)] = bytes.to_str(vb)
+        elif cname == "eXIf":
+            for i in 0..clen:
+                exif_raw.push(data[dstart + i] & 255)
+        elif cname == "IEND":
+            break
+        pos = pos + 12 + clen
+
+    if w <= 0 or h <= 0 or len(idat) == 0:
+        raise "lumen_image: invalid PNG missing IHDR or IDAT"
+    let rgba = unpack_idat(idat, w, h, ctype, bit_depth, interlace, plte, trns)
+    let im = core.img_from_rgba(w, h, rgba)
+    im["format"] = "png"
+    im["dpi_x"] = dpi_x
+    im["dpi_y"] = dpi_y
+    im["meta"] = meta
+    if len(exif_raw) > 0:
+        im["meta"]["exif_raw"] = exif_raw
+    return im
+
+fn encode_scanlines_paeth(rgba: list, w: i64, h: i64) -> list:
+    let stride = w * 4
+    let raw = []
+    for y in 0..h:
+        raw.push(1) # Sub filter (fast & compresses well)
+        let row_off = y * stride
+        for i in 0..stride:
+            let cur = rgba[row_off + i] & 255
+            let left = 0
+            if i >= 4:
+                left = rgba[row_off + i - 4] & 255
+            raw.push((cur - left) & 255)
+    return compress.zlib_compress(raw)
+
+pub fn png_encode(img: map) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ihdr = []
+    core.push_u32_be(ihdr, w)
+    core.push_u32_be(ihdr, h)
+    ihdr.push(8)
+    ihdr.push(6) # RGBA
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    for b in png_chunk("IHDR", ihdr):
+        out.push(b)
+    if int(img["dpi_x"]) != 72 or int(img["dpi_y"]) != 72:
+        let phys = []
+        core.push_u32_be(phys, int(math.round(int(img["dpi_x"]) / 0.0254)))
+        core.push_u32_be(phys, int(math.round(int(img["dpi_y"]) / 0.0254)))
+        phys.push(1)
+        for b in png_chunk("pHYs", phys):
+            out.push(b)
+    for k in img["meta"].keys():
+        if k != "exif_raw":
+            let tb = bytes.from_str(str(k))
+            tb.push(0)
+            for b in bytes.from_str(str(img["meta"][k])):
+                tb.push(b)
+            for b in png_chunk("tEXt", tb):
+                out.push(b)
+    let idat = encode_scanlines_paeth(img["pixels"], w, h)
+    for b in png_chunk("IDAT", idat):
+        out.push(b)
+    for b in png_chunk("IEND", []):
+        out.push(b)
+    return out
+
+# --- Animated PNG (APNG) ---
+pub fn apng_encode_frames(frames: list, loop_count: i64) -> list:
+    if len(frames) == 0:
+        raise "lumen_image: APNG requires at least one frame"
+    let first = frames[0]["image"]
+    let w = int(first["width"])
+    let h = int(first["height"])
+    let out = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ihdr = []
+    core.push_u32_be(ihdr, w)
+    core.push_u32_be(ihdr, h)
+    ihdr.push(8)
+    ihdr.push(6)
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    for b in png_chunk("IHDR", ihdr):
+        out.push(b)
+    let actl = []
+    core.push_u32_be(actl, len(frames))
+    core.push_u32_be(actl, loop_count)
+    for b in png_chunk("acTL", actl):
+        out.push(b)
+    let seq = 0
+    for fi in 0..len(frames):
+        let fr = frames[fi]
+        let fim = fr["image"]
+        let delay_ms = int(fr.get("delay_ms", 100))
+        let fctl = []
+        core.push_u32_be(fctl, seq)
+        seq = seq + 1
+        core.push_u32_be(fctl, w)
+        core.push_u32_be(fctl, h)
+        core.push_u32_be(fctl, 0)
+        core.push_u32_be(fctl, 0)
+        core.push_u16_be(fctl, delay_ms)
+        core.push_u16_be(fctl, 1000)
+        fctl.push(0)
+        fctl.push(0)
+        for b in png_chunk("fcTL", fctl):
+            out.push(b)
+        let zdata = encode_scanlines_paeth(fim["pixels"], w, h)
+        if fi == 0:
+            for b in png_chunk("IDAT", zdata):
+                out.push(b)
+        else:
+            let fdat = []
+            core.push_u32_be(fdat, seq)
+            seq = seq + 1
+            for b in zdata:
+                fdat.push(b)
+            for b in png_chunk("fdAT", fdat):
+                out.push(b)
+    for b in png_chunk("IEND", []):
+        out.push(b)
+    return out
+
+pub fn apng_decode_frames(data: list, limits_opt: map?) -> list:
+    if len(data) < 33:
+        raise "lumen_image: truncated APNG data"
+    let pos = 8
+    let w = 0
+    let h = 0
+    let ctype = 6
+    let bit_depth = 8
+    let frames = []
+    let cur_delay = 100
+    let cur_z = []
+    let has_cur = false
+    while pos + 8 <= len(data):
+        let clen = core.read_u32_be(data, pos)
+        if clen < 0 or pos + 12 + clen > len(data):
+            break
+        let cname = bytes.to_str([data[pos + 4] & 255, data[pos + 5] & 255, data[pos + 6] & 255, data[pos + 7] & 255])
+        let ds = pos + 8
+        if cname == "IHDR":
+            w = core.read_u32_be(data, ds)
+            h = core.read_u32_be(data, ds + 4)
+            core.validate_dims(w, h, limits_opt)
+            bit_depth = data[ds + 8] & 255
+            ctype = data[ds + 9] & 255
+        elif cname == "fcTL" and clen >= 26:
+            if has_cur and len(cur_z) > 0:
+                let px = unpack_idat(cur_z, w, h, ctype, bit_depth, 0, [], [])
+                frames.push({"image": core.img_from_rgba(w, h, px), "delay_ms": cur_delay})
+                cur_z = []
+            let num = core.read_u16_be(data, ds + 20)
+            let den = core.read_u16_be(data, ds + 22)
+            if den <= 0:
+                den = 100
+            cur_delay = (num * 1000) / den
+            has_cur = true
+        elif cname == "IDAT":
+            for i in 0..clen:
+                cur_z.push(data[ds + i] & 255)
+        elif cname == "fdAT" and clen >= 4:
+            for i in 4..clen:
+                cur_z.push(data[ds + i] & 255)
+        elif cname == "IEND":
+            break
+        pos = pos + 12 + clen
+    if len(cur_z) > 0:
+        let px = unpack_idat(cur_z, w, h, ctype, bit_depth, 0, [], [])
+        frames.push({"image": core.img_from_rgba(w, h, px), "delay_ms": cur_delay})
+    return frames

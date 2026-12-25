@@ -1,0 +1,197 @@
+import lumen_image as li
+
+fn make_test_img() -> map:
+    let im = li.img_gradient_linear(32, 24, [240, 40, 60, 255], [30, 120, 230, 255], true)
+    li.draw_rect(im, 4, 4, 10, 8, [255, 220, 30, 255], true, 1.0)
+    li.draw_circle(im, 22.0, 14.0, 5.0, [20, 220, 100, 255], true, 1.0)
+    return im
+
+@test
+fn test_png_and_apng_roundtrip():
+    let im = make_test_img()
+    li.meta_set(im, "Author", "Neon")
+    let raw = li.png_encode(im)
+    assert(li.detect_format(raw) == "png")
+    let dec = li.png_decode(raw, nil)
+    assert(dec["width"] == 32)
+    assert(dec["height"] == 24)
+    assert(li.images_equal(im, dec))
+
+    # APNG 2-frame animation
+    let f1 = li.img_new(16, 16, [255, 0, 0, 255])
+    let f2 = li.img_new(16, 16, [0, 0, 255, 255])
+    let apng = li.apng_encode_frames([{"image": f1, "delay_ms": 80}, {"image": f2, "delay_ms": 120}], 0)
+    let afrs = li.apng_decode_frames(apng, nil)
+    assert(len(afrs) == 2)
+    assert(li.images_equal(f1, afrs[0]["image"]))
+    assert(li.images_equal(f2, afrs[1]["image"]))
+
+@test
+fn test_jpeg_encode_decode_quality_and_psnr():
+    let im = li.img_gradient_linear(32, 32, [20, 40, 180, 255], [220, 180, 40, 255], true)
+    let j_hi = li.jpeg_encode(im, 92)
+    let j_lo = li.jpeg_encode(im, 20)
+    assert(li.detect_format(j_hi) == "jpeg")
+    let dec_hi = li.jpeg_decode(j_hi, nil)
+    let dec_lo = li.jpeg_decode(j_lo, nil)
+    assert(dec_hi["width"] == 32)
+    assert(dec_hi["height"] == 32)
+    let p_hi = li.psnr(im, dec_hi)
+    let p_lo = li.psnr(im, dec_lo)
+    assert(p_hi > 25.0)
+    assert(p_hi > p_lo)
+
+@test
+fn test_bmp_tga_pnm_qoi_hdr_roundtrip():
+    let im = make_test_img()
+    let bmp = li.bmp_encode(im)
+    assert(li.detect_format(bmp) == "bmp")
+    assert(li.images_equal(im, li.bmp_decode(bmp, nil)))
+
+    let tga_rle = li.tga_encode(im, true)
+    assert(li.images_equal(im, li.tga_decode(tga_rle, nil)))
+    let tga_raw = li.tga_encode(im, false)
+    assert(li.images_equal(im, li.tga_decode(tga_raw, nil)))
+
+    for magic in ["P6", "P7"]:
+        let pnm = li.pnm_encode(im, magic)
+        assert(li.detect_format(pnm) == "pnm")
+        assert(li.images_equal(im, li.pnm_decode(pnm, nil)))
+
+    let gray_im = li.grayscale(im)
+    let p5 = li.pnm_encode(gray_im, "P5")
+    let dec_p5 = li.pnm_decode(p5, nil)
+    assert(li.psnr(gray_im, dec_p5) > 40.0)
+
+    let qoi = li.qoi_encode(im)
+    assert(li.detect_format(qoi) == "qoi")
+    assert(li.images_equal(im, li.qoi_decode(qoi, nil)))
+
+    let hdr_raw = li.hdr_encode(im)
+    assert(li.detect_format(hdr_raw) == "hdr")
+    let hdr_dec = li.hdr_decode(hdr_raw, nil)
+    assert(hdr_dec["width"] == 32)
+    assert(hdr_dec["height"] == 24)
+    assert(hdr_dec["hdr_pixels"] != nil)
+
+@test
+fn test_gif89a_animated_ico_cur_icns_tiff_xbm_xpm():
+    let f1 = li.img_new(16, 16, [255, 0, 0, 255])
+    let f2 = li.img_new(16, 16, [0, 255, 0, 255])
+    li.draw_rect(f2, 4, 4, 8, 8, [0, 0, 255, 255], true, 1.0)
+    let gif = li.gif_encode_frames([{"image": f1, "delay_ms": 60}, {"image": f2, "delay_ms": 90}], 0)
+    assert(li.detect_format(gif) == "gif")
+    let gfrs = li.gif_decode_frames(gif, nil)
+    assert(len(gfrs) == 2)
+    assert(li.psnr(f1, gfrs[0]["image"]) > 35.0)
+    assert(li.psnr(f2, gfrs[1]["image"]) > 30.0)
+
+    let ico = li.ico_encode([f1, f2])
+    assert(li.detect_format(ico) == "ico")
+    let ico_imgs = li.ico_decode(ico, nil)
+    assert(len(ico_imgs) == 2)
+    assert(li.images_equal(f1, ico_imgs[0]))
+
+    let cur = li.cur_encode(f1, 4, 4)
+    assert(li.detect_format(cur) == "cur")
+    assert(len(li.ico_decode(cur, nil)) == 1)
+
+    let icns = li.icns_encode([f1])
+    assert(li.detect_format(icns) == "icns")
+    let icns_imgs = li.icns_decode(icns, nil)
+    assert(len(icns_imgs) == 1)
+    assert(li.images_equal(f1, icns_imgs[0]))
+
+    let tiff = li.tiff_encode_pages([f1, f2])
+    assert(li.detect_format(tiff) == "tiff")
+    let tpages = li.tiff_decode_pages(tiff, nil)
+    assert(len(tpages) == 2)
+    assert(li.images_equal(f1, tpages[0]))
+    assert(li.images_equal(f2, tpages[1]))
+
+    let bw = li.img_checkerboard(8, 8, 2, [0, 0, 0, 255], [255, 255, 255, 255])
+    let xbm = li.xbm_encode(bw, "chk")
+    assert(xbm.contains("#define chk_width 8"))
+    let xbm_dec = li.xbm_decode(xbm, nil)
+    assert(xbm_dec["width"] == 8)
+    assert(xbm_dec["height"] == 8)
+
+    let xpm = li.xpm_encode(bw, "chk")
+    assert(xpm.contains("XPM"))
+
+@test
+fn test_exif_metadata_xmp_auto_orient_gps_strip_and_registry():
+    let tags = {
+        "Make": "LumenCam",
+        "Model": "LC-100",
+        "Orientation": 6,
+        "Artist": "Neon",
+        "Copyright": "2026 Lumen",
+    }
+    let raw_exif = li.exif_encode(tags)
+    let parsed = li.exif_parse(raw_exif)
+    assert(parsed["Make"] == "LumenCam")
+    assert(parsed["Model"] == "LC-100")
+    assert(parsed["Orientation"] == 6)
+    assert(parsed["Artist"] == "Neon")
+
+    let im = li.img_new(10, 6, [100, 150, 200, 255])
+    im["exif"] = {"Orientation": 6, "GPSIFDPointer": 123, "Make": "LumenCam"}
+    let oriented = li.auto_orient(im)
+    assert(oriented["width"] == 6)
+    assert(oriented["height"] == 10)
+    assert(oriented["exif"]["Orientation"] == 1)
+
+    let clean = li.meta_strip_gps(im)
+    assert(not clean["exif"].has("GPSIFDPointer"))
+    assert(clean["exif"]["Make"] == "LumenCam")
+
+    let xmp = li.xmp_build({"title": "Sunset", "creator": "Neon & Co"})
+    let xp = li.xmp_parse(xmp)
+    assert(xp["dc:title"] == "Sunset")
+    assert(xp["dc:creator"] == "Neon & Co")
+
+    # Custom format registry hook
+    let reg = li.format_registry_new()
+    fn custom_dec(d: list, l: map?) -> map:
+        let _ = l
+        return li.img_new(2, 2, [d[0], d[1], d[2], 255])
+    fn custom_enc(img: map, o: map?) -> list:
+        let _ = img
+        let _ = o
+        return [11, 22, 33]
+    li.register_format(reg, "rawtest", custom_dec, custom_enc)
+    let enc = li.encode_bytes(im, "rawtest", nil, reg)
+    assert(len(enc) == 3)
+    let dec = li.decode_bytes(enc, "rawtest", nil, reg)
+    assert(li.get_pixel(dec, 0, 0)[0] == 11)
+
+@test
+fn test_hostile_input_guards_reject_bombs_and_truncated_data():
+    let rejected_dims = false
+    try:
+        li.validate_dims(999999, 999999, nil)
+    catch e:
+        rejected_dims = true
+    assert(rejected_dims)
+
+    let rejected_png = false
+    try:
+        li.png_decode([137, 80, 78, 71], nil)
+    catch e:
+        rejected_png = true
+    assert(rejected_png)
+
+    let rejected_qoi = false
+    try:
+        li.qoi_decode([1, 2, 3, 4], nil)
+    catch e:
+        rejected_qoi = true
+    assert(rejected_qoi)
+
+    let rejected_xxe = false
+    try:
+        li.xmp_parse("<!DOCTYPE foo [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]><x/>")
+    catch e:
+        rejected_xxe = true
+    assert(rejected_xxe)

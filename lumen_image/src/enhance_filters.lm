@@ -1,0 +1,739 @@
+# Image enhancements, spatial filters, edge detectors, artistic effects,
+# mathematical/bitwise pixel ops, morphological ops, and distance transform.
+
+import math
+import .core
+import .color
+
+# --- Enhancements ---
+pub fn brightness(img: map, factor: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        px[o] = core.clamp_u8(px[o] * factor)
+        px[o + 1] = core.clamp_u8(px[o + 1] * factor)
+        px[o + 2] = core.clamp_u8(px[o + 2] * factor)
+    return out
+
+pub fn contrast(img: map, factor: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        px[o] = core.clamp_u8((px[o] - 128.0) * factor + 128.0)
+        px[o + 1] = core.clamp_u8((px[o + 1] - 128.0) * factor + 128.0)
+        px[o + 2] = core.clamp_u8((px[o + 2] - 128.0) * factor + 128.0)
+    return out
+
+pub fn saturation(img: map, factor: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        let l = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]
+        px[o] = core.clamp_u8(l + (px[o] - l) * factor)
+        px[o + 1] = core.clamp_u8(l + (px[o + 1] - l) * factor)
+        px[o + 2] = core.clamp_u8(l + (px[o + 2] - l) * factor)
+    return out
+
+pub fn hue_shift(img: map, degrees: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        let hsv = color.rgb_to_hsv(px[o], px[o + 1], px[o + 2])
+        let rgb = color.hsv_to_rgb(hsv[0] + degrees, hsv[1], hsv[2])
+        px[o] = rgb[0]
+        px[o + 1] = rgb[1]
+        px[o + 2] = rgb[2]
+    return out
+
+pub fn exposure(img: map, ev: f64) -> map:
+    return brightness(img, math.pow(2.0, ev))
+
+pub fn gamma_correct(img: map, gamma: f64) -> map:
+    let inv = 1.0 / math.max(0.0001, gamma)
+    let lut = []
+    for i in 0..256:
+        lut.push(core.clamp_u8(math.pow(i / 255.0, inv) * 255.0))
+    return curves_lut(img, lut)
+
+pub fn vibrance(img: map, amount: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        let mx = math.max(px[o], math.max(px[o + 1], px[o + 2]))
+        let avg = (px[o] + px[o + 1] + px[o + 2]) / 3.0
+        let boost = (math.abs(mx - avg) * 2.0 / 255.0) * amount
+        px[o] = core.clamp_u8(px[o] + (mx - px[o]) * (-boost))
+        px[o + 1] = core.clamp_u8(px[o + 1] + (mx - px[o + 1]) * (-boost))
+        px[o + 2] = core.clamp_u8(px[o + 2] + (mx - px[o + 2]) * (-boost))
+    return out
+
+pub fn white_balance(img: map, r_gain: f64, g_gain: f64, b_gain: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        px[o] = core.clamp_u8(px[o] * r_gain)
+        px[o + 1] = core.clamp_u8(px[o + 1] * g_gain)
+        px[o + 2] = core.clamp_u8(px[o + 2] * b_gain)
+    return out
+
+pub fn levels(img: map, in_black: f64, in_white: f64, gamma: f64) -> map:
+    let span = math.max(1.0, in_white - in_black)
+    let inv_g = 1.0 / math.max(0.0001, gamma)
+    let lut = []
+    for i in 0..256:
+        let norm = core.clamp_f((i - in_black) / span, 0.0, 1.0)
+        lut.push(core.clamp_u8(math.pow(norm, inv_g) * 255.0))
+    return curves_lut(img, lut)
+
+pub fn curves_lut(img: map, lut256: list) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        px[o] = lut256[px[o] & 255]
+        px[o + 1] = lut256[px[o + 1] & 255]
+        px[o + 2] = lut256[px[o + 2] & 255]
+    return out
+
+pub fn auto_contrast(img: map) -> map:
+    let px = img["pixels"]
+    let n = int(img["width"]) * int(img["height"])
+    let mn = 255
+    let mx = 0
+    for i in 0..n:
+        let o = i * 4
+        let l = int(0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2])
+        if l < mn:
+            mn = l
+        if l > mx:
+            mx = l
+    if mx <= mn:
+        return core.img_clone(img)
+    return levels(img, mn * 1.0, mx * 1.0, 1.0)
+
+pub fn histogram_equalize(img: map) -> map:
+    let px = img["pixels"]
+    let n = int(img["width"]) * int(img["height"])
+    let hist = []
+    for _ in 0..256:
+        hist.push(0)
+    for i in 0..n:
+        let o = i * 4
+        let l = core.clamp_u8(0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2])
+        hist[l] = hist[l] + 1
+    let cdf = []
+    let acc = 0
+    let cdf_min = -1
+    for i in 0..256:
+        acc = acc + hist[i]
+        cdf.push(acc)
+        if cdf_min < 0 and acc > 0:
+            cdf_min = acc
+    let denom = math.max(1.0, (n - cdf_min) * 1.0)
+    let lut = []
+    for i in 0..256:
+        lut.push(core.clamp_u8(((cdf[i] - cdf_min) * 255.0) / denom))
+    return curves_lut(img, lut)
+
+pub fn invert(img: map) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        px[o] = 255 - px[o]
+        px[o + 1] = 255 - px[o + 1]
+        px[o + 2] = 255 - px[o + 2]
+    return out
+
+pub fn grayscale(img: map) -> map:
+    return color.convert_mode(img, "L")
+
+pub fn sepia(img: map) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        let r = px[o]
+        let g = px[o + 1]
+        let b = px[o + 2]
+        px[o] = core.clamp_u8(0.393 * r + 0.769 * g + 0.189 * b)
+        px[o + 1] = core.clamp_u8(0.349 * r + 0.686 * g + 0.168 * b)
+        px[o + 2] = core.clamp_u8(0.272 * r + 0.534 * g + 0.131 * b)
+    return out
+
+pub fn threshold(img: map, thresh: i64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        let l = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]
+        let v = 0
+        if l >= thresh:
+            v = 255
+        px[o] = v
+        px[o + 1] = v
+        px[o + 2] = v
+    return out
+
+pub fn adaptive_threshold(img: map, radius: i64, c_offset: f64) -> map:
+    let blurred = box_blur(grayscale(img), radius)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let sp = img["pixels"]
+    let bp = blurred["pixels"]
+    for i in 0..(w * h):
+        let o = i * 4
+        let l = 0.299 * sp[o] + 0.587 * sp[o + 1] + 0.114 * sp[o + 2]
+        let v = 0
+        if l >= bp[o] - c_offset:
+            v = 255
+        px[o] = v
+        px[o + 1] = v
+        px[o + 2] = v
+    return out
+
+pub fn posterize(img: map, levels_n: i64) -> map:
+    let lv = core.clamp_i(levels_n, 2, 256)
+    let step = 255.0 / ((lv - 1) * 1.0)
+    let lut = []
+    for i in 0..256:
+        let q = math.floor(i / step + 0.5)
+        lut.push(core.clamp_u8(q * step))
+    return curves_lut(img, lut)
+
+pub fn solarize(img: map, thresh: i64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    for i in 0..(int(out["width"]) * int(out["height"])):
+        let o = i * 4
+        for ch in 0..3:
+            if px[o + ch] >= thresh:
+                px[o + ch] = 255 - px[o + ch]
+    return out
+
+# --- Convolution, Blurs, Sharpening, Edge Detectors & Effects ---
+pub fn convolve(img: map, kernel: list, ksize: i64, divisor: f64, bias: f64) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    let rad = ksize / 2
+    let div = divisor
+    if math.abs(div) < 0.000001:
+        div = 1.0
+    for y in 0..h:
+        for x in 0..w:
+            let ar = 0.0
+            let ag = 0.0
+            let ab = 0.0
+            for ky in 0..ksize:
+                let sy = core.clamp_i(y + ky - rad, 0, h - 1)
+                for kx in 0..ksize:
+                    let sx = core.clamp_i(x + kx - rad, 0, w - 1)
+                    let wt = core.to_f64(kernel[ky * ksize + kx])
+                    let so = (sy * w + sx) * 4
+                    ar = ar + src[so] * wt
+                    ag = ag + src[so + 1] * wt
+                    ab = ab + src[so + 2] * wt
+            let doff = (y * w + x) * 4
+            dst[doff] = core.clamp_u8(ar / div + bias)
+            dst[doff + 1] = core.clamp_u8(ag / div + bias)
+            dst[doff + 2] = core.clamp_u8(ab / div + bias)
+    return out
+
+fn blur_1d(img: map, weights: list) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let rad = len(weights) / 2
+    let src = img["pixels"]
+    let tmp = []
+    for _ in 0..(w * h * 4):
+        tmp.push(0.0)
+    for y in 0..h:
+        for x in 0..w:
+            let a0 = 0.0
+            let a1 = 0.0
+            let a2 = 0.0
+            let a3 = 0.0
+            for k in 0..len(weights):
+                let sx = core.clamp_i(x + k - rad, 0, w - 1)
+                let wt = weights[k]
+                let so = (y * w + sx) * 4
+                a0 = a0 + src[so] * wt
+                a1 = a1 + src[so + 1] * wt
+                a2 = a2 + src[so + 2] * wt
+                a3 = a3 + src[so + 3] * wt
+            let o = (y * w + x) * 4
+            tmp[o] = a0
+            tmp[o + 1] = a1
+            tmp[o + 2] = a2
+            tmp[o + 3] = a3
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let a0 = 0.0
+            let a1 = 0.0
+            let a2 = 0.0
+            let a3 = 0.0
+            for k in 0..len(weights):
+                let sy = core.clamp_i(y + k - rad, 0, h - 1)
+                let wt = weights[k]
+                let to = (sy * w + x) * 4
+                a0 = a0 + tmp[to] * wt
+                a1 = a1 + tmp[to + 1] * wt
+                a2 = a2 + tmp[to + 2] * wt
+                a3 = a3 + tmp[to + 3] * wt
+            let doff = (y * w + x) * 4
+            dst[doff] = core.clamp_u8(a0)
+            dst[doff + 1] = core.clamp_u8(a1)
+            dst[doff + 2] = core.clamp_u8(a2)
+            dst[doff + 3] = core.clamp_u8(a3)
+    return out
+
+pub fn box_blur(img: map, radius: i64) -> map:
+    let r = core.clamp_i(radius, 1, 32)
+    let sz = r * 2 + 1
+    let w = 1.0 / (sz * 1.0)
+    let ws = []
+    for _ in 0..sz:
+        ws.push(w)
+    return blur_1d(img, ws)
+
+pub fn gaussian_blur(img: map, sigma: f64) -> map:
+    let s = math.max(0.25, sigma)
+    let r = core.clamp_i(int(math.ceil(s * 2.5)), 1, 24)
+    let ws = []
+    let sum = 0.0
+    for i in (-r)..(r + 1):
+        let v = math.exp(-(i * i * 1.0) / (2.0 * s * s))
+        ws.push(v)
+        sum = sum + v
+    let norm = []
+    for v in ws:
+        norm.push(v / sum)
+    return blur_1d(img, norm)
+
+pub fn motion_blur(img: map, length: i64) -> map:
+    let n = core.clamp_i(length, 2, 31)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    let half = n / 2
+    for y in 0..h:
+        for x in 0..w:
+            let ar = 0
+            let ag = 0
+            let ab = 0
+            for k in 0..n:
+                let sx = core.clamp_i(x + k - half, 0, w - 1)
+                let so = (y * w + sx) * 4
+                ar = ar + src[so]
+                ag = ag + src[so + 1]
+                ab = ab + src[so + 2]
+            let doff = (y * w + x) * 4
+            dst[doff] = ar / n
+            dst[doff + 1] = ag / n
+            dst[doff + 2] = ab / n
+    return out
+
+fn sort_ints(arr: list) -> list:
+    let out = []
+    for v in arr:
+        out.push(v)
+    let n = len(out)
+    for i in 0..n:
+        for j in 0..(n - i - 1):
+            if out[j] > out[j + 1]:
+                let t = out[j]
+                out[j] = out[j + 1]
+                out[j + 1] = t
+    return out
+
+pub fn median_filter(img: map, radius: i64) -> map:
+    let r = core.clamp_i(radius, 1, 3)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let rs = []
+            let gs = []
+            let bs = []
+            for dy in (-r)..(r + 1):
+                let sy = core.clamp_i(y + dy, 0, h - 1)
+                for dx in (-r)..(r + 1):
+                    let sx = core.clamp_i(x + dx, 0, w - 1)
+                    let so = (sy * w + sx) * 4
+                    rs.push(src[so])
+                    gs.push(src[so + 1])
+                    bs.push(src[so + 2])
+            let mid = len(rs) / 2
+            let doff = (y * w + x) * 4
+            dst[doff] = sort_ints(rs)[mid]
+            dst[doff + 1] = sort_ints(gs)[mid]
+            dst[doff + 2] = sort_ints(bs)[mid]
+    return out
+
+pub fn bilateral_filter(img: map, radius: i64, sigma_s: f64, sigma_r: f64) -> map:
+    let r = core.clamp_i(radius, 1, 4)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    let ds = 2.0 * sigma_s * sigma_s
+    let dr = 2.0 * sigma_r * sigma_r
+    for y in 0..h:
+        for x in 0..w:
+            let co = (y * w + x) * 4
+            let cr = src[co]
+            let cg = src[co + 1]
+            let cb = src[co + 2]
+            let ar = 0.0
+            let ag = 0.0
+            let ab = 0.0
+            let ws = 0.0
+            for dy in (-r)..(r + 1):
+                let sy = core.clamp_i(y + dy, 0, h - 1)
+                for dx in (-r)..(r + 1):
+                    let sx = core.clamp_i(x + dx, 0, w - 1)
+                    let so = (sy * w + sx) * 4
+                    let sr = src[so]
+                    let sg = src[so + 1]
+                    let sb = src[so + 2]
+                    let dist2 = (dx * dx + dy * dy) * 1.0
+                    let diff2 = ((sr - cr) * (sr - cr) + (sg - cg) * (sg - cg) + (sb - cb) * (sb - cb)) * 1.0
+                    let wt = math.exp(-dist2 / ds - diff2 / dr)
+                    ar = ar + sr * wt
+                    ag = ag + sg * wt
+                    ab = ab + sb * wt
+                    ws = ws + wt
+            dst[co] = core.clamp_u8(ar / ws)
+            dst[co + 1] = core.clamp_u8(ag / ws)
+            dst[co + 2] = core.clamp_u8(ab / ws)
+    return out
+
+pub fn sharpen(img: map) -> map:
+    return convolve(img, [0, -1, 0, -1, 5, -1, 0, -1, 0], 3, 1.0, 0.0)
+
+pub fn unsharp_mask(img: map, sigma: f64, amount: f64) -> map:
+    let bl = gaussian_blur(img, sigma)
+    let out = core.img_clone(img)
+    let sp = img["pixels"]
+    let bp = bl["pixels"]
+    let dp = out["pixels"]
+    for i in 0..(int(img["width"]) * int(img["height"])):
+        let o = i * 4
+        for ch in 0..3:
+            dp[o + ch] = core.clamp_u8(sp[o + ch] + (sp[o + ch] - bp[o + ch]) * amount)
+    return out
+
+fn gradient_edges(img: map, kx: list, ky: list) -> map:
+    let g = grayscale(img)
+    let w = int(g["width"])
+    let h = int(g["height"])
+    let src = g["pixels"]
+    let out = core.img_blank(w, h)
+    let dst = out["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let gx = 0.0
+            let gy = 0.0
+            for j in 0..3:
+                let sy = core.clamp_i(y + j - 1, 0, h - 1)
+                for i in 0..3:
+                    let sx = core.clamp_i(x + i - 1, 0, w - 1)
+                    let v = src[(sy * w + sx) * 4]
+                    let ki = j * 3 + i
+                    gx = gx + v * kx[ki]
+                    gy = gy + v * ky[ki]
+            let mag = core.clamp_u8(math.hypot(gx, gy))
+            let o = (y * w + x) * 4
+            dst[o] = mag
+            dst[o + 1] = mag
+            dst[o + 2] = mag
+            dst[o + 3] = 255
+    return out
+
+pub fn sobel_edges(img: map) -> map:
+    return gradient_edges(img, [-1, 0, 1, -2, 0, 2, -1, 0, 1], [-1, -2, -1, 0, 0, 0, 1, 2, 1])
+
+pub fn prewitt_edges(img: map) -> map:
+    return gradient_edges(img, [-1, 0, 1, -1, 0, 1, -1, 0, 1], [-1, -1, -1, 0, 0, 0, 1, 1, 1])
+
+pub fn scharr_edges(img: map) -> map:
+    return gradient_edges(img, [-3, 0, 3, -10, 0, 10, -3, 0, 3], [-3, -10, -3, 0, 0, 0, 3, 10, 3])
+
+pub fn laplacian_edges(img: map) -> map:
+    return convolve(grayscale(img), [0, -1, 0, -1, 4, -1, 0, -1, 0], 3, 1.0, 0.0)
+
+pub fn emboss(img: map) -> map:
+    return convolve(img, [-2, -1, 0, -1, 1, 1, 0, 1, 2], 3, 1.0, 128.0)
+
+pub fn pixelate(img: map, block_size: i64) -> map:
+    let bs = core.clamp_i(block_size, 2, 128)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_clone(img)
+    let by = 0
+    while by < h:
+        let bx = 0
+        while bx < w:
+            let ar = 0
+            let ag = 0
+            let ab = 0
+            let aa = 0
+            let cnt = 0
+            let ye = core.clamp_i(by + bs, 0, h)
+            let xe = core.clamp_i(bx + bs, 0, w)
+            for y in by..ye:
+                for x in bx..xe:
+                    let p = core.get_pixel(img, x, y)
+                    ar = ar + p[0]
+                    ag = ag + p[1]
+                    ab = ab + p[2]
+                    aa = aa + p[3]
+                    cnt = cnt + 1
+            let col = [ar / cnt, ag / cnt, ab / cnt, aa / cnt]
+            for y in by..ye:
+                for x in bx..xe:
+                    core.set_pixel(out, x, y, col)
+            bx = bx + bs
+        by = by + bs
+    return out
+
+pub fn vignette(img: map, strength: f64) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let cx = (w - 1) * 0.5
+    let cy = (h - 1) * 0.5
+    let max_d = math.max(1.0, math.hypot(cx, cy))
+    for y in 0..h:
+        for x in 0..w:
+            let d = math.hypot(x - cx, y - cy) / max_d
+            let f = core.clamp_f(1.0 - strength * d * d, 0.0, 1.0)
+            let o = (y * w + x) * 4
+            px[o] = core.clamp_u8(px[o] * f)
+            px[o + 1] = core.clamp_u8(px[o + 1] * f)
+            px[o + 2] = core.clamp_u8(px[o + 2] * f)
+    return out
+
+pub fn bloom(img: map, thresh: i64, sigma: f64, intensity: f64) -> map:
+    let bright = core.img_clone(img)
+    let bp = bright["pixels"]
+    let n = int(img["width"]) * int(img["height"])
+    for i in 0..n:
+        let o = i * 4
+        let l = 0.299 * bp[o] + 0.587 * bp[o + 1] + 0.114 * bp[o + 2]
+        if l < thresh:
+            bp[o] = 0
+            bp[o + 1] = 0
+            bp[o + 2] = 0
+    let glow = gaussian_blur(bright, sigma)
+    let out = core.img_clone(img)
+    let dp = out["pixels"]
+    let gp = glow["pixels"]
+    for i in 0..n:
+        let o = i * 4
+        for ch in 0..3:
+            dp[o + ch] = core.clamp_u8(dp[o + ch] + gp[o + ch] * intensity)
+    return out
+
+pub fn chromatic_aberration(img: map, shift_px: i64) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let rx = core.clamp_i(x - shift_px, 0, w - 1)
+            let bx = core.clamp_i(x + shift_px, 0, w - 1)
+            let o = (y * w + x) * 4
+            dst[o] = src[(y * w + rx) * 4]
+            dst[o + 2] = src[(y * w + bx) * 4 + 2]
+    return out
+
+pub fn film_grain(img: map, amount: i64, seed: i64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let st = (seed & 0x7FFFFFFF) + 1
+    let n = int(img["width"]) * int(img["height"])
+    for i in 0..n:
+        st = (st * 1103515245 + 12345) & 0x7FFFFFFF
+        let delta = (((st >> 16) & 255) - 128) * amount / 128
+        let o = i * 4
+        px[o] = core.clamp_u8(px[o] + delta)
+        px[o + 1] = core.clamp_u8(px[o + 1] + delta)
+        px[o + 2] = core.clamp_u8(px[o + 2] + delta)
+    return out
+
+pub fn apply_masked(img: map, filtered: map, mask_img: map) -> map:
+    let out = core.img_clone(img)
+    let sp = img["pixels"]
+    let fp = filtered["pixels"]
+    let mp = mask_img["pixels"]
+    let dp = out["pixels"]
+    let n = int(img["width"]) * int(img["height"])
+    for i in 0..n:
+        let o = i * 4
+        let t = mp[o] / 255.0
+        for ch in 0..3:
+            dp[o + ch] = core.clamp_u8(sp[o + ch] + (fp[o + ch] - sp[o + ch]) * t)
+    return out
+
+# --- Mathematical, Bitwise & Morphological Operations ---
+fn bin_op(a: map, b: map, op: str) -> map:
+    let w = int(a["width"])
+    let h = int(a["height"])
+    let out = core.img_blank(w, h)
+    let ap = a["pixels"]
+    let bp = b["pixels"]
+    let dp = out["pixels"]
+    for i in 0..(w * h):
+        let o = i * 4
+        for ch in 0..3:
+            let av = ap[o + ch]
+            let bv = bp[o + ch]
+            let rv = av
+            if op == "add":
+                rv = core.clamp_u8(av + bv)
+            elif op == "sub":
+                rv = core.clamp_u8(av - bv)
+            elif op == "mul":
+                rv = core.clamp_u8((av * bv) / 255.0)
+            elif op == "diff":
+                rv = int(math.abs(av - bv))
+            elif op == "min":
+                rv = core.clamp_i(av, 0, bv)
+            elif op == "max":
+                if bv > av:
+                    rv = bv
+            elif op == "and":
+                rv = av & bv
+            elif op == "or":
+                rv = av | bv
+            elif op == "xor":
+                rv = av ^ bv
+            dp[o + ch] = rv
+        dp[o + 3] = ap[o + 3]
+    return out
+
+pub fn img_add(a: map, b: map) -> map = bin_op(a, b, "add")
+pub fn img_sub(a: map, b: map) -> map = bin_op(a, b, "sub")
+pub fn img_mul(a: map, b: map) -> map = bin_op(a, b, "mul")
+pub fn img_abs_diff(a: map, b: map) -> map = bin_op(a, b, "diff")
+pub fn img_min(a: map, b: map) -> map = bin_op(a, b, "min")
+pub fn img_max(a: map, b: map) -> map = bin_op(a, b, "max")
+pub fn img_bitwise_and(a: map, b: map) -> map = bin_op(a, b, "and")
+pub fn img_bitwise_or(a: map, b: map) -> map = bin_op(a, b, "or")
+pub fn img_bitwise_xor(a: map, b: map) -> map = bin_op(a, b, "xor")
+pub fn img_bitwise_not(a: map) -> map = invert(a)
+
+pub fn img_blend_weighted(a: map, b: map, wa: f64, wb: f64) -> map:
+    let w = int(a["width"])
+    let h = int(a["height"])
+    let out = core.img_clone(a)
+    let ap = a["pixels"]
+    let bp = b["pixels"]
+    let dp = out["pixels"]
+    for i in 0..(w * h):
+        let o = i * 4
+        for ch in 0..3:
+            dp[o + ch] = core.clamp_u8(ap[o + ch] * wa + bp[o + ch] * wb)
+    return out
+
+fn morph_op(img: map, radius: i64, is_dilate: bool) -> map:
+    let r = core.clamp_i(radius, 1, 5)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_clone(img)
+    let dst = out["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let br = src[(y * w + x) * 4]
+            let bg = src[(y * w + x) * 4 + 1]
+            let bb = src[(y * w + x) * 4 + 2]
+            for dy in (-r)..(r + 1):
+                let sy = core.clamp_i(y + dy, 0, h - 1)
+                for dx in (-r)..(r + 1):
+                    let sx = core.clamp_i(x + dx, 0, w - 1)
+                    let so = (sy * w + sx) * 4
+                    if is_dilate:
+                        if src[so] > br:
+                            br = src[so]
+                        if src[so + 1] > bg:
+                            bg = src[so + 1]
+                        if src[so + 2] > bb:
+                            bb = src[so + 2]
+                    else:
+                        if src[so] < br:
+                            br = src[so]
+                        if src[so + 1] < bg:
+                            bg = src[so + 1]
+                        if src[so + 2] < bb:
+                            bb = src[so + 2]
+            let doff = (y * w + x) * 4
+            dst[doff] = br
+            dst[doff + 1] = bg
+            dst[doff + 2] = bb
+    return out
+
+pub fn morph_erode(img: map, radius: i64) -> map = morph_op(img, radius, false)
+pub fn morph_dilate(img: map, radius: i64) -> map = morph_op(img, radius, true)
+pub fn morph_open(img: map, radius: i64) -> map = morph_dilate(morph_erode(img, radius), radius)
+pub fn morph_close(img: map, radius: i64) -> map = morph_erode(morph_dilate(img, radius), radius)
+pub fn morph_gradient(img: map, radius: i64) -> map = img_sub(morph_dilate(img, radius), morph_erode(img, radius))
+
+pub fn distance_transform(img: map, thresh: i64) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let inf = (w + h) * 2.0
+    let dist = []
+    for y in 0..h:
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            let l = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]
+            if l >= thresh:
+                dist.push(inf)
+            else:
+                dist.push(0.0)
+    for y in 0..h:
+        for x in 0..w:
+            let i = y * w + x
+            let d = dist[i]
+            if y > 0:
+                d = math.min(d, dist[(y - 1) * w + x] + 1.0)
+            if x > 0:
+                d = math.min(d, dist[y * w + x - 1] + 1.0)
+            dist[i] = d
+    for ry in 0..h:
+        let y = h - 1 - ry
+        for rx in 0..w:
+            let x = w - 1 - rx
+            let i = y * w + x
+            let d = dist[i]
+            if y + 1 < h:
+                d = math.min(d, dist[(y + 1) * w + x] + 1.0)
+            if x + 1 < w:
+                d = math.min(d, dist[y * w + x + 1] + 1.0)
+            dist[i] = d
+    return dist

@@ -1,0 +1,412 @@
+# Image compositing, 18 blend modes + custom blend callback, alpha masking & feathering,
+# layer stacks, watermarks, stitching, collage generation, sprite sheets, and texture atlas packing.
+
+import math
+import .core
+import .color
+import .text
+
+fn lum_val(r: f64, g: f64, b: f64) -> f64:
+    return 0.3 * r + 0.59 * g + 0.11 * b
+
+fn clip_color(c: list) -> list:
+    let l = lum_val(c[0], c[1], c[2])
+    let n = math.min(c[0], math.min(c[1], c[2]))
+    let x = math.max(c[0], math.max(c[1], c[2]))
+    let r = c[0]
+    let g = c[1]
+    let b = c[2]
+    if n < 0.0:
+        let d = l - n
+        if d > 0.00001:
+            r = l + ((r - l) * l) / d
+            g = l + ((g - l) * l) / d
+            b = l + ((b - l) * l) / d
+    if x > 1.0:
+        let d = x - l
+        if d > 0.00001:
+            r = l + ((r - l) * (1.0 - l)) / d
+            g = l + ((g - l) * (1.0 - l)) / d
+            b = l + ((b - l) * (1.0 - l)) / d
+    return [core.clamp_f(r, 0.0, 1.0), core.clamp_f(g, 0.0, 1.0), core.clamp_f(b, 0.0, 1.0)]
+
+fn set_lum(c: list, target_l: f64) -> list:
+    let d = target_l - lum_val(c[0], c[1], c[2])
+    return clip_color([c[0] + d, c[1] + d, c[2] + d])
+
+fn sat_val(c: list) -> f64:
+    return math.max(c[0], math.max(c[1], c[2])) - math.min(c[0], math.min(c[1], c[2]))
+
+fn set_sat(c: list, s: f64) -> list:
+    let idx = [0, 1, 2]
+    let vals = [c[0], c[1], c[2]]
+    if vals[idx[0]] > vals[idx[1]]:
+        let t = idx[0]
+        idx[0] = idx[1]
+        idx[1] = t
+    if vals[idx[1]] > vals[idx[2]]:
+        let t = idx[1]
+        idx[1] = idx[2]
+        idx[2] = t
+    if vals[idx[0]] > vals[idx[1]]:
+        let t = idx[0]
+        idx[0] = idx[1]
+        idx[1] = t
+    let out = [0.0, 0.0, 0.0]
+    let span = vals[idx[2]] - vals[idx[0]]
+    if span > 0.00001:
+        out[idx[1]] = ((vals[idx[1]] - vals[idx[0]]) * s) / span
+        out[idx[2]] = s
+    out[idx[0]] = 0.0
+    return out
+
+fn blend_ch(mode: str, b: f64, s: f64) -> f64:
+    if mode == "normal":
+        return s
+    if mode == "multiply":
+        return b * s
+    if mode == "screen":
+        return 1.0 - (1.0 - b) * (1.0 - s)
+    if mode == "overlay":
+        if b < 0.5:
+            return 2.0 * b * s
+        return 1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+    if mode == "darken":
+        return math.min(b, s)
+    if mode == "lighten":
+        return math.max(b, s)
+    if mode == "color_dodge":
+        if b <= 0.0:
+            return 0.0
+        if s >= 1.0:
+            return 1.0
+        return math.min(1.0, b / (1.0 - s))
+    if mode == "color_burn":
+        if b >= 1.0:
+            return 1.0
+        if s <= 0.0:
+            return 0.0
+        return 1.0 - math.min(1.0, (1.0 - b) / s)
+    if mode == "hard_light":
+        if s < 0.5:
+            return 2.0 * b * s
+        return 1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+    if mode == "soft_light":
+        if s <= 0.5:
+            return b - (1.0 - 2.0 * s) * b * (1.0 - b)
+        let d = 0.0
+        if b <= 0.25:
+            d = ((16.0 * b - 12.0) * b + 4.0) * b
+        else:
+            d = math.sqrt(b)
+        return b + (2.0 * s - 1.0) * (d - b)
+    if mode == "difference":
+        return math.abs(b - s)
+    if mode == "exclusion":
+        return b + s - 2.0 * b * s
+    if mode == "add":
+        return math.min(1.0, b + s)
+    if mode == "subtract":
+        return math.max(0.0, b - s)
+    return s
+
+pub fn blend_rgb(mode: str, base_rgb: list, src_rgb: list, custom_fn) -> list:
+    let m = mode.lower()
+    let b = [core.clamp_f(base_rgb[0] / 255.0, 0.0, 1.0), core.clamp_f(base_rgb[1] / 255.0, 0.0, 1.0), core.clamp_f(base_rgb[2] / 255.0, 0.0, 1.0)]
+    let s = [core.clamp_f(src_rgb[0] / 255.0, 0.0, 1.0), core.clamp_f(src_rgb[1] / 255.0, 0.0, 1.0), core.clamp_f(src_rgb[2] / 255.0, 0.0, 1.0)]
+    if m == "custom" and custom_fn != nil:
+        return custom_fn(b, s)
+    if m == "hue":
+        return set_lum(set_sat(s, sat_val(b)), lum_val(b[0], b[1], b[2]))
+    if m == "saturation":
+        return set_lum(set_sat(b, sat_val(s)), lum_val(b[0], b[1], b[2]))
+    if m == "color":
+        return set_lum(s, lum_val(b[0], b[1], b[2]))
+    if m == "luminosity":
+        return set_lum(b, lum_val(s[0], s[1], s[2]))
+    return [blend_ch(m, b[0], s[0]), blend_ch(m, b[1], s[1]), blend_ch(m, b[2], s[2])]
+
+pub fn composite_custom(dst: map, src: map, x: i64, y: i64, mode: str, opacity: f64, custom_fn) -> map:
+    let out = core.img_clone(dst)
+    let dw = int(out["width"])
+    let dh = int(out["height"])
+    let sw = int(src["width"])
+    let sh = int(src["height"])
+    let dpx = out["pixels"]
+    let spx = src["pixels"]
+    let op = core.clamp_f(opacity, 0.0, 1.0)
+    let m = mode.lower()
+
+    for sy in 0..sh:
+        let dy = y + sy
+        if dy < 0 or dy >= dh:
+            continue
+        for sx in 0..sw:
+            let dx = x + sx
+            if dx < 0 or dx >= dw:
+                continue
+            let so = (sy * sw + sx) * 4
+            let sa = (spx[so + 3] / 255.0) * op
+            if sa <= 0.0:
+                continue
+            let doff = (dy * dw + dx) * 4
+            let da = dpx[doff + 3] / 255.0
+            let br = dpx[doff]
+            let bg = dpx[doff + 1]
+            let bb = dpx[doff + 2]
+            let sr = spx[so]
+            let sg = spx[so + 1]
+            let sb = spx[so + 2]
+            let blended = blend_rgb(m, [br, bg, bb], [sr, sg, sb], custom_fn)
+            let out_a = sa + da * (1.0 - sa)
+            if out_a <= 0.00001:
+                dpx[doff] = 0
+                dpx[doff + 1] = 0
+                dpx[doff + 2] = 0
+                dpx[doff + 3] = 0
+            else:
+                let cr = (1.0 - sa) * (br / 255.0) * da + sa * ((1.0 - da) * (sr / 255.0) + da * blended[0])
+                let cg = (1.0 - sa) * (bg / 255.0) * da + sa * ((1.0 - da) * (sg / 255.0) + da * blended[1])
+                let cb = (1.0 - sa) * (bb / 255.0) * da + sa * ((1.0 - da) * (sb / 255.0) + da * blended[2])
+                dpx[doff] = core.clamp_u8((cr / out_a) * 255.0)
+                dpx[doff + 1] = core.clamp_u8((cg / out_a) * 255.0)
+                dpx[doff + 2] = core.clamp_u8((cb / out_a) * 255.0)
+                dpx[doff + 3] = core.clamp_u8(out_a * 255.0)
+    return out
+
+pub fn composite(dst: map, src: map, x: i64, y: i64, mode: str, opacity: f64) -> map:
+    return composite_custom(dst, src, x, y, mode, opacity, nil)
+
+pub fn paste(dst: map, src: map, x: i64, y: i64, mask_opt: map?) -> map:
+    if mask_opt == nil:
+        return composite(dst, src, x, y, "normal", 1.0)
+    let masked = apply_alpha_mask(src, mask_opt)
+    return composite(dst, masked, x, y, "normal", 1.0)
+
+pub fn apply_alpha_mask(img: map, mask: map?) -> map:
+    if mask == nil:
+        return core.img_clone(img)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let mw = int(mask["width"])
+    let mh = int(mask["height"])
+    let out = core.img_clone(img)
+    let opx = out["pixels"]
+    let mpx = mask["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            if x < mw and y < mh:
+                let mo = (y * mw + x) * 4
+                let luma = (0.299 * mpx[mo] + 0.587 * mpx[mo + 1] + 0.114 * mpx[mo + 2]) / 255.0
+                let ma = (mpx[mo + 3] / 255.0) * luma
+                opx[o + 3] = core.clamp_u8(opx[o + 3] * ma)
+            else:
+                opx[o + 3] = 0
+    return out
+
+pub fn mask_invert(mask: map) -> map:
+    let w = int(mask["width"])
+    let h = int(mask["height"])
+    let out = core.img_clone(mask)
+    let px = out["pixels"]
+    for i in 0..(w * h):
+        let o = i * 4
+        px[o] = 255 - (px[o] & 255)
+        px[o + 1] = 255 - (px[o + 1] & 255)
+        px[o + 2] = 255 - (px[o + 2] & 255)
+    return out
+
+pub fn mask_feather(mask: map, radius: i64) -> map:
+    let r = core.clamp_i(radius, 1, 16)
+    let w = int(mask["width"])
+    let h = int(mask["height"])
+    let spx = mask["pixels"]
+    let out = core.img_blank(w, h)
+    let opx = out["pixels"]
+    let k = (2 * r + 1) * (2 * r + 1)
+    for y in 0..h:
+        for x in 0..w:
+            let sr = 0
+            let sg = 0
+            let sb = 0
+            let sa = 0
+            for dy in -r..(r + 1):
+                let sy = core.clamp_i(y + dy, 0, h - 1)
+                for dx in -r..(r + 1):
+                    let sx = core.clamp_i(x + dx, 0, w - 1)
+                    let so = (sy * w + sx) * 4
+                    sr = sr + (spx[so] & 255)
+                    sg = sg + (spx[so + 1] & 255)
+                    sb = sb + (spx[so + 2] & 255)
+                    sa = sa + (spx[so + 3] & 255)
+            let o = (y * w + x) * 4
+            opx[o] = sr / k
+            opx[o + 1] = sg / k
+            opx[o + 2] = sb / k
+            opx[o + 3] = sa / k
+    return out
+
+pub fn layers_new(width: i64, height: i64, bg_rgba: list) -> map:
+    core.validate_dims(width, height, nil)
+    return {
+        "width": width,
+        "height": height,
+        "background": bg_rgba,
+        "layers": [],
+    }
+
+pub fn layer_add(stack: map, name: str, img: map, x: i64, y: i64, mode: str, opacity: f64, visible: bool):
+    let layers = stack["layers"]
+    layers.push({
+        "name": name,
+        "image": img,
+        "x": x,
+        "y": y,
+        "mode": mode,
+        "opacity": core.clamp_f(opacity, 0.0, 1.0),
+        "visible": visible,
+    })
+
+pub fn layer_flatten(stack: map) -> map:
+    let canvas = core.img_new(int(stack["width"]), int(stack["height"]), stack["background"])
+    for ly in stack["layers"]:
+        if ly["visible"] == true:
+            canvas = composite(canvas, ly["image"], int(ly["x"]), int(ly["y"]), str(ly["mode"]), core.to_f64(ly["opacity"]))
+    return canvas
+
+pub fn watermark_text(img: map, label: str, x: i64, y: i64, rgba: list, scale: i64, opacity: f64) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let overlay = core.img_blank(w, h)
+    text.draw_text_ex(overlay, x, y, label, rgba, {"scale": scale, "shadow": [0, 0, 0, 180]})
+    return composite(img, overlay, 0, 0, "normal", opacity)
+
+pub fn watermark_image(img: map, mark: map, x: i64, y: i64, opacity: f64) -> map:
+    return composite(img, mark, x, y, "normal", opacity)
+
+pub fn stitch_horizontal(images: list, gap: i64, bg_rgba: list) -> map:
+    if len(images) == 0:
+        raise "lumen_image: stitch_horizontal requires at least one image"
+    let total_w = 0
+    let max_h = 0
+    for im in images:
+        total_w = total_w + int(im["width"])
+        if int(im["height"]) > max_h:
+            max_h = int(im["height"])
+    total_w = total_w + gap * (len(images) - 1)
+    let out = core.img_new(total_w, max_h, bg_rgba)
+    let cx = 0
+    for im in images:
+        out = composite(out, im, cx, 0, "normal", 1.0)
+        cx = cx + int(im["width"]) + gap
+    return out
+
+pub fn stitch_vertical(images: list, gap: i64, bg_rgba: list) -> map:
+    if len(images) == 0:
+        raise "lumen_image: stitch_vertical requires at least one image"
+    let max_w = 0
+    let total_h = 0
+    for im in images:
+        if int(im["width"]) > max_w:
+            max_w = int(im["width"])
+        total_h = total_h + int(im["height"])
+    total_h = total_h + gap * (len(images) - 1)
+    let out = core.img_new(max_w, total_h, bg_rgba)
+    let cy = 0
+    for im in images:
+        out = composite(out, im, 0, cy, "normal", 1.0)
+        cy = cy + int(im["height"]) + gap
+    return out
+
+pub fn make_collage(images: list, cols: i64, cell_w: i64, cell_h: i64, pad: i64, bg_rgba: list) -> map:
+    if len(images) == 0:
+        raise "lumen_image: make_collage requires at least one image"
+    let c = core.clamp_i(cols, 1, len(images))
+    let rows = (len(images) + c - 1) / c
+    let w = c * cell_w + (c + 1) * pad
+    let h = rows * cell_h + (rows + 1) * pad
+    let out = core.img_new(w, h, bg_rgba)
+    for i in 0..len(images):
+        let col = i % c
+        let row = i / c
+        let px = pad + col * (cell_w + pad)
+        let py = pad + row * (cell_h + pad)
+        out = composite(out, images[i], px, py, "normal", 1.0)
+    return out
+
+pub fn make_sprite_sheet(frames: list, cols: i64, padding: i64) -> map:
+    if len(frames) == 0:
+        raise "lumen_image: make_sprite_sheet requires at least one frame"
+    let fw = int(frames[0]["width"])
+    let fh = int(frames[0]["height"])
+    let c = core.clamp_i(cols, 1, len(frames))
+    let rows = (len(frames) + c - 1) / c
+    let sw = c * fw + (c - 1) * padding
+    let sh = rows * fh + (rows - 1) * padding
+    let sheet = core.img_blank(sw, sh)
+    let rects = []
+    for i in 0..len(frames):
+        let col = i % c
+        let row = i / c
+        let x = col * (fw + padding)
+        let y = row * (fh + padding)
+        sheet = composite(sheet, frames[i], x, y, "normal", 1.0)
+        rects.push({"x": x, "y": y, "w": fw, "h": fh, "index": i})
+    return {"image": sheet, "rects": rects, "cols": c, "rows": rows, "frame_w": fw, "frame_h": fh}
+
+pub fn split_sprite_sheet(sheet: map, frame_w: i64, frame_h: i64, padding: i64) -> list:
+    if frame_w <= 0 or frame_h <= 0:
+        raise "lumen_image: invalid sprite frame size"
+    let sw = int(sheet["width"])
+    let sh = int(sheet["height"])
+    let spx = sheet["pixels"]
+    let out = []
+    let y = 0
+    while y + frame_h <= sh:
+        let x = 0
+        while x + frame_w <= sw:
+            let px = []
+            for fy in 0..frame_h:
+                for fx in 0..frame_w:
+                    let o = ((y + fy) * sw + (x + fx)) * 4
+                    px.push(spx[o] & 255)
+                    px.push(spx[o + 1] & 255)
+                    px.push(spx[o + 2] & 255)
+                    px.push(spx[o + 3] & 255)
+            out.push(core.img_from_rgba(frame_w, frame_h, px))
+            x = x + frame_w + padding
+        y = y + frame_h + padding
+    return out
+
+# Shelf-packing texture atlas generator returning {"image": map, "rects": map}
+pub fn pack_atlas(named_images: map, max_w: i64, padding: i64) -> map:
+    let keys = named_images.keys()
+    if len(keys) == 0:
+        raise "lumen_image: pack_atlas requires at least one image"
+    let mw = core.clamp_i(max_w, 16, 8192)
+    let placements = {}
+    let cx = padding
+    let cy = padding
+    let shelf_h = 0
+    let used_w = padding
+    for k in keys:
+        let im = named_images[k]
+        let iw = int(im["width"])
+        let ih = int(im["height"])
+        if cx + iw + padding > mw and cx > padding:
+            cx = padding
+            cy = cy + shelf_h + padding
+            shelf_h = 0
+        placements[k] = {"x": cx, "y": cy, "w": iw, "h": ih}
+        cx = cx + iw + padding
+        if cx > used_w:
+            used_w = cx
+        if ih > shelf_h:
+            shelf_h = ih
+    let total_h = cy + shelf_h + padding
+    let atlas = core.img_blank(used_w, total_h)
+    for k in keys:
+        let pl = placements[k]
+        atlas = composite(atlas, named_images[k], int(pl["x"]), int(pl["y"]), "normal", 1.0)
+    return {"image": atlas, "rects": placements}

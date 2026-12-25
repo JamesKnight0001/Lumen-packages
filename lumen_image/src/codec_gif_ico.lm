@@ -1,0 +1,452 @@
+# Pure-Lumen GIF89a (LZW static & animated), Windows ICO/CUR, and Apple ICNS codecs.
+
+import bytes
+import .core
+import .color
+import .codec_png
+
+# --- GIF LZW Bit-pack Helpers ---
+fn lzw_emit(st: map, code: i64, csize: i64):
+    let buf = int(st["buf"]) | (code << int(st["cnt"]))
+    let cnt = int(st["cnt"]) + csize
+    let out = st["out"]
+    while cnt >= 8:
+        out.push(buf & 255)
+        buf = buf >> 8
+        cnt = cnt - 8
+    st["buf"] = buf
+    st["cnt"] = cnt
+
+fn lzw_encode_gif(indices: list, min_code_size: i64) -> list:
+    let mcs = min_code_size
+    if mcs < 2:
+        mcs = 2
+    let clear_code = 1 << mcs
+    let eoi_code = clear_code + 1
+    let code_size = mcs + 1
+    let next_code = eoi_code + 1
+    let dict = {}
+    let st = {"buf": 0, "cnt": 0, "out": []}
+
+    lzw_emit(st, clear_code, code_size)
+    if len(indices) == 0:
+        lzw_emit(st, eoi_code, code_size)
+        if int(st["cnt"]) > 0:
+            st["out"].push(int(st["buf"]) & 255)
+        return st["out"]
+
+    let prefix = str(indices[0])
+    for i in 1..len(indices):
+        let ch = str(indices[i])
+        let combo = prefix + "," + ch
+        if dict.has(combo):
+            prefix = combo
+        else:
+            let pcode = 0
+            if prefix.contains(","):
+                pcode = int(dict[prefix])
+            else:
+                pcode = int(prefix)
+            lzw_emit(st, pcode, code_size)
+            if next_code < 4096:
+                dict[combo] = next_code
+                next_code = next_code + 1
+                if next_code > (1 << code_size) and code_size < 12:
+                    code_size = code_size + 1
+            else:
+                lzw_emit(st, clear_code, code_size)
+                dict = {}
+                code_size = mcs + 1
+                next_code = eoi_code + 1
+            prefix = ch
+    let last_code = 0
+    if prefix.contains(","):
+        last_code = int(dict[prefix])
+    else:
+        last_code = int(prefix)
+    lzw_emit(st, last_code, code_size)
+    lzw_emit(st, eoi_code, code_size)
+    if int(st["cnt"]) > 0:
+        st["out"].push(int(st["buf"]) & 255)
+    return st["out"]
+
+fn lzw_decode_gif(data: list, min_code_size: i64, expected: i64) -> list:
+    let clear_code = 1 << min_code_size
+    let eoi_code = clear_code + 1
+    let code_size = min_code_size + 1
+    let table = []
+    for i in 0..clear_code:
+        table.push([i])
+    table.push([])
+    table.push([])
+    let pos = 0
+    let bit_buf = 0
+    let bit_cnt = 0
+    let out = []
+    let prev = []
+    let has_prev = false
+
+    while len(out) < expected:
+        while bit_cnt < code_size:
+            if pos >= len(data):
+                return out
+            bit_buf = bit_buf | ((data[pos] & 255) << bit_cnt)
+            bit_cnt = bit_cnt + 8
+            pos = pos + 1
+        let mask = (1 << code_size) - 1
+        let code = bit_buf & mask
+        bit_buf = bit_buf >> code_size
+        bit_cnt = bit_cnt - code_size
+        if code == clear_code:
+            code_size = min_code_size + 1
+            table = []
+            for i in 0..clear_code:
+                table.push([i])
+            table.push([])
+            table.push([])
+            has_prev = false
+            prev = []
+            continue
+        if code == eoi_code:
+            break
+        let entry = []
+        if code < len(table):
+            for v in table[code]:
+                entry.push(v)
+        elif has_prev and code == len(table):
+            for v in prev:
+                entry.push(v)
+            entry.push(prev[0])
+        else:
+            break
+        for v in entry:
+            out.push(v)
+        if has_prev and len(table) < 4096:
+            let new_e = []
+            for v in prev:
+                new_e.push(v)
+            new_e.push(entry[0])
+            table.push(new_e)
+            if len(table) == (1 << code_size) and code_size < 12:
+                code_size = code_size + 1
+        prev = entry
+        has_prev = true
+    return out
+
+fn write_subblocks(out: list, payload: list):
+    let pos = 0
+    let n = len(payload)
+    while pos < n:
+        let sz = n - pos
+        if sz > 255:
+            sz = 255
+        out.push(sz)
+        for i in 0..sz:
+            out.push(payload[pos + i] & 255)
+        pos = pos + sz
+    out.push(0)
+
+pub fn gif_encode_frames(frames: list, loop_count: i64) -> list:
+    if len(frames) == 0:
+        raise "lumen_image: GIF requires at least one frame"
+    let first = frames[0]["image"]
+    let w = int(first["width"])
+    let h = int(first["height"])
+    let out = bytes.from_str("GIF89a")
+    core.push_u16_le(out, w)
+    core.push_u16_le(out, h)
+    # Global color table absent; each frame writes its own local 256-entry table (or 2^n)
+    out.push(0x70)
+    out.push(0)
+    out.push(0)
+    if len(frames) > 1:
+        # Netscape 2.0 loop extension
+        for b in [0x21, 0xFF, 0x0B]:
+            out.push(b)
+        for b in bytes.from_str("NETSCAPE2.0"):
+            out.push(b)
+        out.push(3)
+        out.push(1)
+        core.push_u16_le(out, loop_count)
+        out.push(0)
+
+    for fr in frames:
+        let fim = fr["image"]
+        let delay_cs = int(fr.get("delay_ms", 100)) / 10
+        if delay_cs < 1:
+            delay_cs = 1
+        let disposal = int(fr.get("disposal", 2))
+        let q = color.quantize_indexed(fim, 64, false)
+        let pal = q["palette"]
+        let idxs = q["indices"]
+        let p_bits = 2
+        while (1 << p_bits) < len(pal) and p_bits < 8:
+            p_bits = p_bits + 1
+        let table_sz = 1 << p_bits
+
+        # Graphic Control Extension
+        out.push(0x21)
+        out.push(0xF9)
+        out.push(4)
+        out.push((disposal & 7) << 2)
+        core.push_u16_le(out, delay_cs)
+        out.push(0)
+        out.push(0)
+
+        # Image Descriptor
+        out.push(0x2C)
+        core.push_u16_le(out, 0)
+        core.push_u16_le(out, 0)
+        core.push_u16_le(out, int(fim["width"]))
+        core.push_u16_le(out, int(fim["height"]))
+        out.push(0x80 | (p_bits - 1)) # Local color table flag
+        for i in 0..table_sz:
+            if i < len(pal):
+                out.push(pal[i][0] & 255)
+                out.push(pal[i][1] & 255)
+                out.push(pal[i][2] & 255)
+            else:
+                out.push(0)
+                out.push(0)
+                out.push(0)
+        let mcs = p_bits
+        if mcs < 2:
+            mcs = 2
+        out.push(mcs)
+        write_subblocks(out, lzw_encode_gif(idxs, mcs))
+    out.push(0x3B) # Trailer
+    return out
+
+pub fn gif_encode(img: map) -> list:
+    return gif_encode_frames([{"image": img, "delay_ms": 100}], 0)
+
+pub fn gif_decode_frames(data: list, limits_opt: map?) -> list:
+    if len(data) < 13:
+        raise "lumen_image: truncated GIF data"
+    let hdr = bytes.to_str([data[0] & 255, data[1] & 255, data[2] & 255])
+    if hdr != "GIF":
+        raise "lumen_image: invalid GIF signature"
+    let lw = core.read_u16_le(data, 6)
+    let lh = core.read_u16_le(data, 8)
+    core.validate_dims(lw, lh, limits_opt)
+    let packed = data[10] & 255
+    let pos = 13
+    let gct = []
+    if (packed & 0x80) != 0:
+        let gsz = 1 << ((packed & 7) + 1)
+        for i in 0..gsz:
+            gct.push([data[pos] & 255, data[pos + 1] & 255, data[pos + 2] & 255])
+            pos = pos + 3
+    let frames = []
+    let canvas = core.img_blank(lw, lh)
+    let delay_ms = 100
+    let has_tr = false
+    let tr_idx = 0
+    let disposal = 0
+
+    while pos < len(data):
+        let intro = data[pos] & 255
+        pos = pos + 1
+        if intro == 0x3B:
+            break
+        if intro == 0x21:
+            let label = data[pos] & 255
+            pos = pos + 1
+            if label == 0xF9 and pos < len(data):
+                let bsz = data[pos] & 255
+                if bsz >= 4 and pos + 4 < len(data):
+                    let fl = data[pos + 1] & 255
+                    disposal = (fl >> 2) & 7
+                    has_tr = (fl & 1) != 0
+                    delay_ms = core.read_u16_le(data, pos + 2) * 10
+                    tr_idx = data[pos + 4] & 255
+                pos = pos + 1 + bsz + 1
+            else:
+                while pos < len(data):
+                    let ssz = data[pos] & 255
+                    pos = pos + 1
+                    if ssz == 0:
+                        break
+                    pos = pos + ssz
+            continue
+        if intro == 0x2C:
+            if pos + 9 > len(data):
+                break
+            let fx = core.read_u16_le(data, pos)
+            let fy = core.read_u16_le(data, pos + 2)
+            let fw = core.read_u16_le(data, pos + 4)
+            let fh = core.read_u16_le(data, pos + 6)
+            let fp = data[pos + 8] & 255
+            pos = pos + 9
+            let ct = gct
+            if (fp & 0x80) != 0:
+                let lsz = 1 << ((fp & 7) + 1)
+                ct = []
+                for _ in 0..lsz:
+                    ct.push([data[pos] & 255, data[pos + 1] & 255, data[pos + 2] & 255])
+                    pos = pos + 3
+            let mcs = data[pos] & 255
+            pos = pos + 1
+            let lzw_data = []
+            while pos < len(data):
+                let ssz = data[pos] & 255
+                pos = pos + 1
+                if ssz == 0:
+                    break
+                for _ in 0..ssz:
+                    lzw_data.push(data[pos] & 255)
+                    pos = pos + 1
+            let idxs = lzw_decode_gif(lzw_data, mcs, fw * fh)
+            let fr_img = core.img_clone(canvas)
+            for y in 0..fh:
+                for x in 0..fw:
+                    let ii = y * fw + x
+                    if ii >= len(idxs):
+                        break
+                    let ci = idxs[ii]
+                    if has_tr and ci == tr_idx:
+                        continue
+                    if ci < len(ct):
+                        core.set_pixel(fr_img, fx + x, fy + y, [ct[ci][0], ct[ci][1], ct[ci][2], 255])
+            frames.push({"image": fr_img, "delay_ms": delay_ms, "disposal": disposal})
+            if disposal == 2:
+                canvas = core.img_blank(lw, lh)
+            else:
+                canvas = core.img_clone(fr_img)
+            has_tr = false
+            delay_ms = 100
+            disposal = 0
+    return frames
+
+pub fn gif_decode(data: list, limits_opt: map?) -> map:
+    let frs = gif_decode_frames(data, limits_opt)
+    if len(frs) == 0:
+        raise "lumen_image: GIF contains no frames"
+    let im = frs[0]["image"]
+    im["format"] = "gif"
+    im["frames"] = frs
+    return im
+
+# --- Windows ICO & CUR (PNG-payload multi-resolution) ---
+fn icon_pack(images: list, img_type: i64, hotspots: list?) -> list:
+    let count = len(images)
+    if count == 0:
+        raise "lumen_image: ICO/CUR requires at least one image"
+    let payloads = []
+    for im in images:
+        payloads.push(codec_png.png_encode(im))
+    let out = []
+    core.push_u16_le(out, 0)
+    core.push_u16_le(out, img_type)
+    core.push_u16_le(out, count)
+    let offset = 6 + count * 16
+    for i in 0..count:
+        let im = images[i]
+        let w = int(im["width"])
+        let h = int(im["height"])
+        let wb = w
+        if w >= 256:
+            wb = 0
+        let hb = h
+        if h >= 256:
+            hb = 0
+        out.push(wb & 255)
+        out.push(hb & 255)
+        out.push(0)
+        out.push(0)
+        if img_type == 2 and hotspots != nil and i < len(hotspots):
+            core.push_u16_le(out, int(hotspots[i][0]))
+            core.push_u16_le(out, int(hotspots[i][1]))
+        else:
+            core.push_u16_le(out, 1)
+            core.push_u16_le(out, 32)
+        let psz = len(payloads[i])
+        core.push_u32_le(out, psz)
+        core.push_u32_le(out, offset)
+        offset = offset + psz
+    for p in payloads:
+        for b in p:
+            out.push(b)
+    return out
+
+pub fn ico_encode(images: list) -> list:
+    return icon_pack(images, 1, nil)
+
+pub fn cur_encode(img: map, hx: i64, hy: i64) -> list:
+    return icon_pack([img], 2, [[hx, hy]])
+
+pub fn ico_decode(data: list, limits_opt: map?) -> list:
+    if len(data) < 6:
+        raise "lumen_image: truncated ICO header"
+    let itype = core.read_u16_le(data, 2)
+    let count = core.read_u16_le(data, 4)
+    if itype != 1 and itype != 2:
+        raise "lumen_image: invalid ICO/CUR type"
+    let out = []
+    for i in 0..count:
+        let eo = 6 + i * 16
+        if eo + 16 > len(data):
+            break
+        let sz = core.read_u32_le(data, eo + 8)
+        let off = core.read_u32_le(data, eo + 12)
+        if off + sz > len(data):
+            raise "lumen_image: truncated ICO entry"
+        let slice = []
+        for j in 0..sz:
+            slice.push(data[off + j] & 255)
+        if len(slice) >= 8 and slice[0] == 137 and slice[1] == 80:
+            let im = codec_png.png_decode(slice, limits_opt)
+            im["format"] = "ico"
+            out.push(im)
+    return out
+
+# --- Apple ICNS (PNG-payload icp4..ic10) ---
+fn icns_type_for(size: i64) -> str:
+    if size <= 16:
+        return "icp4"
+    if size <= 32:
+        return "icp5"
+    if size <= 64:
+        return "icp6"
+    if size <= 128:
+        return "ic07"
+    if size <= 256:
+        return "ic08"
+    if size <= 512:
+        return "ic09"
+    return "ic10"
+
+pub fn icns_encode(images: list) -> list:
+    let body = []
+    for im in images:
+        let p = codec_png.png_encode(im)
+        let t = icns_type_for(int(im["width"]))
+        for b in bytes.from_str(t):
+            body.push(b)
+        core.push_u32_be(body, 8 + len(p))
+        for b in p:
+            body.push(b)
+    let out = bytes.from_str("icns")
+    core.push_u32_be(out, 8 + len(body))
+    for b in body:
+        out.push(b)
+    return out
+
+pub fn icns_decode(data: list, limits_opt: map?) -> list:
+    if len(data) < 8 or bytes.to_str([data[0] & 255, data[1] & 255, data[2] & 255, data[3] & 255]) != "icns":
+        raise "lumen_image: invalid ICNS signature"
+    let pos = 8
+    let out = []
+    while pos + 8 <= len(data):
+        let elen = core.read_u32_be(data, pos + 4)
+        if elen < 8 or pos + elen > len(data):
+            break
+        let slice = []
+        for i in 8..elen:
+            slice.push(data[pos + i] & 255)
+        if len(slice) >= 8 and slice[0] == 137 and slice[1] == 80:
+            let im = codec_png.png_decode(slice, limits_opt)
+            im["format"] = "icns"
+            out.push(im)
+        pos = pos + elen
+    return out

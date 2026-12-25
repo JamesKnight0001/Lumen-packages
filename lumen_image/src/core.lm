@@ -1,0 +1,474 @@
+# Core RGBA image representation, hostile-input limits, creation, gradients,
+# procedural textures, HDR buffers & tone mapping, and pixel accessors.
+
+import decimal
+import math
+
+pub fn default_limits() -> map:
+    return {
+        "max_width": 16384,
+        "max_height": 16384,
+        "max_pixels": 67108864,
+        "max_frames": 512,
+        "max_file_bytes": 134217728,
+    }
+
+pub fn validate_dims(w: i64, h: i64, limits_opt: map?):
+    let lim = default_limits()
+    if limits_opt != nil:
+        for k in limits_opt.keys():
+            lim[k] = limits_opt[k]
+    if w <= 0 or h <= 0:
+        raise "lumen_image: invalid image dimensions " + str(w) + "x" + str(h)
+    if w > int(lim["max_width"]) or h > int(lim["max_height"]):
+        raise "lumen_image: image dimensions exceed limit (" + str(w) + "x" + str(h) + ")"
+    if w * h > int(lim["max_pixels"]):
+        raise "lumen_image: pixel count exceeds decompression limit"
+
+pub fn to_f64(val) -> f64:
+    let t = type(val)
+    if t == "f64":
+        return val
+    if t == "i64":
+        return val * 1.0
+    return decimal.to_float(str(val))
+
+pub fn clamp_i(v: i64, lo: i64, hi: i64) -> i64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+pub fn clamp_f(v: f64, lo: f64, hi: f64) -> f64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+pub fn clamp_u8(v) -> i64:
+    let iv = int(math.round(to_f64(v)))
+    if iv < 0:
+        return 0
+    if iv > 255:
+        return 255
+    return iv
+
+pub fn read_u16_le(data: list, off: i64) -> i64:
+    return (data[off] & 255) | ((data[off + 1] & 255) << 8)
+
+pub fn read_u16_be(data: list, off: i64) -> i64:
+    return ((data[off] & 255) << 8) | (data[off + 1] & 255)
+
+pub fn read_u32_le(data: list, off: i64) -> i64:
+    return (data[off] & 255) | ((data[off + 1] & 255) << 8) | ((data[off + 2] & 255) << 16) | ((data[off + 3] & 255) << 24)
+
+pub fn read_u32_be(data: list, off: i64) -> i64:
+    return ((data[off] & 255) << 24) | ((data[off + 1] & 255) << 16) | ((data[off + 2] & 255) << 8) | (data[off + 3] & 255)
+
+pub fn push_u16_le(out: list, v: i64):
+    out.push(v & 255)
+    out.push((v >> 8) & 255)
+
+pub fn push_u16_be(out: list, v: i64):
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+
+pub fn push_u32_le(out: list, v: i64):
+    out.push(v & 255)
+    out.push((v >> 8) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 24) & 255)
+
+pub fn push_u32_be(out: list, v: i64):
+    out.push((v >> 24) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+
+pub fn img_new(w: i64, h: i64, rgba: list) -> map:
+    validate_dims(w, h, nil)
+    let r = clamp_u8(rgba[0])
+    let g = clamp_u8(rgba[1])
+    let b = clamp_u8(rgba[2])
+    let a = 255
+    if len(rgba) >= 4:
+        a = clamp_u8(rgba[3])
+    let n = w * h
+    let px = []
+    for _ in 0..n:
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(a)
+    return {
+        "width": w,
+        "height": h,
+        "mode": "RGBA",
+        "pixels": px,
+        "hdr_pixels": nil,
+        "dpi_x": 72,
+        "dpi_y": 72,
+        "format": "",
+        "meta": {},
+        "exif": {},
+        "frames": [],
+    }
+
+pub fn img_blank(w: i64, h: i64) -> map:
+    return img_new(w, h, [0, 0, 0, 0])
+
+pub fn img_from_rgba(w: i64, h: i64, rgba_bytes: list) -> map:
+    validate_dims(w, h, nil)
+    if len(rgba_bytes) < w * h * 4:
+        raise "lumen_image: rgba buffer too short for " + str(w) + "x" + str(h)
+    let px = []
+    for i in 0..(w * h * 4):
+        px.push(rgba_bytes[i] & 255)
+    let im = img_blank(1, 1)
+    im["width"] = w
+    im["height"] = h
+    im["pixels"] = px
+    return im
+
+pub fn img_from_rgb(w: i64, h: i64, rgb_bytes: list) -> map:
+    validate_dims(w, h, nil)
+    if len(rgb_bytes) < w * h * 3:
+        raise "lumen_image: rgb buffer too short for " + str(w) + "x" + str(h)
+    let px = []
+    let n = w * h
+    for i in 0..n:
+        let si = i * 3
+        px.push(rgb_bytes[si] & 255)
+        px.push(rgb_bytes[si + 1] & 255)
+        px.push(rgb_bytes[si + 2] & 255)
+        px.push(255)
+    let im = img_blank(1, 1)
+    im["width"] = w
+    im["height"] = h
+    im["mode"] = "RGB"
+    im["pixels"] = px
+    return im
+
+pub fn img_from_gray(w: i64, h: i64, gray_bytes: list) -> map:
+    validate_dims(w, h, nil)
+    if len(gray_bytes) < w * h:
+        raise "lumen_image: gray buffer too short for " + str(w) + "x" + str(h)
+    let px = []
+    for i in 0..(w * h):
+        let v = gray_bytes[i] & 255
+        px.push(v)
+        px.push(v)
+        px.push(v)
+        px.push(255)
+    let im = img_blank(1, 1)
+    im["width"] = w
+    im["height"] = h
+    im["mode"] = "L"
+    im["pixels"] = px
+    return im
+
+pub fn img_from_2d(rows: list) -> map:
+    let h = len(rows)
+    if h == 0:
+        raise "lumen_image: empty 2D pixel array"
+    let w = len(rows[0])
+    validate_dims(w, h, nil)
+    let px = []
+    for y in 0..h:
+        for x in 0..w:
+            let p = rows[y][x]
+            if type(p) == "list":
+                px.push(clamp_u8(p[0]))
+                px.push(clamp_u8(p[1]))
+                px.push(clamp_u8(p[2]))
+                if len(p) >= 4:
+                    px.push(clamp_u8(p[3]))
+                else:
+                    px.push(255)
+            else:
+                let g = clamp_u8(p)
+                px.push(g)
+                px.push(g)
+                px.push(g)
+                px.push(255)
+    return img_from_rgba(w, h, px)
+
+pub fn img_to_2d(img: map) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let rows = []
+    for y in 0..h:
+        let row = []
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            row.push([px[o], px[o + 1], px[o + 2], px[o + 3]])
+        rows.push(row)
+    return rows
+
+pub fn img_clone(img: map) -> map:
+    let px = []
+    for b in img["pixels"]:
+        px.push(b)
+    let meta = {}
+    for k in img["meta"].keys():
+        meta[k] = img["meta"][k]
+    let exif = {}
+    for k in img["exif"].keys():
+        exif[k] = img["exif"][k]
+    let hdr = nil
+    if img["hdr_pixels"] != nil:
+        hdr = []
+        for fv in img["hdr_pixels"]:
+            hdr.push(fv)
+    return {
+        "width": img["width"],
+        "height": img["height"],
+        "mode": img["mode"],
+        "pixels": px,
+        "hdr_pixels": hdr,
+        "dpi_x": img["dpi_x"],
+        "dpi_y": img["dpi_y"],
+        "format": img["format"],
+        "meta": meta,
+        "exif": exif,
+        "frames": [],
+    }
+
+pub fn get_pixel(img: map, x: i64, y: i64) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    if x < 0 or y < 0 or x >= w or y >= h:
+        raise "lumen_image: pixel out of bounds (" + str(x) + "," + str(y) + ")"
+    let o = (y * w + x) * 4
+    let px = img["pixels"]
+    return [px[o], px[o + 1], px[o + 2], px[o + 3]]
+
+pub fn set_pixel(img: map, x: i64, y: i64, rgba: list):
+    let w = int(img["width"])
+    let h = int(img["height"])
+    if x < 0 or y < 0 or x >= w or y >= h:
+        return
+    let o = (y * w + x) * 4
+    let px = img["pixels"]
+    px[o] = clamp_u8(rgba[0])
+    px[o + 1] = clamp_u8(rgba[1])
+    px[o + 2] = clamp_u8(rgba[2])
+    if len(rgba) >= 4:
+        px[o + 3] = clamp_u8(rgba[3])
+    else:
+        px[o + 3] = 255
+
+pub fn get_row(img: map, y: i64) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    if y < 0 or y >= h:
+        raise "lumen_image: row out of bounds: " + str(y)
+    let out = []
+    let px = img["pixels"]
+    for x in 0..w:
+        let o = (y * w + x) * 4
+        out.push([px[o], px[o + 1], px[o + 2], px[o + 3]])
+    return out
+
+pub fn img_gradient_linear(w: i64, h: i64, c0: list, c1: list, horizontal: bool) -> map:
+    let im = img_blank(w, h)
+    let px = im["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let t = 0.0
+            if horizontal:
+                if w > 1:
+                    t = (x * 1.0) / ((w - 1) * 1.0)
+            else:
+                if h > 1:
+                    t = (y * 1.0) / ((h - 1) * 1.0)
+            let o = (y * w + x) * 4
+            for ch in 0..4:
+                let v0 = 255.0
+                if ch < len(c0):
+                    v0 = to_f64(c0[ch])
+                let v1 = 255.0
+                if ch < len(c1):
+                    v1 = to_f64(c1[ch])
+                px[o + ch] = clamp_u8(v0 + (v1 - v0) * t)
+    return im
+
+pub fn img_gradient_radial(w: i64, h: i64, c_in: list, c_out: list) -> map:
+    let im = img_blank(w, h)
+    let px = im["pixels"]
+    let cx = (w - 1) * 0.5
+    let cy = (h - 1) * 0.5
+    let max_r = math.hypot(cx, cy)
+    if max_r <= 0.0:
+        max_r = 1.0
+    for y in 0..h:
+        for x in 0..w:
+            let t = clamp_f(math.hypot(x * 1.0 - cx, y * 1.0 - cy) / max_r, 0.0, 1.0)
+            let o = (y * w + x) * 4
+            for ch in 0..4:
+                let v0 = 255.0
+                if ch < len(c_in):
+                    v0 = to_f64(c_in[ch])
+                let v1 = 255.0
+                if ch < len(c_out):
+                    v1 = to_f64(c_out[ch])
+                px[o + ch] = clamp_u8(v0 + (v1 - v0) * t)
+    return im
+
+pub fn img_checkerboard(w: i64, h: i64, cell: i64, c0: list, c1: list) -> map:
+    let sz = cell
+    if sz < 1:
+        sz = 8
+    let im = img_blank(w, h)
+    for y in 0..h:
+        for x in 0..w:
+            if (((x / sz) + (y / sz)) % 2) == 0:
+                set_pixel(im, x, y, c0)
+            else:
+                set_pixel(im, x, y, c1)
+    return im
+
+pub fn img_noise(w: i64, h: i64, seed: i64) -> map:
+    let im = img_blank(w, h)
+    let px = im["pixels"]
+    let st = (seed & 0x7FFFFFFF) + 1
+    for i in 0..(w * h):
+        st = (st * 1103515245 + 12345) & 0x7FFFFFFF
+        let r = (st >> 16) & 255
+        st = (st * 1103515245 + 12345) & 0x7FFFFFFF
+        let g = (st >> 16) & 255
+        st = (st * 1103515245 + 12345) & 0x7FFFFFFF
+        let b = (st >> 16) & 255
+        let o = i * 4
+        px[o] = r
+        px[o + 1] = g
+        px[o + 2] = b
+        px[o + 3] = 255
+    return im
+
+pub fn img_from_fn(w: i64, h: i64, pixel_fn) -> map:
+    let im = img_blank(w, h)
+    for y in 0..h:
+        for x in 0..w:
+            set_pixel(im, x, y, pixel_fn(x, y, w, h))
+    return im
+
+pub fn map_pixels(img: map, map_fn) -> map:
+    let out = img_clone(img)
+    let w = int(out["width"])
+    let h = int(out["height"])
+    let px = out["pixels"]
+    for y in 0..h:
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            let res = map_fn(px[o], px[o + 1], px[o + 2], px[o + 3], x, y)
+            px[o] = clamp_u8(res[0])
+            px[o + 1] = clamp_u8(res[1])
+            px[o + 2] = clamp_u8(res[2])
+            if len(res) >= 4:
+                px[o + 3] = clamp_u8(res[3])
+    return out
+
+pub fn replace_color(img: map, target_rgb: list, repl_rgba: list, tolerance: i64) -> map:
+    let out = img_clone(img)
+    let px = out["pixels"]
+    let n = int(out["width"]) * int(out["height"])
+    let tr = int(target_rgb[0])
+    let tg = int(target_rgb[1])
+    let tb = int(target_rgb[2])
+    for i in 0..n:
+        let o = i * 4
+        if math.abs(px[o] - tr) <= tolerance and math.abs(px[o + 1] - tg) <= tolerance and math.abs(px[o + 2] - tb) <= tolerance:
+            px[o] = clamp_u8(repl_rgba[0])
+            px[o + 1] = clamp_u8(repl_rgba[1])
+            px[o + 2] = clamp_u8(repl_rgba[2])
+            if len(repl_rgba) >= 4:
+                px[o + 3] = clamp_u8(repl_rgba[3])
+    return out
+
+pub fn img_hdr_new(w: i64, h: i64, hdr_rgb: list) -> map:
+    validate_dims(w, h, nil)
+    if len(hdr_rgb) < w * h * 3:
+        raise "lumen_image: HDR buffer too short"
+    let im = img_blank(w, h)
+    im["mode"] = "HDR"
+    im["hdr_pixels"] = hdr_rgb
+    return img_tone_map(im, "reinhard", 1.0)
+
+pub fn img_tone_map(img: map, method: str, exposure: f64) -> map:
+    let out = img_clone(img)
+    if out["hdr_pixels"] == nil:
+        return out
+    let w = int(out["width"])
+    let h = int(out["height"])
+    let hdr = out["hdr_pixels"]
+    let px = out["pixels"]
+    let m = method.lower()
+    for i in 0..(w * h):
+        let ho = i * 3
+        let po = i * 4
+        for ch in 0..3:
+            let v = to_f64(hdr[ho + ch]) * exposure
+            if v < 0.0:
+                v = 0.0
+            let mapped = v / (1.0 + v)
+            if m == "aces":
+                mapped = clamp_f((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0)
+            let srgb = math.pow(mapped, 1.0 / 2.2)
+            px[po + ch] = clamp_u8(srgb * 255.0)
+        px[po + 3] = 255
+    return out
+
+pub fn bounding_box(img: map, bg_rgba: list?, tolerance: i64) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let min_x = w
+    let min_y = h
+    let max_x = -1
+    let max_y = -1
+    for y in 0..h:
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            let empty = false
+            if bg_rgba == nil:
+                empty = px[o + 3] <= tolerance
+            else:
+                empty = math.abs(px[o] - int(bg_rgba[0])) <= tolerance and math.abs(px[o + 1] - int(bg_rgba[1])) <= tolerance and math.abs(px[o + 2] - int(bg_rgba[2])) <= tolerance
+            if not empty:
+                if x < min_x:
+                    min_x = x
+                if y < min_y:
+                    min_y = y
+                if x > max_x:
+                    max_x = x
+                if y > max_y:
+                    max_y = y
+    if max_x < min_x:
+        return {"empty": true, "x": 0, "y": 0, "width": 0, "height": 0}
+    return {"empty": false, "x": min_x, "y": min_y, "width": max_x - min_x + 1, "height": max_y - min_y + 1}
+
+pub fn img_info(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let has_alpha = false
+    for i in 0..(w * h):
+        if px[i * 4 + 3] < 255:
+            has_alpha = true
+            break
+    return {
+        "width": w,
+        "height": h,
+        "aspect_ratio": (w * 1.0) / (h * 1.0),
+        "mode": img["mode"],
+        "format": img["format"],
+        "memory_bytes": len(px),
+        "has_transparency": has_alpha,
+        "dpi_x": img["dpi_x"],
+        "dpi_y": img["dpi_y"],
+        "frame_count": len(img["frames"]),
+    }

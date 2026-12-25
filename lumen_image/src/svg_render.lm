@@ -1,0 +1,289 @@
+# Pure-Lumen SVG parser & rasterizer with XXE/external-resource rejection.
+# Supports viewBox, <rect>, <circle>, <ellipse>, <line>, <polyline>, <polygon>,
+# <path> (M/L/H/V/Q/C/Z), <text>, <g>, named/hex/rgb colors, fill, stroke, opacity.
+
+import .core
+import .draw
+import .text
+
+fn parse_hex_digit(ch: str) -> i64:
+    let d = "0123456789abcdef".find(ch.lower())
+    if d < 0:
+        return 0
+    return d
+
+pub fn parse_svg_color(raw: str, opacity: f64) -> list:
+    let s = raw.trim().lower()
+    let a = core.clamp_u8(opacity * 255.0)
+    if s == "none" or s == "transparent":
+        return [0, 0, 0, 0]
+    let named = {
+        "black": [0, 0, 0],
+        "white": [255, 255, 255],
+        "red": [255, 0, 0],
+        "green": [0, 128, 0],
+        "blue": [0, 0, 255],
+        "yellow": [255, 255, 0],
+        "cyan": [0, 255, 255],
+        "magenta": [255, 0, 255],
+        "gray": [128, 128, 128],
+        "grey": [128, 128, 128],
+        "orange": [255, 165, 0],
+        "purple": [128, 0, 128],
+    }
+    if named.has(s):
+        let rgb = named[s]
+        return [rgb[0], rgb[1], rgb[2], a]
+    if s.starts_with("#"):
+        let h = s[1:len(s)]
+        if len(h) == 3:
+            let r = parse_hex_digit(h[0:1]) * 17
+            let g = parse_hex_digit(h[1:2]) * 17
+            let b = parse_hex_digit(h[2:3]) * 17
+            return [r, g, b, a]
+        if len(h) >= 6:
+            let r = parse_hex_digit(h[0:1]) * 16 + parse_hex_digit(h[1:2])
+            let g = parse_hex_digit(h[2:3]) * 16 + parse_hex_digit(h[3:4])
+            let b = parse_hex_digit(h[4:5]) * 16 + parse_hex_digit(h[5:6])
+            return [r, g, b, a]
+    if s.starts_with("rgb(") and s.ends_with(")"):
+        let parts = s[4:len(s) - 1].split(",")
+        if len(parts) >= 3:
+            return [core.clamp_u8(parts[0].trim()), core.clamp_u8(parts[1].trim()), core.clamp_u8(parts[2].trim()), a]
+    return [0, 0, 0, a]
+
+fn svg_parse_attrs(raw: str) -> map:
+    let attrs = {}
+    let i = 0
+    let n = len(raw)
+    while i < n:
+        while i < n and (raw[i:i + 1] == " " or raw[i:i + 1] == "\t" or raw[i:i + 1] == "\n" or raw[i:i + 1] == "\r"):
+            i = i + 1
+        let ks = i
+        while i < n and raw[i:i + 1] != "=" and raw[i:i + 1] != " " and raw[i:i + 1] != "/":
+            i = i + 1
+        let k = raw[ks:i].trim().lower()
+        if len(k) == 0:
+            i = i + 1
+            continue
+        while i < n and raw[i:i + 1] != "=":
+            i = i + 1
+        if i >= n:
+            break
+        i = i + 1
+        while i < n and raw[i:i + 1] == " ":
+            i = i + 1
+        let val = ""
+        if i < n and (raw[i:i + 1] == "\"" or raw[i:i + 1] == "'"):
+            let q = raw[i:i + 1]
+            i = i + 1
+            let vs = i
+            while i < n and raw[i:i + 1] != q:
+                i = i + 1
+            val = raw[vs:i]
+            if i < n:
+                i = i + 1
+        attrs[k] = val
+    return attrs
+
+fn parse_points(raw: str) -> list:
+    let cleaned = raw.replace(",", " ").replace("\n", " ").replace("\t", " ")
+    let nums = []
+    for p in cleaned.split(" "):
+        let t = p.trim()
+        if len(t) > 0:
+            nums.push(core.to_f64(t))
+    let pts = []
+    let i = 0
+    while i + 1 < len(nums):
+        pts.push([nums[i], nums[i + 1]])
+        i = i + 2
+    return pts
+
+fn render_svg_path(img: map, d: str, fill_c: list, stroke_c: list, sw: f64, sx: f64, sy: f64):
+    let cleaned = d.replace(",", " ").replace("M", " M ").replace("L", " L ").replace("H", " H ").replace("V", " V ").replace("Q", " Q ").replace("C", " C ").replace("Z", " Z ").replace("z", " Z ")
+    let toks = []
+    for p in cleaned.split(" "):
+        let t = p.trim()
+        if len(t) > 0:
+            toks.push(t)
+    let pts = []
+    let cx = 0.0
+    let cy = 0.0
+    let cmd = ""
+    let i = 0
+    while i < len(toks):
+        let tk = toks[i]
+        if tk == "M" or tk == "L" or tk == "H" or tk == "V" or tk == "Q" or tk == "C" or tk == "Z":
+            cmd = tk
+            i = i + 1
+            if cmd == "Z":
+                if len(pts) >= 3 and fill_c[3] > 0:
+                    draw.draw_polygon(img, pts, fill_c, true, 1.0)
+                if len(pts) >= 2 and stroke_c[3] > 0:
+                    draw.draw_polyline(img, pts, stroke_c, sw, true)
+                pts = []
+            continue
+        if cmd == "M" or cmd == "L":
+            if i + 1 < len(toks):
+                cx = core.to_f64(toks[i]) * sx
+                cy = core.to_f64(toks[i + 1]) * sy
+                pts.push([cx, cy])
+                i = i + 2
+            else:
+                i = i + 1
+        elif cmd == "H":
+            cx = core.to_f64(toks[i]) * sx
+            pts.push([cx, cy])
+            i = i + 1
+        elif cmd == "V":
+            cy = core.to_f64(toks[i]) * sy
+            pts.push([cx, cy])
+            i = i + 1
+        elif cmd == "Q" and i + 3 < len(toks):
+            let x1 = core.to_f64(toks[i]) * sx
+            let y1 = core.to_f64(toks[i + 1]) * sy
+            let x2 = core.to_f64(toks[i + 2]) * sx
+            let y2 = core.to_f64(toks[i + 3]) * sy
+            if stroke_c[3] > 0:
+                draw.draw_quad_bezier(img, [cx, cy], [x1, y1], [x2, y2], stroke_c, sw, 24)
+            cx = x2
+            cy = y2
+            pts.push([cx, cy])
+            i = i + 4
+        elif cmd == "C" and i + 5 < len(toks):
+            let x1 = core.to_f64(toks[i]) * sx
+            let y1 = core.to_f64(toks[i + 1]) * sy
+            let x2 = core.to_f64(toks[i + 2]) * sx
+            let y2 = core.to_f64(toks[i + 3]) * sy
+            let x3 = core.to_f64(toks[i + 4]) * sx
+            let y3 = core.to_f64(toks[i + 5]) * sy
+            if stroke_c[3] > 0:
+                draw.draw_cubic_bezier(img, [cx, cy], [x1, y1], [x2, y2], [x3, y3], stroke_c, sw, 24)
+            cx = x3
+            cy = y3
+            pts.push([cx, cy])
+            i = i + 6
+        else:
+            i = i + 1
+    if len(pts) >= 2 and stroke_c[3] > 0:
+        draw.draw_polyline(img, pts, stroke_c, sw, false)
+
+pub fn svg_rasterize(svg_str: str, out_w: i64, out_h: i64, bg_rgba: list) -> map:
+    let upper = svg_str.upper()
+    if upper.contains("<!ENTITY") or (upper.contains("<!DOCTYPE") and (upper.contains("SYSTEM") or upper.contains("PUBLIC"))):
+        raise "lumen_image: SVG external entity / DTD rejected (XXE guard)"
+    let img = core.img_new(out_w, out_h, bg_rgba)
+    let sx = 1.0
+    let sy = 1.0
+
+    let i = 0
+    let n = len(svg_str)
+    while i < n:
+        let lt = svg_str[i:n].find("<")
+        if lt < 0:
+            break
+        let pos = i + lt
+        if svg_str[pos:n].starts_with("<!--"):
+            let ce = svg_str[pos + 4:n].find("-->")
+            if ce < 0:
+                break
+            i = pos + 4 + ce + 3
+            continue
+        let gt = svg_str[pos:n].find(">")
+        if gt < 0:
+            break
+        let inside = svg_str[pos + 1:pos + gt].trim()
+        i = pos + gt + 1
+        if inside.starts_with("/") or inside.starts_with("?") or inside.starts_with("!"):
+            continue
+        let self_close = inside.ends_with("/")
+        if self_close:
+            inside = inside[0:len(inside) - 1].trim()
+        let sp = inside.find(" ")
+        let tag = inside.lower()
+        let attr_s = ""
+        if sp >= 0:
+            tag = inside[0:sp].lower()
+            attr_s = inside[sp + 1:len(inside)]
+        let attrs = svg_parse_attrs(attr_s)
+        let opacity = core.to_f64(attrs.get("opacity", "1"))
+        let fill_c = parse_svg_color(str(attrs.get("fill", "black")), opacity)
+        let stroke_c = parse_svg_color(str(attrs.get("stroke", "none")), opacity)
+        let sw = core.to_f64(attrs.get("stroke-width", "1")) * ((sx + sy) * 0.5)
+
+        if tag == "svg":
+            if attrs.has("viewbox"):
+                let vb = str(attrs["viewbox"]).replace(",", " ").split(" ")
+                let vnums = []
+                for p in vb:
+                    if len(p.trim()) > 0:
+                        vnums.push(core.to_f64(p.trim()))
+                if len(vnums) >= 4 and vnums[2] > 0.0 and vnums[3] > 0.0:
+                    sx = (out_w * 1.0) / vnums[2]
+                    sy = (out_h * 1.0) / vnums[3]
+            elif attrs.has("width") and attrs.has("height"):
+                let vw = core.to_f64(str(attrs["width"]).replace("px", ""))
+                let vh = core.to_f64(str(attrs["height"]).replace("px", ""))
+                if vw > 0.0 and vh > 0.0:
+                    sx = (out_w * 1.0) / vw
+                    sy = (out_h * 1.0) / vh
+        elif tag == "rect":
+            let rx = core.to_f64(attrs.get("x", "0")) * sx
+            let ry = core.to_f64(attrs.get("y", "0")) * sy
+            let rw = core.to_f64(attrs.get("width", "0")) * sx
+            let rh = core.to_f64(attrs.get("height", "0")) * sy
+            let cr = core.to_f64(attrs.get("rx", "0")) * sx
+            if fill_c[3] > 0:
+                if cr > 0.0:
+                    draw.draw_rounded_rect(img, rx, ry, rw, rh, cr, fill_c, true, sw)
+                else:
+                    draw.draw_rect(img, int(rx), int(ry), int(rw), int(rh), fill_c, true, sw)
+            if stroke_c[3] > 0:
+                draw.draw_rounded_rect(img, rx, ry, rw, rh, cr, stroke_c, false, sw)
+        elif tag == "circle":
+            let cx = core.to_f64(attrs.get("cx", "0")) * sx
+            let cy = core.to_f64(attrs.get("cy", "0")) * sy
+            let r = core.to_f64(attrs.get("r", "0")) * ((sx + sy) * 0.5)
+            if fill_c[3] > 0:
+                draw.draw_circle(img, cx, cy, r, fill_c, true, sw)
+            if stroke_c[3] > 0:
+                draw.draw_circle(img, cx, cy, r, stroke_c, false, sw)
+        elif tag == "ellipse":
+            let cx = core.to_f64(attrs.get("cx", "0")) * sx
+            let cy = core.to_f64(attrs.get("cy", "0")) * sy
+            let rx = core.to_f64(attrs.get("rx", "0")) * sx
+            let ry = core.to_f64(attrs.get("ry", "0")) * sy
+            if fill_c[3] > 0:
+                draw.draw_ellipse(img, cx, cy, rx, ry, fill_c, true, sw)
+            if stroke_c[3] > 0:
+                draw.draw_ellipse(img, cx, cy, rx, ry, stroke_c, false, sw)
+        elif tag == "line":
+            let x1 = core.to_f64(attrs.get("x1", "0")) * sx
+            let y1 = core.to_f64(attrs.get("y1", "0")) * sy
+            let x2 = core.to_f64(attrs.get("x2", "0")) * sx
+            let y2 = core.to_f64(attrs.get("y2", "0")) * sy
+            if stroke_c[3] > 0:
+                draw.draw_line(img, x1, y1, x2, y2, stroke_c, sw)
+        elif tag == "polyline" or tag == "polygon":
+            let raw_pts = parse_points(str(attrs.get("points", "")))
+            let pts = []
+            for p in raw_pts:
+                pts.push([p[0] * sx, p[1] * sy])
+            if tag == "polygon" and fill_c[3] > 0:
+                draw.draw_polygon(img, pts, fill_c, true, sw)
+            if stroke_c[3] > 0:
+                draw.draw_polyline(img, pts, stroke_c, sw, tag == "polygon")
+        elif tag == "path":
+            render_svg_path(img, str(attrs.get("d", "")), fill_c, stroke_c, sw, sx, sy)
+        elif tag == "text" and not self_close:
+            let te = svg_str[i:n].find("</text>")
+            if te >= 0:
+                let txt = svg_str[i:i + te].trim()
+                let tx = int(core.to_f64(attrs.get("x", "0")) * sx)
+                let ty = int(core.to_f64(attrs.get("y", "0")) * sy)
+                let sc = core.clamp_i(int(core.to_f64(attrs.get("font-size", "12")) * sy / 7.0), 1, 8)
+                text.draw_text(img, tx, ty - 7 * sc, txt, fill_c, sc)
+                i = i + te + 7
+    img["format"] = "svg"
+    return img

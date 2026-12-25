@@ -1,0 +1,523 @@
+# Color spaces (HSV, HSL, CMYK, YCbCr, Linear sRGB, XYZ, CIELAB, CIELUV),
+# channel ops, mode conversions, premultiplied alpha, color key,
+# median-cut palette generation, and Floyd-Steinberg dithering.
+
+import math
+import .core
+
+pub fn srgb_to_linear(c01: f64) -> f64:
+    if c01 <= 0.04045:
+        return c01 / 12.92
+    return math.pow((c01 + 0.055) / 1.055, 2.4)
+
+pub fn linear_to_srgb(c01: f64) -> f64:
+    let c = core.clamp_f(c01, 0.0, 1.0)
+    if c <= 0.0031308:
+        return c * 12.92
+    return 1.055 * math.pow(c, 1.0 / 2.4) - 0.055
+
+pub fn rgb_to_hsv(r: i64, g: i64, b: i64) -> list:
+    let rf = r / 255.0
+    let gf = g / 255.0
+    let bf = b / 255.0
+    let mx = math.max(rf, math.max(gf, bf))
+    let mn = math.min(rf, math.min(gf, bf))
+    let d = mx - mn
+    let h = 0.0
+    if d > 0.000001:
+        if mx == rf:
+            h = math.fmod((gf - bf) / d + 6.0, 6.0) * 60.0
+        elif mx == gf:
+            h = ((bf - rf) / d + 2.0) * 60.0
+        else:
+            h = ((rf - gf) / d + 4.0) * 60.0
+    let s = 0.0
+    if mx > 0.000001:
+        s = d / mx
+    return [h, s, mx]
+
+pub fn hsv_to_rgb(h: f64, s: f64, v: f64) -> list:
+    let hh = math.fmod(h, 360.0)
+    if hh < 0.0:
+        hh = hh + 360.0
+    let c = v * s
+    let x = c * (1.0 - math.abs(math.fmod(hh / 60.0, 2.0) - 1.0))
+    let m = v - c
+    let r = 0.0
+    let g = 0.0
+    let b = 0.0
+    if hh < 60.0:
+        r = c
+        g = x
+    elif hh < 120.0:
+        r = x
+        g = c
+    elif hh < 180.0:
+        g = c
+        b = x
+    elif hh < 240.0:
+        g = x
+        b = c
+    elif hh < 300.0:
+        r = x
+        b = c
+    else:
+        r = c
+        b = x
+    return [core.clamp_u8((r + m) * 255.0), core.clamp_u8((g + m) * 255.0), core.clamp_u8((b + m) * 255.0)]
+
+pub fn rgb_to_hsl(r: i64, g: i64, b: i64) -> list:
+    let rf = r / 255.0
+    let gf = g / 255.0
+    let bf = b / 255.0
+    let mx = math.max(rf, math.max(gf, bf))
+    let mn = math.min(rf, math.min(gf, bf))
+    let l = (mx + mn) * 0.5
+    let d = mx - mn
+    let h = 0.0
+    let s = 0.0
+    if d > 0.000001:
+        if l > 0.5:
+            s = d / (2.0 - mx - mn)
+        else:
+            s = d / (mx + mn)
+        if mx == rf:
+            h = math.fmod((gf - bf) / d + 6.0, 6.0) * 60.0
+        elif mx == gf:
+            h = ((bf - rf) / d + 2.0) * 60.0
+        else:
+            h = ((rf - gf) / d + 4.0) * 60.0
+    return [h, s, l]
+
+pub fn hsl_to_rgb(h: f64, s: f64, l: f64) -> list:
+    let c = (1.0 - math.abs(2.0 * l - 1.0)) * s
+    let hh = math.fmod(h, 360.0)
+    if hh < 0.0:
+        hh = hh + 360.0
+    let x = c * (1.0 - math.abs(math.fmod(hh / 60.0, 2.0) - 1.0))
+    let m = l - c * 0.5
+    let r = 0.0
+    let g = 0.0
+    let b = 0.0
+    if hh < 60.0:
+        r = c
+        g = x
+    elif hh < 120.0:
+        r = x
+        g = c
+    elif hh < 180.0:
+        g = c
+        b = x
+    elif hh < 240.0:
+        g = x
+        b = c
+    elif hh < 300.0:
+        r = x
+        b = c
+    else:
+        r = c
+        b = x
+    return [core.clamp_u8((r + m) * 255.0), core.clamp_u8((g + m) * 255.0), core.clamp_u8((b + m) * 255.0)]
+
+pub fn rgb_to_cmyk(r: i64, g: i64, b: i64) -> list:
+    let rf = r / 255.0
+    let gf = g / 255.0
+    let bf = b / 255.0
+    let k = 1.0 - math.max(rf, math.max(gf, bf))
+    if k >= 0.999999:
+        return [0.0, 0.0, 0.0, 1.0]
+    let inv = 1.0 - k
+    return [(1.0 - rf - k) / inv, (1.0 - gf - k) / inv, (1.0 - bf - k) / inv, k]
+
+pub fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> list:
+    let inv = 1.0 - k
+    return [core.clamp_u8(255.0 * (1.0 - c) * inv), core.clamp_u8(255.0 * (1.0 - m) * inv), core.clamp_u8(255.0 * (1.0 - y) * inv)]
+
+pub fn rgb_to_ycbcr(r: i64, g: i64, b: i64) -> list:
+    let y = 0.299 * r + 0.587 * g + 0.114 * b
+    let cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    let cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    return [y, cb, cr]
+
+pub fn ycbcr_to_rgb(y: f64, cb: f64, cr: f64) -> list:
+    let r = y + 1.402 * (cr - 128.0)
+    let g = y - 0.344136 * (cb - 128.0) - 0.714136 * (cr - 128.0)
+    let b = y + 1.772 * (cb - 128.0)
+    return [core.clamp_u8(r), core.clamp_u8(g), core.clamp_u8(b)]
+
+pub fn rgb_to_xyz(r: i64, g: i64, b: i64) -> list:
+    let rl = srgb_to_linear(r / 255.0)
+    let gl = srgb_to_linear(g / 255.0)
+    let bl = srgb_to_linear(b / 255.0)
+    let x = rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375
+    let y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.0721750
+    let z = rl * 0.0193339 + gl * 0.1191920 + bl * 0.9503041
+    return [x * 100.0, y * 100.0, z * 100.0]
+
+pub fn xyz_to_rgb(x: f64, y: f64, z: f64) -> list:
+    let xn = x / 100.0
+    let yn = y / 100.0
+    let zn = z / 100.0
+    let rl = xn * 3.2404542 - yn * 1.5371385 - zn * 0.4985314
+    let gl = -xn * 0.9692660 + yn * 1.8760108 + zn * 0.0415560
+    let bl = xn * 0.0556434 - yn * 0.2040259 + zn * 1.0572252
+    return [core.clamp_u8(linear_to_srgb(rl) * 255.0), core.clamp_u8(linear_to_srgb(gl) * 255.0), core.clamp_u8(linear_to_srgb(bl) * 255.0)]
+
+fn lab_f(t: f64) -> f64:
+    if t > 0.008856:
+        return math.pow(t, 1.0 / 3.0)
+    return 7.787 * t + 16.0 / 116.0
+
+fn lab_finv(t: f64) -> f64:
+    let t3 = t * t * t
+    if t3 > 0.008856:
+        return t3
+    return (t - 16.0 / 116.0) / 7.787
+
+pub fn rgb_to_lab(r: i64, g: i64, b: i64) -> list:
+    let xyz = rgb_to_xyz(r, g, b)
+    let fx = lab_f(xyz[0] / 95.047)
+    let fy = lab_f(xyz[1] / 100.0)
+    let fz = lab_f(xyz[2] / 108.883)
+    return [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+
+pub fn lab_to_rgb(l: f64, a: f64, b: f64) -> list:
+    let fy = (l + 16.0) / 116.0
+    let fx = a / 500.0 + fy
+    let fz = fy - b / 200.0
+    return xyz_to_rgb(lab_finv(fx) * 95.047, lab_finv(fy) * 100.0, lab_finv(fz) * 108.883)
+
+pub fn rgb_to_luv(r: i64, g: i64, b: i64) -> list:
+    let xyz = rgb_to_xyz(r, g, b)
+    let x = xyz[0]
+    let y = xyz[1]
+    let z = xyz[2]
+    let denom = x + 15.0 * y + 3.0 * z
+    if denom <= 0.000001:
+        return [0.0, 0.0, 0.0]
+    let up = 4.0 * x / denom
+    let vp = 9.0 * y / denom
+    let yr = y / 100.0
+    let l = 903.3 * yr
+    if yr > 0.008856:
+        l = 116.0 * math.pow(yr, 1.0 / 3.0) - 16.0
+    return [l, 13.0 * l * (up - 0.19783000664283), 13.0 * l * (vp - 0.46831999493879)]
+
+pub fn color_temp_rgb(kelvin: f64) -> list:
+    let t = core.clamp_f(kelvin, 1000.0, 40000.0) / 100.0
+    let r = 255.0
+    let g = 0.0
+    let b = 0.0
+    if t <= 66.0:
+        g = 99.4708025861 * math.log(t) - 161.1195681661
+    else:
+        r = 329.698727446 * math.pow(t - 60.0, -0.1332047592)
+        g = 288.1221695283 * math.pow(t - 60.0, -0.0755148492)
+    if t >= 66.0:
+        b = 255.0
+    elif t <= 19.0:
+        b = 0.0
+    else:
+        b = 138.5177312231 * math.log(t - 10.0) - 305.0447927307
+    return [core.clamp_u8(r), core.clamp_u8(g), core.clamp_u8(b)]
+
+pub fn split_channels(img: map) -> list:
+    let n = int(img["width"]) * int(img["height"])
+    let px = img["pixels"]
+    let r = []
+    let g = []
+    let b = []
+    let a = []
+    for i in 0..n:
+        let o = i * 4
+        r.push(px[o])
+        g.push(px[o + 1])
+        b.push(px[o + 2])
+        a.push(px[o + 3])
+    return [r, g, b, a]
+
+pub fn merge_channels(w: i64, h: i64, r: list, g: list, b: list, a: list?) -> map:
+    let n = w * h
+    let px = []
+    for i in 0..n:
+        px.push(core.clamp_u8(r[i]))
+        px.push(core.clamp_u8(g[i]))
+        px.push(core.clamp_u8(b[i]))
+        if a != nil:
+            px.push(core.clamp_u8(a[i]))
+        else:
+            px.push(255)
+    return core.img_from_rgba(w, h, px)
+
+pub fn extract_channel(img: map, ch_idx: i64) -> map:
+    let n = int(img["width"]) * int(img["height"])
+    let px = img["pixels"]
+    let out = core.img_clone(img)
+    let op = out["pixels"]
+    for i in 0..n:
+        let v = px[i * 4 + ch_idx]
+        let o = i * 4
+        op[o] = v
+        op[o + 1] = v
+        op[o + 2] = v
+        op[o + 3] = 255
+    out["mode"] = "L"
+    return out
+
+pub fn swap_channels(img: map, order: list) -> map:
+    let out = core.img_clone(img)
+    let px = img["pixels"]
+    let op = out["pixels"]
+    let n = int(img["width"]) * int(img["height"])
+    for i in 0..n:
+        let o = i * 4
+        for ch in 0..4:
+            op[o + ch] = px[o + int(order[ch])]
+    return out
+
+pub fn convert_mode(img: map, mode: str) -> map:
+    let m = mode.upper()
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let n = int(out["width"]) * int(out["height"])
+    if m == "L" or m == "LA":
+        for i in 0..n:
+            let o = i * 4
+            let y = core.clamp_u8(0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2])
+            px[o] = y
+            px[o + 1] = y
+            px[o + 2] = y
+            if m == "L":
+                px[o + 3] = 255
+    elif m == "1":
+        for i in 0..n:
+            let o = i * 4
+            let y = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]
+            let bw = 0
+            if y >= 128.0:
+                bw = 255
+            px[o] = bw
+            px[o + 1] = bw
+            px[o + 2] = bw
+            px[o + 3] = 255
+    elif m == "RGB":
+        for i in 0..n:
+            px[i * 4 + 3] = 255
+    elif m == "BGR" or m == "BGRA":
+        for i in 0..n:
+            let o = i * 4
+            let tmp = px[o]
+            px[o] = px[o + 2]
+            px[o + 2] = tmp
+            if m == "BGR":
+                px[o + 3] = 255
+    out["mode"] = m
+    return out
+
+pub fn premultiply_alpha(img: map) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let n = int(out["width"]) * int(out["height"])
+    for i in 0..n:
+        let o = i * 4
+        let af = px[o + 3] / 255.0
+        px[o] = core.clamp_u8(px[o] * af)
+        px[o + 1] = core.clamp_u8(px[o + 1] * af)
+        px[o + 2] = core.clamp_u8(px[o + 2] * af)
+    return out
+
+pub fn unpremultiply_alpha(img: map) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let n = int(out["width"]) * int(out["height"])
+    for i in 0..n:
+        let o = i * 4
+        let a = px[o + 3]
+        if a > 0:
+            let inv = 255.0 / (a * 1.0)
+            px[o] = core.clamp_u8(px[o] * inv)
+            px[o + 1] = core.clamp_u8(px[o + 1] * inv)
+            px[o + 2] = core.clamp_u8(px[o + 2] * inv)
+    return out
+
+pub fn flatten_background(img: map, bg_rgb: list) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let n = int(out["width"]) * int(out["height"])
+    let br = core.to_f64(bg_rgb[0])
+    let bg = core.to_f64(bg_rgb[1])
+    let bb = core.to_f64(bg_rgb[2])
+    for i in 0..n:
+        let o = i * 4
+        let af = px[o + 3] / 255.0
+        let inv = 1.0 - af
+        px[o] = core.clamp_u8(px[o] * af + br * inv)
+        px[o + 1] = core.clamp_u8(px[o + 1] * af + bg * inv)
+        px[o + 2] = core.clamp_u8(px[o + 2] * af + bb * inv)
+        px[o + 3] = 255
+    return out
+
+pub fn set_opacity(img: map, factor: f64) -> map:
+    let out = core.img_clone(img)
+    let px = out["pixels"]
+    let n = int(out["width"]) * int(out["height"])
+    for i in 0..n:
+        let o = i * 4 + 3
+        px[o] = core.clamp_u8(px[o] * factor)
+    return out
+
+pub fn color_key(img: map, key_rgb: list, tolerance: i64) -> map:
+    return core.replace_color(img, key_rgb, [0, 0, 0, 0], tolerance)
+
+# --- Median-cut palette quantization & Floyd-Steinberg dithering ---
+fn avg_bucket(bucket: list) -> list:
+    let sr = 0
+    let sg = 0
+    let sb = 0
+    let n = len(bucket)
+    if n == 0:
+        return [0, 0, 0]
+    for c in bucket:
+        sr = sr + c[0]
+        sg = sg + c[1]
+        sb = sb + c[2]
+    return [sr / n, sg / n, sb / n]
+
+fn bucket_sort_channel(bucket: list, ch: i64) -> list:
+    let out = []
+    for c in bucket:
+        out.push(c)
+    let n = len(out)
+    for i in 0..n:
+        for j in 0..(n - i - 1):
+            if out[j][ch] > out[j + 1][ch]:
+                let tmp = out[j]
+                out[j] = out[j + 1]
+                out[j + 1] = tmp
+    return out
+
+pub fn median_cut_palette(img: map, max_colors: i64) -> list:
+    let k = max_colors
+    if k < 2:
+        k = 2
+    let px = img["pixels"]
+    let n = int(img["width"]) * int(img["height"])
+    let step = 1
+    if n > 2048:
+        step = n / 2048
+    let samples = []
+    let i = 0
+    while i < n:
+        let o = i * 4
+        samples.push([px[o], px[o + 1], px[o + 2]])
+        i = i + step
+    let buckets = [samples]
+    while len(buckets) < k:
+        let best_i = -1
+        let best_range = -1
+        let best_ch = 0
+        for bi in 0..len(buckets):
+            let bk = buckets[bi]
+            if len(bk) < 2:
+                continue
+            for ch in 0..3:
+                let mn = bk[0][ch]
+                let mx = bk[0][ch]
+                for c in bk:
+                    if c[ch] < mn:
+                        mn = c[ch]
+                    if c[ch] > mx:
+                        mx = c[ch]
+                let rng = mx - mn
+                if rng > best_range:
+                    best_range = rng
+                    best_i = bi
+                    best_ch = ch
+        if best_i < 0 or best_range <= 0:
+            break
+        let sorted = bucket_sort_channel(buckets[best_i], best_ch)
+        let mid = len(sorted) / 2
+        let b1 = []
+        let b2 = []
+        for si in 0..mid:
+            b1.push(sorted[si])
+        for si in mid..len(sorted):
+            b2.push(sorted[si])
+        let next_b = []
+        for bi in 0..len(buckets):
+            if bi == best_i:
+                next_b.push(b1)
+                next_b.push(b2)
+            else:
+                next_b.push(buckets[bi])
+        buckets = next_b
+    let pal = []
+    for bk in buckets:
+        pal.push(avg_bucket(bk))
+    return pal
+
+fn nearest_palette_idx(pal: list, r: f64, g: f64, b: f64) -> i64:
+    let best = 0
+    let best_d = 1000000000.0
+    for i in 0..len(pal):
+        let dr = r - pal[i][0]
+        let dg = g - pal[i][1]
+        let db = b - pal[i][2]
+        let d = dr * dr + dg * dg + db * db
+        if d < best_d:
+            best_d = d
+            best = i
+    return best
+
+pub fn quantize_indexed(img: map, max_colors: i64, dither: bool) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let pal = median_cut_palette(img, max_colors)
+    let buf = []
+    for b in img["pixels"]:
+        buf.push(b * 1.0)
+    let indices = []
+    let out_px = []
+    for _ in 0..(w * h * 4):
+        out_px.push(255)
+    for y in 0..h:
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            let or_v = buf[o]
+            let og_v = buf[o + 1]
+            let ob_v = buf[o + 2]
+            let idx = nearest_palette_idx(pal, or_v, og_v, ob_v)
+            indices.push(idx)
+            let pr = pal[idx][0]
+            let pg = pal[idx][1]
+            let pb = pal[idx][2]
+            out_px[o] = pr
+            out_px[o + 1] = pg
+            out_px[o + 2] = pb
+            out_px[o + 3] = int(img["pixels"][o + 3])
+            if dither:
+                let er = or_v - pr
+                let eg = og_v - pg
+                let eb = ob_v - pb
+                if x + 1 < w:
+                    let n1 = o + 4
+                    buf[n1] = buf[n1] + er * 0.4375
+                    buf[n1 + 1] = buf[n1 + 1] + eg * 0.4375
+                    buf[n1 + 2] = buf[n1 + 2] + eb * 0.4375
+                if y + 1 < h:
+                    if x > 0:
+                        let n2 = ((y + 1) * w + x - 1) * 4
+                        buf[n2] = buf[n2] + er * 0.1875
+                        buf[n2 + 1] = buf[n2 + 1] + eg * 0.1875
+                        buf[n2 + 2] = buf[n2 + 2] + eb * 0.1875
+                    let n3 = ((y + 1) * w + x) * 4
+                    buf[n3] = buf[n3] + er * 0.3125
+                    buf[n3 + 1] = buf[n3 + 1] + eg * 0.3125
+                    buf[n3 + 2] = buf[n3 + 2] + eb * 0.3125
+                    if x + 1 < w:
+                        let n4 = ((y + 1) * w + x + 1) * 4
+                        buf[n4] = buf[n4] + er * 0.0625
+                        buf[n4 + 1] = buf[n4 + 1] + eg * 0.0625
+                        buf[n4 + 2] = buf[n4 + 2] + eb * 0.0625
+    let im = core.img_from_rgba(w, h, out_px)
+    return {"image": im, "palette": pal, "indices": indices}
