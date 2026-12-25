@@ -1,0 +1,98 @@
+# Einstein summation (einsum) engine supporting explicit ("ij,jk->ik", "ii->i", "ij->",
+# "bij,bjk->bik") and implicit ("ij,jk") subscripts with strict validation and size guards.
+
+import .core
+
+pub fn einsum(subscripts: str, operands: list) -> map:
+    if len(operands) == 0:
+        raise "lumen_numpy.einsum: requires at least one operand"
+    let parts = subscripts.split("->")
+    if len(parts) > 2:
+        raise "lumen_numpy.einsum: invalid subscript string '" + subscripts + "'"
+    let lhs_str = parts[0].replace(" ", "")
+    let explicit_out = len(parts) == 2
+    let in_specs = lhs_str.split(",")
+    if len(in_specs) != len(operands):
+        raise "lumen_numpy.einsum: expected " + str(len(in_specs)) + " operands, got " + str(len(operands))
+
+    let dim_map = {}
+    let label_order = []
+    let label_counts = {}
+    for oi in 0..len(operands):
+        let spec = in_specs[oi]
+        let sh = operands[oi]["shape"]
+        if len(spec) != len(sh):
+            raise "lumen_numpy.einsum: operand " + str(oi) + " has " + str(len(sh)) + " dims, subscript '" + spec + "' has " + str(len(spec))
+        for ai in 0..len(spec):
+            let ch = spec[ai:ai + 1]
+            let d = int(sh[ai])
+            if dim_map.has(ch):
+                if int(dim_map[ch]) != d:
+                    raise "lumen_numpy.einsum: dimension mismatch for index '" + ch + "'"
+            else:
+                dim_map[ch] = d
+                label_order.push(ch)
+                label_counts[ch] = 0
+            label_counts[ch] = int(label_counts[ch]) + 1
+
+    let out_spec = ""
+    if explicit_out:
+        out_spec = parts[1].replace(" ", "")
+        for i in 0..len(out_spec):
+            let ch = out_spec[i:i + 1]
+            if not dim_map.has(ch):
+                raise "lumen_numpy.einsum: unknown output index '" + ch + "'"
+    else:
+        for ch in label_order:
+            if int(label_counts[ch]) == 1:
+                out_spec = out_spec + ch
+
+    let out_sh = []
+    for i in 0..len(out_spec):
+        out_sh.push(int(dim_map[out_spec[i:i + 1]]))
+    let out_n = core.shape_numel(out_sh)
+    let total_work = 1
+    for ch in label_order:
+        let d = int(dim_map[ch])
+        if d > 0 and total_work > 4000000 / d:
+            raise "lumen_numpy.einsum: iteration space exceeds safety limit"
+        total_work = total_work * d
+
+    let out_data = []
+    for _ in 0..out_n:
+        out_data.push(0.0)
+    if out_n == 0 or total_work == 0:
+        return core.from_flat(out_sh, out_data, "f64")
+
+    let all_sh = []
+    let label_pos = {}
+    for i in 0..len(label_order):
+        let ch = label_order[i]
+        all_sh.push(int(dim_map[ch]))
+        label_pos[ch] = i
+
+    let op_flats = []
+    let op_strides = []
+    for op in operands:
+        op_flats.push(core.to_flat(op))
+        op_strides.push(core.strides_of(op["shape"]))
+    let out_strides = core.strides_of(out_sh)
+
+    for step in 0..total_work:
+        let coord = core.unravel_index(step, all_sh)
+        let prod = 1.0
+        for oi in 0..len(operands):
+            let spec = in_specs[oi]
+            let st = op_strides[oi]
+            let fidx = 0
+            for ai in 0..len(spec):
+                let li = int(label_pos[spec[ai:ai + 1]])
+                fidx = fidx + int(coord[li]) * int(st[ai])
+            prod = prod * float(op_flats[oi][fidx])
+        let oidx = 0
+        for ai in 0..len(out_spec):
+            let li = int(label_pos[out_spec[ai:ai + 1]])
+            oidx = oidx + int(coord[li]) * int(out_strides[ai])
+        out_data[oidx] = out_data[oidx] + prod
+
+    return core.from_flat(out_sh, out_data, "f64")

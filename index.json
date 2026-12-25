@@ -216,6 +216,15 @@
       "files": ["src/lib.lm", "src/gl_tex.lm", "src/viewport.lm", "src/ui.lm"],
       "sha256": "432aadc391d657754cf3f5d232729e7e5acf6dcfa74518fbecae559abdae4a2e",
       "keywords": ["viewer", "window", "gui", "show", "image", "plot", "imgui", "opengl", "win32"]
+    },
+    {
+      "name": "lumen_numpy",
+      "version": "0.1.0",
+      "description": "Pure-Lumen NumPy-compatible N-D array library backed by stdlib tensor.nd_* (broadcasting, slicing, masking, ufuncs, axis reductions, LU/QR/Cholesky/SVD/eigh/lstsq, FFT/RFFT/FFT2, deterministic RNG, einsum)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/core.lm", "src/shape_ops.lm", "src/ops.lm", "src/linalg.lm", "src/fft.lm", "src/random.lm", "src/einsum.lm"],
+      "sha256": "d6472663f395a981e0bdb8a0b0a29afd65daf095aae816f61d7c321cfd17be3d",
+      "keywords": ["numpy", "array", "ndarray", "tensor", "linalg", "svd", "fft", "einsum", "scientific", "math"]
     }
   ]
 }

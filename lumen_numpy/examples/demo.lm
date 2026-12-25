@@ -1,0 +1,20 @@
+import math
+import lumen_numpy as np
+
+fn main():
+    let a = np.array([[4.0, 1.0, 2.0], [1.0, 3.0, 0.0], [2.0, 0.0, 5.0]])
+    let b = np.array([9.0, 7.0, 17.0])
+    let x = np.solve(a, b)
+    let eig = np.eigh(a)
+    let sp = np.fft(np.linspace(0.0, 1.0, 8, false))
+    let rng = np.rng_new(42)
+    let samples = np.rng_randn(rng, [100])
+    let c = np.einsum("ij,jk->ik", [a, np.inv(a)])
+
+    print("lumen_numpy demo OK")
+    print("  solve x:   " + str(np.to_list(x)))
+    print("  det(A):    " + str(np.det(a)))
+    print("  eigvals:   " + str(np.to_list(eig["values"])))
+    print("  fft DC:    " + str(np.get(sp["re"], [0])))
+    print("  rng mean:  " + str(np.mean(samples)))
+    print("  einsum I?: " + str(np.allclose(c, np.eye(3), 1.0e-7, 1.0e-7)))

@@ -1,0 +1,647 @@
+# Elementwise ufuncs, broadcasted arithmetic (delegating fast paths to stdlib tensor.nd_*),
+# comparisons, logical ops, axis-aware reductions, cumulative ops, convolution, and statistics.
+
+import math
+import tensor
+import .core
+import .shape_ops
+
+fn ensure_f64_t(a: map):
+    if str(a["dtype"]) == "f64":
+        return core.to_tensor(a)
+    return tensor.nd_cast(core.to_tensor(a), "f64")
+
+fn bin_fast_shape(a: map, b: map) -> list:
+    return core.broadcast_shape(a["shape"], b["shape"])
+
+fn wrap_bin_tensor(t, out_sh: list, dt: str) -> map:
+    let clean = core.clone_i64_list(out_sh)
+    return {"t": t, "shape": clean, "dtype": dt, "empty_data": []}
+
+fn promoted_dtype(d1: str, d2: str) -> str:
+    if d1 == "f64" or d2 == "f64":
+        return "f64"
+    if d1 == "f32" or d2 == "f32":
+        return "f32"
+    if d1 == "bf16" or d2 == "bf16":
+        return "bf16"
+    if d1 == "i64" or d2 == "i64":
+        return "i64"
+    return "i32"
+
+fn cast_if_needed(a: map, dt: str):
+    if str(a["dtype"]) == dt:
+        return core.to_tensor(a)
+    return tensor.nd_cast(core.to_tensor(a), dt)
+
+fn binary_native(a: map, b: map, op: str) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    let dt = promoted_dtype(str(a["dtype"]), str(b["dtype"]))
+    if core.shape_numel(out_sh) == 0:
+        return core.zeros(out_sh, dt)
+    if op == "div" and (dt == "i32" or dt == "i64"):
+        dt = "f64"
+    let ta = cast_if_needed(a, dt)
+    let tb = cast_if_needed(b, dt)
+    if op == "add":
+        return wrap_bin_tensor(tensor.nd_add(ta, tb), out_sh, dt)
+    if op == "sub":
+        return wrap_bin_tensor(tensor.nd_sub(ta, tb), out_sh, dt)
+    if op == "mul":
+        return wrap_bin_tensor(tensor.nd_mul(ta, tb), out_sh, dt)
+    return wrap_bin_tensor(tensor.nd_div(ta, tb), out_sh, dt)
+
+pub fn add(a: map, b: map) -> map = binary_native(a, b, "add")
+pub fn sub(a: map, b: map) -> map = binary_native(a, b, "sub")
+pub fn mul(a: map, b: map) -> map = binary_native(a, b, "mul")
+pub fn div(a: map, b: map) -> map = binary_native(a, b, "div")
+
+pub fn add_scalar(a: map, s: f64) -> map = add(a, core.from_flat([1], [s], "f64"))
+pub fn sub_scalar(a: map, s: f64) -> map = sub(a, core.from_flat([1], [s], "f64"))
+pub fn mul_scalar(a: map, s: f64) -> map = mul(a, core.from_flat([1], [s], "f64"))
+pub fn div_scalar(a: map, s: f64) -> map = div(a, core.from_flat([1], [s], "f64"))
+
+pub fn map_unary(a: map, fn_cb) -> map:
+    let flat = core.to_flat(a)
+    let out = []
+    for v in flat:
+        out.push(float(fn_cb(float(v))))
+    return core.from_flat(a["shape"], out, "f64")
+
+fn map_binary_f64(a: map, b: map, fn_cb) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    if core.shape_numel(out_sh) == 0:
+        return core.zeros(out_sh, "f64")
+    let af = core.to_flat(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        out.push(float(fn_cb(float(af[i]), float(bf[i]))))
+    return core.from_flat(out_sh, out, "f64")
+
+fn cmp_op(a: map, b: map, kind: str) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    if core.shape_numel(out_sh) == 0:
+        return core.zeros(out_sh, "i32")
+    let af = core.to_flat(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        let x = float(af[i])
+        let y = float(bf[i])
+        let r = false
+        if kind == "eq":
+            r = x == y
+        elif kind == "ne":
+            r = x != y
+        elif kind == "lt":
+            r = x < y
+        elif kind == "le":
+            r = x <= y
+        elif kind == "gt":
+            r = x > y
+        elif kind == "ge":
+            r = x >= y
+        elif kind == "and":
+            r = x != 0.0 and y != 0.0
+        elif kind == "or":
+            r = x != 0.0 or y != 0.0
+        elif kind == "xor":
+            r = (x != 0.0) != (y != 0.0)
+        if r:
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(out_sh, out, "i32")
+
+pub fn eq(a: map, b: map) -> map = cmp_op(a, b, "eq")
+pub fn ne(a: map, b: map) -> map = cmp_op(a, b, "ne")
+pub fn lt(a: map, b: map) -> map = cmp_op(a, b, "lt")
+pub fn le(a: map, b: map) -> map = cmp_op(a, b, "le")
+pub fn gt(a: map, b: map) -> map = cmp_op(a, b, "gt")
+pub fn ge(a: map, b: map) -> map = cmp_op(a, b, "ge")
+pub fn logical_and(a: map, b: map) -> map = cmp_op(a, b, "and")
+pub fn logical_or(a: map, b: map) -> map = cmp_op(a, b, "or")
+pub fn logical_xor(a: map, b: map) -> map = cmp_op(a, b, "xor")
+
+pub fn logical_not(a: map) -> map:
+    let out = []
+    for v in core.to_flat(a):
+        if float(v) == 0.0:
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "i32")
+
+pub fn pow(a: map, b: map) -> map:
+    return map_binary_f64(a, b, math.pow)
+
+pub fn pow_scalar(a: map, p: f64) -> map:
+    return map_binary_f64(a, core.from_flat([1], [p], "f64"), math.pow)
+
+pub fn mod_arr(a: map, b: map) -> map:
+    return map_binary_f64(a, b, math.fmod)
+
+pub fn maximum(a: map, b: map) -> map:
+    return map_binary_f64(a, b, math.max)
+
+pub fn minimum(a: map, b: map) -> map:
+    return map_binary_f64(a, b, math.min)
+
+pub fn hypot(a: map, b: map) -> map:
+    return map_binary_f64(a, b, math.hypot)
+
+pub fn arctan2(y: map, x: map) -> map:
+    return map_binary_f64(y, x, math.atan2)
+
+pub fn exp(a: map) -> map:
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_exp(ensure_f64_t(a)), a["shape"], "f64")
+
+pub fn log(a: map) -> map:
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_log(ensure_f64_t(a)), a["shape"], "f64")
+
+pub fn relu(a: map) -> map:
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_relu(ensure_f64_t(a)), a["shape"], "f64")
+
+pub fn softmax(a: map) -> map:
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_softmax(ensure_f64_t(a)), a["shape"], "f64")
+
+fn u_neg(x: f64) -> f64 = -x
+fn u_sq(x: f64) -> f64 = x * x
+fn u_recip(x: f64) -> f64 = 1.0 / x
+fn u_exp2(x: f64) -> f64 = math.pow(2.0, x)
+fn u_sigmoid(x: f64) -> f64 = 1.0 / (1.0 + math.exp(-x))
+
+pub fn neg(a: map) -> map = map_unary(a, u_neg)
+pub fn abs(a: map) -> map = map_unary(a, math.abs)
+pub fn sign(a: map) -> map = map_unary(a, math.sign)
+pub fn sqrt(a: map) -> map = map_unary(a, math.sqrt)
+pub fn cbrt(a: map) -> map = map_unary(a, math.cbrt)
+pub fn square(a: map) -> map = map_unary(a, u_sq)
+pub fn reciprocal(a: map) -> map = map_unary(a, u_recip)
+pub fn expm1(a: map) -> map = map_unary(a, math.expm1)
+pub fn exp2(a: map) -> map = map_unary(a, u_exp2)
+pub fn log1p(a: map) -> map = map_unary(a, math.log1p)
+pub fn log2(a: map) -> map = map_unary(a, math.log2)
+pub fn log10(a: map) -> map = map_unary(a, math.log10)
+pub fn sin(a: map) -> map = map_unary(a, math.sin)
+pub fn cos(a: map) -> map = map_unary(a, math.cos)
+pub fn tan(a: map) -> map = map_unary(a, math.tan)
+pub fn arcsin(a: map) -> map = map_unary(a, math.asin)
+pub fn arccos(a: map) -> map = map_unary(a, math.acos)
+pub fn arctan(a: map) -> map = map_unary(a, math.atan)
+pub fn sinh(a: map) -> map = map_unary(a, math.sinh)
+pub fn cosh(a: map) -> map = map_unary(a, math.cosh)
+pub fn tanh(a: map) -> map = map_unary(a, math.tanh)
+pub fn deg2rad(a: map) -> map = map_unary(a, math.rad)
+pub fn rad2deg(a: map) -> map = map_unary(a, math.deg)
+pub fn floor(a: map) -> map = map_unary(a, math.floor)
+pub fn ceil(a: map) -> map = map_unary(a, math.ceil)
+pub fn round(a: map) -> map = map_unary(a, math.round)
+pub fn trunc(a: map) -> map = map_unary(a, math.trunc)
+pub fn erf(a: map) -> map = map_unary(a, math.erf)
+pub fn erfc(a: map) -> map = map_unary(a, math.erfc)
+pub fn sigmoid(a: map) -> map = map_unary(a, u_sigmoid)
+
+pub fn isnan(a: map) -> map:
+    let out = []
+    for v in core.to_flat(a):
+        if math.isnan(float(v)):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "i32")
+
+pub fn isinf(a: map) -> map:
+    let out = []
+    for v in core.to_flat(a):
+        if math.isinf(float(v)):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "i32")
+
+pub fn isfinite(a: map) -> map:
+    let out = []
+    for v in core.to_flat(a):
+        if math.isfinite(float(v)):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "i32")
+
+pub fn nan_to_num(a: map, nan_v: f64 = 0.0, posinf: f64 = 1.0e30, neginf: f64 = -1.0e30) -> map:
+    let out = []
+    for v in core.to_flat(a):
+        let x = float(v)
+        if math.isnan(x):
+            out.push(nan_v)
+        elif math.isinf(x):
+            if x > 0.0:
+                out.push(posinf)
+            else:
+                out.push(neginf)
+        else:
+            out.push(x)
+    return core.from_flat(a["shape"], out, "f64")
+
+# --- Axis-aware reductions ---
+fn reduce_slice(vals: list, kind: str, ddof: i64) -> f64:
+    let n = len(vals)
+    if n == 0:
+        if kind == "sum" or kind == "nansum":
+            return 0.0
+        if kind == "prod":
+            return 1.0
+        raise "lumen_numpy: cannot reduce empty slice with " + kind
+    if kind == "sum":
+        let acc = 0.0
+        for v in vals:
+            acc = acc + float(v)
+        return acc
+    if kind == "nansum":
+        let acc = 0.0
+        for v in vals:
+            let x = float(v)
+            if not math.isnan(x):
+                acc = acc + x
+        return acc
+    if kind == "prod":
+        let acc = 1.0
+        for v in vals:
+            acc = acc * float(v)
+        return acc
+    if kind == "mean":
+        let acc = 0.0
+        for v in vals:
+            acc = acc + float(v)
+        return acc / (n * 1.0)
+    if kind == "nanmean":
+        let acc = 0.0
+        let cnt = 0
+        for v in vals:
+            let x = float(v)
+            if not math.isnan(x):
+                acc = acc + x
+                cnt = cnt + 1
+        if cnt == 0:
+            return math.sqrt(-1.0)
+        return acc / (cnt * 1.0)
+    if kind == "var" or kind == "std":
+        let m = reduce_slice(vals, "mean", 0)
+        let acc = 0.0
+        for v in vals:
+            let d = float(v) - m
+            acc = acc + d * d
+        let denom = (n - ddof) * 1.0
+        if denom <= 0.0:
+            return math.sqrt(-1.0)
+        let vv = acc / denom
+        if kind == "std":
+            return math.sqrt(vv)
+        return vv
+    if kind == "min":
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if x < best:
+                best = x
+        return best
+    if kind == "max":
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if x > best:
+                best = x
+        return best
+    if kind == "ptp":
+        return reduce_slice(vals, "max", 0) - reduce_slice(vals, "min", 0)
+    if kind == "argmin":
+        let bi = 0
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if x < best:
+                best = x
+                bi = i
+        return bi * 1.0
+    if kind == "argmax":
+        let bi = 0
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if x > best:
+                best = x
+                bi = i
+        return bi * 1.0
+    raise "lumen_numpy: unknown reduction " + kind
+
+fn reduce_axis(a: map, axis: i64, kind: str, ddof: i64, keepdims: bool):
+    let flat = core.to_flat(a)
+    if axis == -1:
+        let res = reduce_slice(flat, kind, ddof)
+        if kind == "argmin" or kind == "argmax":
+            return int(res)
+        return res
+    let sh = a["shape"]
+    let nd = len(sh)
+    let ax = axis
+    if ax < 0:
+        ax = ax + nd
+    if ax < 0 or ax >= nd:
+        raise "lumen_numpy: reduction axis out of range"
+    let outer = 1
+    for d in 0..ax:
+        outer = outer * int(sh[d])
+    let dim = int(sh[ax])
+    let inner = 1
+    for d in (ax + 1)..nd:
+        inner = inner * int(sh[d])
+    let out_sh = []
+    for d in 0..nd:
+        if d == ax:
+            if keepdims:
+                out_sh.push(1)
+        else:
+            out_sh.push(int(sh[d]))
+    let out = []
+    for o in 0..outer:
+        for inn in 0..inner:
+            let slice = []
+            for k in 0..dim:
+                slice.push(flat[(o * dim + k) * inner + inn])
+            let val = reduce_slice(slice, kind, ddof)
+            if kind == "argmin" or kind == "argmax":
+                out.push(int(val))
+            else:
+                out.push(val)
+    let dt = "f64"
+    if kind == "argmin" or kind == "argmax":
+        dt = "i64"
+    return core.from_flat(out_sh, out, dt)
+
+pub fn sum(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "sum", 0, keepdims)
+pub fn nansum(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nansum", 0, keepdims)
+pub fn prod(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "prod", 0, keepdims)
+pub fn mean(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "mean", 0, keepdims)
+pub fn nanmean(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nanmean", 0, keepdims)
+pub fn variance(a: map, axis: i64 = -1, ddof: i64 = 0, keepdims: bool = false) = reduce_axis(a, axis, "var", ddof, keepdims)
+pub fn std(a: map, axis: i64 = -1, ddof: i64 = 0, keepdims: bool = false) = reduce_axis(a, axis, "std", ddof, keepdims)
+pub fn min(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "min", 0, keepdims)
+pub fn max(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "max", 0, keepdims)
+pub fn ptp(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "ptp", 0, keepdims)
+pub fn argmin(a: map, axis: i64 = -1) = reduce_axis(a, axis, "argmin", 0, false)
+pub fn argmax(a: map, axis: i64 = -1) = reduce_axis(a, axis, "argmax", 0, false)
+
+pub fn any(a: map) -> bool:
+    for v in core.to_flat(a):
+        if float(v) != 0.0:
+            return true
+    return false
+
+pub fn all(a: map) -> bool:
+    for v in core.to_flat(a):
+        if float(v) == 0.0:
+            return false
+    return true
+
+pub fn quantile(a: map, q: f64) -> f64:
+    if q < 0.0 or q > 1.0:
+        raise "lumen_numpy: quantile must be in [0, 1]"
+    let sorted = core.to_flat(shape_ops.sort_1d(core.flatten(a)))
+    let n = len(sorted)
+    if n == 0:
+        raise "lumen_numpy: cannot compute quantile of empty array"
+    if n == 1:
+        return float(sorted[0])
+    let pos = q * ((n - 1) * 1.0)
+    let lo = int(math.floor(pos))
+    let hi = lo + 1
+    if hi >= n:
+        return float(sorted[n - 1])
+    let frac = pos - (lo * 1.0)
+    return float(sorted[lo]) * (1.0 - frac) + float(sorted[hi]) * frac
+
+pub fn percentile(a: map, p: f64) -> f64 = quantile(a, p / 100.0)
+pub fn median(a: map) -> f64 = quantile(a, 0.5)
+
+pub fn cumsum(a: map) -> map:
+    let out = []
+    let acc = 0.0
+    for v in core.to_flat(a):
+        acc = acc + float(v)
+        out.push(acc)
+    return core.from_flat([len(out)], out, "f64")
+
+pub fn cumprod(a: map) -> map:
+    let out = []
+    let acc = 1.0
+    for v in core.to_flat(a):
+        acc = acc * float(v)
+        out.push(acc)
+    return core.from_flat([len(out)], out, "f64")
+
+pub fn diff(a: map, n: i64 = 1) -> map:
+    if n < 0:
+        raise "lumen_numpy: diff order must be non-negative"
+    let cur = core.to_flat(core.flatten(a))
+    for _ in 0..n:
+        if len(cur) <= 1:
+            return core.from_flat([0], [], "f64")
+        let nxt = []
+        for i in 1..len(cur):
+            nxt.push(float(cur[i]) - float(cur[i - 1]))
+        cur = nxt
+    return core.from_flat([len(cur)], cur, "f64")
+
+pub fn gradient_1d(y: map, dx: f64 = 1.0) -> map:
+    if dx == 0.0:
+        raise "lumen_numpy: gradient spacing cannot be zero"
+    let ys = core.to_flat(core.flatten(y))
+    let n = len(ys)
+    if n < 2:
+        raise "lumen_numpy: gradient_1d requires at least 2 elements"
+    let out = []
+    out.push((float(ys[1]) - float(ys[0])) / dx)
+    for i in 1..(n - 1):
+        out.push((float(ys[i + 1]) - float(ys[i - 1])) / (2.0 * dx))
+    out.push((float(ys[n - 1]) - float(ys[n - 2])) / dx)
+    return core.from_flat([n], out, "f64")
+
+pub fn trapz(y: map, dx: f64 = 1.0) -> f64:
+    let ys = core.to_flat(core.flatten(y))
+    let n = len(ys)
+    if n < 2:
+        return 0.0
+    let acc = 0.0
+    for i in 1..n:
+        acc = acc + 0.5 * (float(ys[i - 1]) + float(ys[i])) * dx
+    return acc
+
+pub fn convolve_1d(a: map, v: map, mode: str = "full") -> map:
+    let af = core.to_flat(core.flatten(a))
+    let vf = core.to_flat(core.flatten(v))
+    let na = len(af)
+    let nv = len(vf)
+    if na == 0 or nv == 0:
+        raise "lumen_numpy: convolve_1d inputs cannot be empty"
+    let full_n = na + nv - 1
+    let full = []
+    for i in 0..full_n:
+        let acc = 0.0
+        for k in 0..nv:
+            let ai = i - k
+            if ai >= 0 and ai < na:
+                acc = acc + float(af[ai]) * float(vf[k])
+        full.push(acc)
+    if mode == "full":
+        return core.from_flat([full_n], full, "f64")
+    if mode == "same":
+        let out_n = na
+        if nv > out_n:
+            out_n = nv
+        let start = (full_n - out_n) / 2
+        let out = []
+        for i in 0..out_n:
+            out.push(full[start + i])
+        return core.from_flat([out_n], out, "f64")
+    if mode == "valid":
+        let small = na
+        let big = nv
+        if nv < small:
+            small = nv
+            big = na
+        let out_n = big - small + 1
+        let start = small - 1
+        let out = []
+        for i in 0..out_n:
+            out.push(full[start + i])
+        return core.from_flat([out_n], out, "f64")
+    raise "lumen_numpy: unknown convolve mode '" + mode + "'"
+
+pub fn correlate_1d(a: map, v: map, mode: str = "full") -> map:
+    return convolve_1d(a, shape_ops.flip(core.flatten(v), 0), mode)
+
+pub fn bincount(a: map) -> map:
+    let flat = core.to_flat(core.flatten(a))
+    if len(flat) == 0:
+        return core.from_flat([0], [], "i64")
+    let mx = 0
+    for v in flat:
+        let iv = int(v)
+        if iv < 0:
+            raise "lumen_numpy: bincount requires non-negative integers"
+        if iv > mx:
+            mx = iv
+    if mx > 1048576:
+        raise "lumen_numpy: bincount range too large"
+    let counts = []
+    for _ in 0..(mx + 1):
+        counts.push(0)
+    for v in flat:
+        let iv = int(v)
+        counts[iv] = counts[iv] + 1
+    return core.from_flat([mx + 1], counts, "i64")
+
+pub fn histogram(a: map, bins: i64 = 10) -> map:
+    if bins <= 0:
+        raise "lumen_numpy: histogram bins must be positive"
+    let flat = core.to_flat(core.flatten(a))
+    if len(flat) == 0:
+        return {"counts": core.zeros([bins], "i64"), "edges": core.linspace(0.0, 1.0, bins + 1)}
+    let lo = reduce_slice(flat, "min", 0)
+    let hi = reduce_slice(flat, "max", 0)
+    if lo == hi:
+        lo = lo - 0.5
+        hi = hi + 0.5
+    let edges = core.linspace(lo, hi, bins + 1)
+    let counts = []
+    for _ in 0..bins:
+        counts.push(0)
+    let span = hi - lo
+    for v in flat:
+        let idx = int(math.floor(((float(v) - lo) / span) * (bins * 1.0)))
+        if idx < 0:
+            idx = 0
+        if idx >= bins:
+            idx = bins - 1
+        counts[idx] = counts[idx] + 1
+    return {"counts": core.from_flat([bins], counts, "i64"), "edges": edges}
+
+pub fn cov(x: map, y_opt: map? = nil, ddof: i64 = 1) -> map:
+    let rows = []
+    if y_opt == nil:
+        if core.ndim(x) == 1:
+            rows.push(core.to_flat(x))
+        elif core.ndim(x) == 2:
+            let sh = x["shape"]
+            let xf = core.to_flat(x)
+            for r in 0..int(sh[0]):
+                let row = []
+                for c in 0..int(sh[1]):
+                    row.push(float(xf[r * int(sh[1]) + c]))
+                rows.push(row)
+        else:
+            raise "lumen_numpy: cov expects 1D or 2D array"
+    else:
+        let xf = core.to_flat(core.flatten(x))
+        let yf = []
+        if y_opt["t"] != nil:
+            yf = tensor.nd_to_list(y_opt["t"])
+        if len(xf) != len(yf):
+            raise "lumen_numpy: cov inputs must have same length"
+        rows.push(xf)
+        rows.push(yf)
+    let m = len(rows)
+    let n = len(rows[0])
+    let denom = (n - ddof) * 1.0
+    if denom <= 0.0:
+        raise "lumen_numpy: insufficient samples for cov"
+    let means = []
+    for i in 0..m:
+        let s = 0.0
+        for j in 0..n:
+            s = s + float(rows[i][j])
+        means.push(s / (n * 1.0))
+    let out = []
+    for i in 0..m:
+        for j in 0..m:
+            let s = 0.0
+            for k in 0..n:
+                s = s + (float(rows[i][k]) - means[i]) * (float(rows[j][k]) - means[j])
+            out.push(s / denom)
+    return core.from_flat([m, m], out, "f64")
+
+pub fn corrcoef(x: map, y_opt: map? = nil) -> map:
+    let cm = cov(x, y_opt, 1)
+    let m = int(cm["shape"][0])
+    let cf = core.to_flat(cm)
+    let out = []
+    for i in 0..m:
+        let si = math.sqrt(math.max(0.0, float(cf[i * m + i])))
+        for j in 0..m:
+            let sj = math.sqrt(math.max(0.0, float(cf[j * m + j])))
+            if si == 0.0 or sj == 0.0:
+                out.push(math.sqrt(-1.0))
+            else:
+                out.push(float(cf[i * m + j]) / (si * sj))
+    return core.from_flat([m, m], out, "f64")
+
+pub fn polyval(coeffs: map, x: map) -> map:
+    let cf = core.to_flat(core.flatten(coeffs))
+    let xf = core.to_flat(x)
+    let out = []
+    for xv in xf:
+        let acc = 0.0
+        for c in cf:
+            acc = acc * float(xv) + float(c)
+        out.push(acc)
+    return core.from_flat(x["shape"], out, "f64")

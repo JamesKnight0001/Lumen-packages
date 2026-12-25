@@ -32,6 +32,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `lumen_image` | `0.1.0` | Pure Lumen image processing (PNG/APNG, JPEG, GIF89a, BMP, TGA, PNM/PAM, QOI, HDR, ICO/CUR/ICNS, TIFF, XBM/XPM, PCX codecs; color spaces & dithering; resampling & transforms; filters & morphology; 2D drawing, bitmap text & SVG; 18 blend modes & layers; EXIF/XMP; SSIM/PSNR/aHash/dHash; animation & batch) | `lumen add lumen_image` |
 | `lumen_plot` | `0.1.0` | Pure Lumen 2D/3D math graphing & scientific visualization (expr parser, calculus/ODE/PDE/vector calc, complex domain coloring, fractals, stats, 3D surfaces & FEM meshes, LaTeX-style math text, real-time ring buffers, GIF/APNG animation, PNG/BMP/SVG/EPS/PGF/PDF/HTML export) | `lumen add lumen_plot` |
 | `lumen_view` | `0.1.0` | Interactive desktop window viewer (Win32 + OpenGL3 via Dear ImGui) and headless preview for `lumen_image` and `lumen_plot` (pan/zoom, pixel/data inspectors, gallery mode, Save PNG/SVG/HTML) | `lumen add stb_rect_pack stb_truetype imgui lumen_image lumen_plot lumen_view` |
+| `lumen_numpy` | `0.1.0` | Pure-Lumen NumPy-compatible N-D arrays on stdlib `tensor.nd_*` (broadcasting, slicing, masking, ufuncs, axis reductions, LU/QR/Cholesky/SVD/eigh/lstsq, FFT/RFFT/FFT2, deterministic RNG, einsum) | `lumen add lumen_numpy` |
 
 ## Search & Install
 

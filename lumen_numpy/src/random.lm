@@ -1,0 +1,198 @@
+# Deterministic seedable RNG (LCG/Xorshift64-style state independent of global rand)
+# with uniform, normal (Box-Muller), exponential, gamma (Marsaglia-Tsang), beta,
+# binomial, poisson, chisquare, randint, choice, shuffle, and permutation.
+
+import math
+import .core
+
+const PI = 3.141592653589793
+
+pub fn rng_new(seed: i64 = 42) -> map:
+    let s = seed & 0x7FFFFFFFFFFFFFFF
+    if s == 0:
+        s = 0x9E3779B97F4A7C15 & 0x7FFFFFFFFFFFFFFF
+    return {"state": s, "has_spare": false, "spare": 0.0}
+
+fn next_u32(rng: map) -> i64:
+    # Deterministic non-overflowing Xorshift64* masked to positive 63-bit word
+    let x = int(rng["state"]) & 0x7FFFFFFFFFFFFFFF
+    x = x ^ ((x << 13) & 0x7FFFFFFFFFFFFFFF)
+    x = x ^ (x >> 7)
+    x = x ^ ((x << 17) & 0x7FFFFFFFFFFFFFFF)
+    x = x & 0x7FFFFFFFFFFFFFFF
+    if x == 0:
+        x = 123456789
+    rng["state"] = x
+    return (x >> 16) & 0x7FFFFFFF
+
+pub fn rng_float(rng: map) -> f64:
+    return (next_u32(rng) * 1.0) / 2147483648.0
+
+pub fn rng_normal_scalar(rng: map) -> f64:
+    if rng["has_spare"] == true:
+        rng["has_spare"] = false
+        return float(rng["spare"])
+    let u1 = rng_float(rng)
+    if u1 < 1.0e-12:
+        u1 = 1.0e-12
+    let u2 = rng_float(rng)
+    let r = math.sqrt(-2.0 * math.log(u1))
+    let theta = 2.0 * PI * u2
+    rng["spare"] = r * math.sin(theta)
+    rng["has_spare"] = true
+    return r * math.cos(theta)
+
+pub fn rng_uniform(rng: map, low: f64, high: f64, sh: list) -> map:
+    let n = core.shape_numel(sh)
+    let span = high - low
+    let out = []
+    for _ in 0..n:
+        out.push(low + rng_float(rng) * span)
+    return core.from_flat(sh, out, "f64")
+
+pub fn rng_rand(rng: map, sh: list) -> map = rng_uniform(rng, 0.0, 1.0, sh)
+
+pub fn rng_normal(rng: map, mu: f64, sigma: f64, sh: list) -> map:
+    if sigma < 0.0:
+        raise "lumen_numpy.random: sigma must be non-negative"
+    let n = core.shape_numel(sh)
+    let out = []
+    for _ in 0..n:
+        out.push(mu + sigma * rng_normal_scalar(rng))
+    return core.from_flat(sh, out, "f64")
+
+pub fn rng_randn(rng: map, sh: list) -> map = rng_normal(rng, 0.0, 1.0, sh)
+
+pub fn rng_randint(rng: map, low: i64, high: i64, sh: list) -> map:
+    if high <= low:
+        raise "lumen_numpy.random: high must be greater than low"
+    let span = high - low
+    let n = core.shape_numel(sh)
+    let out = []
+    for _ in 0..n:
+        out.push(low + (next_u32(rng) % span))
+    return core.from_flat(sh, out, "i64")
+
+pub fn rng_exponential(rng: map, scale: f64, sh: list) -> map:
+    if scale <= 0.0:
+        raise "lumen_numpy.random: scale must be positive"
+    let n = core.shape_numel(sh)
+    let out = []
+    for _ in 0..n:
+        let u = rng_float(rng)
+        if u < 1.0e-12:
+            u = 1.0e-12
+        out.push(-scale * math.log(u))
+    return core.from_flat(sh, out, "f64")
+
+fn gamma_scalar(rng: map, shape_k: f64, scale: f64) -> f64:
+    if shape_k < 1.0:
+        let u = rng_float(rng)
+        if u < 1.0e-12:
+            u = 1.0e-12
+        return gamma_scalar(rng, shape_k + 1.0, scale) * math.pow(u, 1.0 / shape_k)
+    let d = shape_k - 1.0 / 3.0
+    let c = 1.0 / math.sqrt(9.0 * d)
+    while true:
+        let z = rng_normal_scalar(rng)
+        let v = 1.0 + c * z
+        if v > 0.0:
+            v = v * v * v
+            let u = rng_float(rng)
+            if u < 1.0 - 0.0331 * z * z * z * z:
+                return d * v * scale
+            if u > 0.0 and math.log(u) < 0.5 * z * z + d * (1.0 - v + math.log(v)):
+                return d * v * scale
+    return d * scale
+
+pub fn rng_gamma(rng: map, shape_k: f64, scale: f64, out_sh: list) -> map:
+    if shape_k <= 0.0 or scale <= 0.0:
+        raise "lumen_numpy.random: gamma parameters must be positive"
+    let n = core.shape_numel(out_sh)
+    let out = []
+    for _ in 0..n:
+        out.push(gamma_scalar(rng, shape_k, scale))
+    return core.from_flat(out_sh, out, "f64")
+
+pub fn rng_beta(rng: map, a: f64, b: f64, out_sh: list) -> map:
+    if a <= 0.0 or b <= 0.0:
+        raise "lumen_numpy.random: beta parameters must be positive"
+    let n = core.shape_numel(out_sh)
+    let out = []
+    for _ in 0..n:
+        let ga = gamma_scalar(rng, a, 1.0)
+        let gb = gamma_scalar(rng, b, 1.0)
+        out.push(ga / (ga + gb))
+    return core.from_flat(out_sh, out, "f64")
+
+pub fn rng_chisquare(rng: map, df: f64, out_sh: list) -> map:
+    return rng_gamma(rng, df * 0.5, 2.0, out_sh)
+
+pub fn rng_binomial(rng: map, trials: i64, p: f64, out_sh: list) -> map:
+    if trials < 0 or p < 0.0 or p > 1.0:
+        raise "lumen_numpy.random: invalid binomial parameters"
+    let n = core.shape_numel(out_sh)
+    let out = []
+    for _ in 0..n:
+        let hits = 0
+        for _ in 0..trials:
+            if rng_float(rng) < p:
+                hits = hits + 1
+        out.push(hits)
+    return core.from_flat(out_sh, out, "i64")
+
+pub fn rng_poisson(rng: map, lam: f64, out_sh: list) -> map:
+    if lam < 0.0:
+        raise "lumen_numpy.random: lambda must be non-negative"
+    let n = core.shape_numel(out_sh)
+    let out = []
+    let lim = math.exp(-lam)
+    for _ in 0..n:
+        let k = 0
+        let prod = 1.0
+        while prod > lim:
+            k = k + 1
+            prod = prod * rng_float(rng)
+        out.push(k - 1)
+    return core.from_flat(out_sh, out, "i64")
+
+pub fn rng_permutation(rng: map, n: i64) -> map:
+    if n < 0:
+        raise "lumen_numpy.random: permutation n must be non-negative"
+    let arr = []
+    for i in 0..n:
+        arr.push(i)
+    let i = n - 1
+    while i > 0:
+        let j = next_u32(rng) % (i + 1)
+        let tmp = arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+        i = i - 1
+    return core.from_flat([n], arr, "i64")
+
+pub fn rng_shuffle(rng: map, a: map) -> map:
+    let flat = core.to_flat(a)
+    let n = len(flat)
+    let perm = core.to_flat(rng_permutation(rng, n))
+    let out = []
+    for idx in perm:
+        out.push(flat[int(idx)])
+    return core.from_flat(a["shape"], out, str(a["dtype"]))
+
+pub fn rng_choice(rng: map, a: map, size_n: i64, replace: bool = true) -> map:
+    let flat = core.to_flat(core.flatten(a))
+    let n = len(flat)
+    if size_n < 0 or n == 0:
+        raise "lumen_numpy.random: invalid choice arguments"
+    if not replace and size_n > n:
+        raise "lumen_numpy.random: cannot sample without replacement when size > population"
+    let out = []
+    if replace:
+        for _ in 0..size_n:
+            out.push(flat[next_u32(rng) % n])
+    else:
+        let perm = core.to_flat(rng_permutation(rng, n))
+        for i in 0..size_n:
+            out.push(flat[int(perm[i])])
+    return core.from_flat([size_n], out, str(a["dtype"]))

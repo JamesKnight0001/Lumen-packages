@@ -1,0 +1,263 @@
+# 1D & 2D Fast Fourier Transform (iterative Cooley-Tukey radix-2 + exact DFT fallback
+# for arbitrary non-power-of-2 lengths), rfft/irfft, fftshift, fftfreq & window functions.
+
+import math
+import .core
+import .shape_ops
+
+const PI = 3.141592653589793
+
+fn is_pow2(n: i64) -> bool:
+    return n > 0 and (n & (n - 1)) == 0
+
+fn fft_radix2_inplace(re: list, im: list, inverse: bool):
+    let n = len(re)
+    let j = 0
+    for i in 1..n:
+        let bit = n >> 1
+        while (j & bit) != 0:
+            j = j ^ bit
+            bit = bit >> 1
+        j = j ^ bit
+        if i < j:
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+    let size = 2
+    let sign = -1.0
+    if inverse:
+        sign = 1.0
+    while size <= n:
+        let half = size / 2
+        let ang_step = sign * 2.0 * PI / (size * 1.0)
+        let wr_step = math.cos(ang_step)
+        let wi_step = math.sin(ang_step)
+        let start = 0
+        while start < n:
+            let wr = 1.0
+            let wi = 0.0
+            for k in 0..half:
+                let p = start + k
+                let q = p + half
+                let tr = wr * re[q] - wi * im[q]
+                let ti = wr * im[q] + wi * re[q]
+                re[q] = re[p] - tr
+                im[q] = im[p] - ti
+                re[p] = re[p] + tr
+                im[p] = im[p] + ti
+                let nwr = wr * wr_step - wi * wi_step
+                wi = wr * wi_step + wi * wr_step
+                wr = nwr
+            start = start + size
+        size = size * 2
+    if inverse:
+        let inv_n = 1.0 / (n * 1.0)
+        for i in 0..n:
+            re[i] = re[i] * inv_n
+            im[i] = im[i] * inv_n
+
+fn dft_exact(re_in: list, im_in: list, inverse: bool) -> map:
+    let n = len(re_in)
+    let sign = -1.0
+    if inverse:
+        sign = 1.0
+    let re = []
+    let im = []
+    for k in 0..n:
+        let sr = 0.0
+        let si = 0.0
+        let base = sign * 2.0 * PI * (k * 1.0) / (n * 1.0)
+        for t in 0..n:
+            let ang = base * (t * 1.0)
+            let c = math.cos(ang)
+            let s = math.sin(ang)
+            sr = sr + re_in[t] * c - im_in[t] * s
+            si = si + re_in[t] * s + im_in[t] * c
+        if inverse:
+            sr = sr / (n * 1.0)
+            si = si / (n * 1.0)
+        re.push(sr)
+        im.push(si)
+    return {"re": re, "im": im}
+
+fn fft_core(re_in: list, im_in: list, inverse: bool) -> map:
+    let n = len(re_in)
+    if n == 0:
+        return {"re": [], "im": []}
+    if n == 1:
+        return {"re": [float(re_in[0])], "im": [float(im_in[0])]}
+    if is_pow2(n):
+        let re = []
+        let im = []
+        for i in 0..n:
+            re.push(float(re_in[i]))
+            im.push(float(im_in[i]))
+        fft_radix2_inplace(re, im, inverse)
+        return {"re": re, "im": im}
+    return dft_exact(re_in, im_in, inverse)
+
+pub fn fft(re_arr: map, im_opt: map? = nil) -> map:
+    let re_in = core.to_flat(core.flatten(re_arr))
+    let n = len(re_in)
+    let im_in = []
+    if im_opt == nil:
+        for _ in 0..n:
+            im_in.push(0.0)
+    else:
+        let raw_im = core.to_flat(core.from_tensor(im_opt["t"]))
+        if len(raw_im) != n:
+            raise "lumen_numpy.fft: imaginary length mismatch"
+        for v in raw_im:
+            im_in.push(float(v))
+    let res = fft_core(re_in, im_in, false)
+    return {
+        "re": core.from_flat([n], res["re"], "f64"),
+        "im": core.from_flat([n], res["im"], "f64"),
+    }
+
+pub fn ifft(re_arr: map, im_arr: map) -> map:
+    let re_in = core.to_flat(core.flatten(re_arr))
+    let im_in = core.to_flat(core.flatten(im_arr))
+    let n = len(re_in)
+    if len(im_in) != n:
+        raise "lumen_numpy.ifft: length mismatch"
+    let res = fft_core(re_in, im_in, true)
+    return {
+        "re": core.from_flat([n], res["re"], "f64"),
+        "im": core.from_flat([n], res["im"], "f64"),
+    }
+
+pub fn rfft(real_arr: map) -> map:
+    let full = fft(real_arr, nil)
+    let n = core.size(real_arr)
+    let half = n / 2 + 1
+    return {
+        "re": core.slice_axis(full["re"], 0, 0, half),
+        "im": core.slice_axis(full["im"], 0, 0, half),
+        "n": n,
+    }
+
+pub fn irfft(spec: map, n_opt: i64 = 0) -> map:
+    let r_re = core.to_flat(spec["re"])
+    let r_im = core.to_flat(spec["im"])
+    let m = len(r_re)
+    let n = n_opt
+    if n <= 0:
+        if spec.has("n"):
+            n = int(spec["n"])
+        else:
+            n = (m - 1) * 2
+    let re = []
+    let im = []
+    for i in 0..n:
+        if i < m:
+            re.push(float(r_re[i]))
+            im.push(float(r_im[i]))
+        else:
+            let mirror = n - i
+            re.push(float(r_re[mirror]))
+            im.push(-float(r_im[mirror]))
+    let res = fft_core(re, im, true)
+    return core.from_flat([n], res["re"], "f64")
+
+pub fn fft2(re_2d: map, im_opt: map? = nil) -> map:
+    let sh = re_2d["shape"]
+    if len(sh) != 2:
+        raise "lumen_numpy.fft2: expected 2D array"
+    let rows = int(sh[0])
+    let cols = int(sh[1])
+    let rf = core.to_flat(re_2d)
+    let imf = []
+    if im_opt == nil:
+        for _ in 0..(rows * cols):
+            imf.push(0.0)
+    else:
+        imf = core.to_flat(core.from_tensor(im_opt["t"]))
+    let mid_r = []
+    let mid_i = []
+    for _ in 0..(rows * cols):
+        mid_r.push(0.0)
+        mid_i.push(0.0)
+    for r in 0..rows:
+        let rr = []
+        let ri = []
+        for c in 0..cols:
+            rr.push(float(rf[r * cols + c]))
+            ri.push(float(imf[r * cols + c]))
+        let fr = fft_core(rr, ri, false)
+        for c in 0..cols:
+            mid_r[r * cols + c] = fr["re"][c]
+            mid_i[r * cols + c] = fr["im"][c]
+    let out_r = []
+    let out_i = []
+    for _ in 0..(rows * cols):
+        out_r.push(0.0)
+        out_i.push(0.0)
+    for c in 0..cols:
+        let cr = []
+        let ci = []
+        for r in 0..rows:
+            cr.push(mid_r[r * cols + c])
+            ci.push(mid_i[r * cols + c])
+        let fc = fft_core(cr, ci, false)
+        for r in 0..rows:
+            out_r[r * cols + c] = fc["re"][r]
+            out_i[r * cols + c] = fc["im"][r]
+    return {
+        "re": core.from_flat([rows, cols], out_r, "f64"),
+        "im": core.from_flat([rows, cols], out_i, "f64"),
+    }
+
+pub fn fftfreq(n: i64, d: f64 = 1.0) -> map:
+    if n <= 0 or d == 0.0:
+        raise "lumen_numpy.fftfreq: invalid n or d"
+    let val = 1.0 / ((n * 1.0) * d)
+    let split_i = (n - 1) / 2 + 1
+    let out = []
+    for i in 0..split_i:
+        out.push((i * 1.0) * val)
+    for i in split_i..n:
+        out.push(((i - n) * 1.0) * val)
+    return core.from_flat([n], out, "f64")
+
+pub fn fftshift(a: map) -> map:
+    let n = int(a["shape"][0])
+    return shape_ops.roll(a, n / 2, 0)
+
+pub fn ifftshift(a: map) -> map:
+    let n = int(a["shape"][0])
+    return shape_ops.roll(a, -(n / 2), 0)
+
+pub fn hanning(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    for n in 0..m:
+        out.push(0.5 - 0.5 * math.cos(2.0 * PI * (n * 1.0) / ((m - 1) * 1.0)))
+    return core.from_flat([m], out, "f64")
+
+pub fn hamming(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    for n in 0..m:
+        out.push(0.54 - 0.46 * math.cos(2.0 * PI * (n * 1.0) / ((m - 1) * 1.0)))
+    return core.from_flat([m], out, "f64")
+
+pub fn blackman(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    for n in 0..m:
+        let t = 2.0 * PI * (n * 1.0) / ((m - 1) * 1.0)
+        out.push(0.42 - 0.5 * math.cos(t) + 0.08 * math.cos(2.0 * t))
+    return core.from_flat([m], out, "f64")
