@@ -1,0 +1,198 @@
+import math
+import lumen_numpy as np
+
+fn shape_eq(a: list, b: list) -> bool:
+    if len(a) != len(b):
+        return false
+    for i in 0..len(a):
+        if int(a[i]) != int(b[i]):
+            return false
+    return true
+
+@test
+fn test_creation_shape_broadcast_and_indexing():
+    let a = np.array([[1, 2, 3], [4, 5, 6]], "f64")
+    assert(shape_eq(np.shape(a), [2, 3]))
+    assert(np.ndim(a) == 2 and np.size(a) == 6)
+    assert(np.dtype(a) == "f64")
+    assert(np.get(a, [1, 2]) == 6.0)
+    assert(np.get(a, [-1, -1]) == 6.0)
+    let a2 = np.set(a, [0, 1], 99.0)
+    assert(np.get(a2, [0, 1]) == 99.0)
+    assert(np.get(a, [0, 1]) == 2.0)
+
+    let r = np.reshape(np.arange(0.0, 12.0, 1.0), [3, -1])
+    assert(shape_eq(np.shape(r), [3, 4]))
+    assert(shape_eq(np.shape(np.T(r)), [4, 3]))
+    let sl = np.slice_axis(r, 1, 1, 3)
+    assert(shape_eq(np.shape(sl), [3, 2]))
+    assert(np.get(sl, [0, 0]) == 1.0 and np.get(sl, [2, 1]) == 10.0)
+
+    let b = np.array([10.0, 20.0, 30.0])
+    let bc = np.add(a, b)
+    assert(shape_eq(np.shape(bc), [2, 3]))
+    assert(np.allclose(bc, np.array([[11, 22, 33], [14, 25, 36]])))
+
+    let ls = np.linspace(0.0, 1.0, 5)
+    assert(np.allclose(ls, np.array([0.0, 0.25, 0.5, 0.75, 1.0])))
+    let mg = np.meshgrid(np.array([1, 2]), np.array([10, 20, 30]))
+    assert(shape_eq(np.shape(mg["X"]), [3, 2]) and shape_eq(np.shape(mg["Y"]), [3, 2]))
+
+    let m = np.gt(a, np.array([3.0]))
+    let sel = np.mask_select(a, m)
+    assert(np.allclose(sel, np.array([4.0, 5.0, 6.0])))
+    let w = np.where(m, a, np.zeros_like(a))
+    assert(np.allclose(w, np.array([[0, 0, 0], [4, 5, 6]])))
+
+    let cat = np.vstack([np.array([1, 2]), np.array([3, 4])])
+    assert(shape_eq(np.shape(cat), [2, 2]))
+    let sp = np.split(cat, 2, 0)
+    assert(len(sp) == 2 and shape_eq(np.shape(sp[0]), [1, 2]))
+    assert(np.allclose(np.unique(np.array([3, 1, 2, 1, 3])), np.array([1, 2, 3])))
+    assert(np.allclose(np.searchsorted(np.array([1, 3, 5, 7]), np.array([0, 3, 6, 9])), np.array([0, 1, 3, 4])))
+
+    # Empty array safety
+    let e = np.zeros([0, 3], "f64")
+    assert(np.size(e) == 0 and np.sum(e) == 0.0 and len(np.to_flat(e)) == 0)
+
+@test
+fn test_ufuncs_reductions_and_stats():
+    let x = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert(math.abs(np.sum(x) - 21.0) < 1.0e-9)
+    assert(np.allclose(np.sum(x, 0), np.array([5.0, 7.0, 9.0])))
+    assert(np.allclose(np.sum(x, 1), np.array([6.0, 15.0])))
+    assert(shape_eq(np.shape(np.sum(x, 1, true)), [2, 1]))
+    assert(math.abs(np.mean(x) - 3.5) < 1.0e-9)
+    assert(math.abs(np.median(x) - 3.5) < 1.0e-9)
+    assert(np.argmax(x) == 5 and np.argmin(x) == 0)
+    assert(np.allclose(np.cumsum(np.array([1, 2, 3, 4])), np.array([1, 3, 6, 10])))
+    assert(np.allclose(np.diff(np.array([1, 4, 9, 16])), np.array([3, 5, 7])))
+
+    let ang = np.array([0.0, 1.5707963267948966])
+    assert(np.allclose(np.add(np.square(np.sin(ang)), np.square(np.cos(ang))), np.ones([2])))
+    assert(np.allclose(np.log(np.exp(np.array([0.0, 1.0, 2.0]))), np.array([0.0, 1.0, 2.0])))
+    assert(np.allclose(np.relu(np.array([-2.0, 0.0, 3.0])), np.array([0.0, 0.0, 3.0])))
+    assert(math.abs(np.sum(np.softmax(np.array([1.0, 2.0, 3.0]))) - 1.0) < 1.0e-9)
+    assert(np.allclose(np.convolve_1d(np.array([1, 2, 3]), np.array([0, 1, 0.5]), "full"), np.array([0, 1, 2.5, 4, 1.5])))
+    let h = np.histogram(np.array([0.1, 0.2, 0.8, 0.9]), 2)
+    assert(np.allclose(h["counts"], np.array([2, 2])))
+    let cc = np.corrcoef(np.array([1, 2, 3, 4]), np.array([2, 4, 6, 8]))
+    assert(math.abs(np.get(cc, [0, 1]) - 1.0) < 1.0e-9)
+
+@test
+fn test_linalg_decompositions_and_solvers():
+    let a = np.array([[4.0, 1.0, 2.0], [1.0, 3.0, 0.0], [2.0, 0.0, 5.0]])
+    let b = np.array([9.0, 7.0, 17.0])
+    let x = np.solve(a, b)
+    assert(np.allclose(np.dot(a, x), b, 1.0e-8, 1.0e-8))
+    assert(np.allclose(np.matmul(a, np.inv(a)), np.eye(3), 1.0e-7, 1.0e-7))
+    assert(math.abs(np.det(a) - 43.0) < 1.0e-7)
+    assert(np.matrix_rank(a) == 3)
+
+    let lu = np.lu(a)
+    let pa = np.matmul(lu["P"], a)
+    let l_u = np.matmul(lu["L"], lu["U"])
+    assert(np.allclose(pa, l_u, 1.0e-8, 1.0e-8))
+
+    let chol = np.cholesky(a)
+    assert(np.allclose(np.matmul(chol, np.T(chol)), a, 1.0e-8, 1.0e-8))
+
+    let qr = np.qr(a)
+    assert(np.allclose(np.matmul(np.T(qr["Q"]), qr["Q"]), np.eye(3), 1.0e-8, 1.0e-8))
+    assert(np.allclose(np.matmul(qr["Q"], qr["R"]), a, 1.0e-8, 1.0e-8))
+
+    let eig = np.eigh(a)
+    let recon_e = np.matmul(np.matmul(eig["vectors"], np.diag(eig["values"])), np.T(eig["vectors"]))
+    assert(np.allclose(recon_e, a, 1.0e-7, 1.0e-7))
+
+    let rect = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    let sres = np.svd(rect)
+    let recon_s = np.matmul(np.matmul(sres["U"], np.diag(sres["S"])), sres["Vt"])
+    assert(np.allclose(recon_s, rect, 1.0e-7, 1.0e-7))
+    assert(np.allclose(np.matmul(np.pinv(rect), rect), np.eye(2), 1.0e-6, 1.0e-6))
+
+    let ls = np.lstsq(np.array([[1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]), np.array([2.0, 4.0, 6.0]))
+    assert(np.allclose(ls["x"], np.array([0.0, 2.0]), 1.0e-7, 1.0e-7))
+    assert(np.allclose(np.cross(np.array([1, 0, 0]), np.array([0, 1, 0])), np.array([0, 0, 1])))
+    assert(np.allclose(np.matrix_power(np.array([[1, 1], [1, 0]]), 5), np.array([[8, 5], [5, 3]])))
+
+@test
+fn test_fft_random_and_einsum():
+    # Power-of-2 round trip (true c128 arrays!)
+    let sig = np.array([1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0])
+    let sp = np.fft(sig)
+    assert(np.dtype(sp) == "c128")
+    let back = np.ifft(sp)
+    assert(np.allclose(np.real(back), sig, 1.0e-8, 1.0e-8))
+    assert(np.allclose(np.imag(back), np.zeros([8]), 1.0e-8, 1.0e-8))
+    assert(np.allclose(np.irfft(np.rfft(sig), 8), sig, 1.0e-8, 1.0e-8))
+
+    # Non-power-of-2 round trip via Bluestein O(n log n) FFT (length 5)
+    let sig5 = np.array([1.0, 0.0, -1.0, 2.0, 3.0])
+    let sp5 = np.fft(sig5)
+    let b5 = np.ifft(sp5)
+    assert(np.allclose(np.real(b5), sig5, 1.0e-8, 1.0e-8))
+
+    let g2 = np.array([[1.0, 2.0], [3.0, 4.0]])
+    let f2 = np.fft2(g2)
+    assert(math.abs(np.get(np.real(f2), [0, 0]) - 10.0) < 1.0e-8)
+
+    # Reproducible RNG
+    let r1 = np.rng_new(12345)
+    let r2 = np.rng_new(12345)
+    assert(np.allclose(np.rng_randn(r1, [4, 4]), np.rng_randn(r2, [4, 4])))
+    let samples = np.rng_normal(r1, 5.0, 2.0, [400])
+    assert(math.abs(np.mean(samples) - 5.0) < 0.5)
+    let perm = np.rng_permutation(r1, 10)
+    assert(np.allclose(np.sort(perm), np.arange(0.0, 10.0, 1.0, "i64")))
+
+    # Einsum
+    let m1 = np.array([[1.0, 2.0], [3.0, 4.0]])
+    let m2 = np.array([[5.0, 6.0], [7.0, 8.0]])
+    assert(np.allclose(np.einsum("ij,jk->ik", [m1, m2]), np.matmul(m1, m2)))
+    assert(np.allclose(np.einsum("ij,jk", [m1, m2]), np.matmul(m1, m2)))
+    assert(np.allclose(np.einsum("ij->ji", [m1]), np.T(m1)))
+    assert(np.allclose(np.einsum("ii->i", [m1]), np.diag(m1)))
+    assert(math.abs(np.item(np.einsum("ij->", [m1])) - 10.0) < 1.0e-9)
+    assert(np.allclose(np.einsum("i,j->ij", [np.array([1, 2]), np.array([3, 4, 5])]), np.outer(np.array([1, 2]), np.array([3, 4, 5]))))
+
+    let b1 = np.reshape(np.arange(0.0, 12.0, 1.0), [2, 2, 3])
+    let b2 = np.reshape(np.arange(0.0, 12.0, 1.0), [2, 3, 2])
+    assert(np.allclose(np.einsum("bij,bjk->bik", [b1, b2]), np.matmul(b1, b2)))
+
+@test
+fn test_large_and_hostile_inputs():
+    let big = np.arange(0.0, 5000.0, 1.0)
+    assert(np.size(big) == 5000)
+    assert(math.abs(np.sum(big) - 12497500.0) < 1.0e-3)
+
+    let caught = 0
+    try:
+        let _x = np.zeros([-1, 3])
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = np.zeros([10000, 10000])
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = np.array([1, 2, 3], "complex999")
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = np.add(np.zeros([2, 3]), np.zeros([2, 4]))
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = np.solve(np.array([[1.0, 2.0], [2.0, 4.0]]), np.array([1.0, 2.0]))
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = np.cholesky(np.array([[-1.0, 0.0], [0.0, 1.0]]))
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = np.einsum("ij,kl->iz", [np.eye(2), np.eye(2)])
+    catch _e:
+        caught = caught + 1
+    assert(caught == 7)

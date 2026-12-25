@@ -1,0 +1,273 @@
+# Binary EXIF IFD reader/writer (TIFF header, standard tags, Orientation 1..8, GPS detection),
+# XMP packet parser/builder, auto_orient transform, and metadata strip/copy helpers.
+
+import bytes
+import .core
+import .transform
+
+fn exif_tag_name(tag: i64) -> str:
+    let names = {
+        270: "Description",
+        271: "Make",
+        272: "Model",
+        274: "Orientation",
+        282: "XResolution",
+        283: "YResolution",
+        305: "Software",
+        306: "DateTime",
+        315: "Artist",
+        33432: "Copyright",
+        34853: "GPSIFDPointer",
+        34665: "ExifIFDPointer",
+    }
+    if names.has(tag):
+        return names[tag]
+    return "Tag_" + str(tag)
+
+fn read_u16_ord(data: list, off: i64, le: bool) -> i64:
+    if le:
+        return core.read_u16_le(data, off)
+    return core.read_u16_be(data, off)
+
+fn read_u32_ord(data: list, off: i64, le: bool) -> i64:
+    if le:
+        return core.read_u32_le(data, off)
+    return core.read_u32_be(data, off)
+
+fn read_ascii_slice(data: list, start: i64, count: i64) -> str:
+    let raw = []
+    let i = 0
+    while i < count and start + i < len(data):
+        let b = data[start + i] & 255
+        if b == 0:
+            break
+        raw.push(b)
+        i = i + 1
+    return bytes.to_str(raw)
+
+pub fn exif_parse(raw_bytes: list) -> map:
+    let out = {}
+    if len(raw_bytes) < 8:
+        return out
+    let off = 0
+    if len(raw_bytes) >= 14:
+        if (raw_bytes[0] & 255) == 69 and (raw_bytes[1] & 255) == 120 and (raw_bytes[2] & 255) == 105 and (raw_bytes[3] & 255) == 102 and (raw_bytes[4] & 255) == 0 and (raw_bytes[5] & 255) == 0:
+            off = 6
+    if off + 8 > len(raw_bytes):
+        return out
+    let b0 = raw_bytes[off] & 255
+    let b1 = raw_bytes[off + 1] & 255
+    let le = true
+    if b0 == 0x49 and b1 == 0x49:
+        le = true
+    elif b0 == 0x4D and b1 == 0x4D:
+        le = false
+    else:
+        return out
+    let magic = read_u16_ord(raw_bytes, off + 2, le)
+    if magic != 42:
+        return out
+    let ifd0_rel = read_u32_ord(raw_bytes, off + 4, le)
+    let ifd0 = off + ifd0_rel
+    if ifd0 + 2 > len(raw_bytes):
+        return out
+    let n_entries = read_u16_ord(raw_bytes, ifd0, le)
+    if n_entries > 256:
+        raise "lumen_image: EXIF IFD entry count exceeds safety limit"
+    let pos = ifd0 + 2
+    for _ in 0..n_entries:
+        if pos + 12 > len(raw_bytes):
+            break
+        let tag = read_u16_ord(raw_bytes, pos, le)
+        let ftype = read_u16_ord(raw_bytes, pos + 2, le)
+        let count = read_u32_ord(raw_bytes, pos + 4, le)
+        let name = exif_tag_name(tag)
+        if ftype == 2:
+            if count <= 4:
+                out[name] = read_ascii_slice(raw_bytes, pos + 8, count)
+            else:
+                let voff = off + read_u32_ord(raw_bytes, pos + 8, le)
+                if voff >= 0 and voff + count <= len(raw_bytes):
+                    out[name] = read_ascii_slice(raw_bytes, voff, count)
+        elif ftype == 3:
+            out[name] = read_u16_ord(raw_bytes, pos + 8, le)
+        elif ftype == 4:
+            out[name] = read_u32_ord(raw_bytes, pos + 8, le)
+        elif ftype == 5:
+            let roff = off + read_u32_ord(raw_bytes, pos + 8, le)
+            if roff >= 0 and roff + 8 <= len(raw_bytes):
+                let num = read_u32_ord(raw_bytes, roff, le)
+                let den = read_u32_ord(raw_bytes, roff + 4, le)
+                if den != 0:
+                    out[name] = (num * 1.0) / (den * 1.0)
+        if tag == 34853:
+            out["has_gps"] = true
+        pos = pos + 12
+    return out
+
+fn exif_name_to_tag(name: str) -> i64:
+    let map_t = {
+        "Description": 270,
+        "Make": 271,
+        "Model": 272,
+        "Orientation": 274,
+        "Software": 305,
+        "DateTime": 306,
+        "Artist": 315,
+        "Copyright": 33432,
+    }
+    if map_t.has(name):
+        return int(map_t[name])
+    return 0
+
+pub fn exif_encode(tags: map) -> list:
+    let entries = []
+    for k in tags.keys():
+        let tag = exif_name_to_tag(k)
+        if tag == 0:
+            continue
+        if k == "Orientation":
+            entries.push({"tag": tag, "type": 3, "val": int(tags[k])})
+        else:
+            entries.push({"tag": tag, "type": 2, "val": str(tags[k])})
+
+    let out = bytes.from_str("Exif")
+    out.push(0)
+    out.push(0)
+    let tiff_start = len(out)
+    # Little-endian TIFF header
+    out.push(0x49)
+    out.push(0x49)
+    core.push_u16_le(out, 42)
+    core.push_u32_le(out, 8)
+    core.push_u16_le(out, len(entries))
+
+    let data_buf = []
+    let data_base = 8 + 2 + len(entries) * 12 + 4
+    for e in entries:
+        let tag = int(e["tag"])
+        let ftype = int(e["type"])
+        core.push_u16_le(out, tag)
+        core.push_u16_le(out, ftype)
+        if ftype == 3:
+            core.push_u32_le(out, 1)
+            core.push_u16_le(out, int(e["val"]))
+            core.push_u16_le(out, 0)
+        else:
+            let sb = bytes.from_str(str(e["val"]))
+            sb.push(0)
+            core.push_u32_le(out, len(sb))
+            if len(sb) <= 4:
+                for i in 0..4:
+                    if i < len(sb):
+                        out.push(sb[i] & 255)
+                    else:
+                        out.push(0)
+            else:
+                let rel = data_base + len(data_buf)
+                core.push_u32_le(out, rel)
+                for b in sb:
+                    data_buf.push(b & 255)
+    core.push_u32_le(out, 0)
+    for b in data_buf:
+        out.push(b)
+    return out
+
+pub fn xmp_build(fields: map) -> str:
+    let s = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description"
+    for k in fields.keys():
+        let v = str(fields[k]).replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+        s = s + " dc:" + str(k) + "=\"" + v + "\""
+    s = s + "/></rdf:RDF></x:xmpmeta>"
+    return s
+
+pub fn xmp_parse(xml: str) -> map:
+    let out = {}
+    let upper = xml.upper()
+    if upper.contains("<!ENTITY") or upper.contains("<!DOCTYPE"):
+        raise "lumen_image: XMP DTD/entity rejected (XXE guard)"
+    let i = 0
+    let n = len(xml)
+    while i < n:
+        let eq = xml[i:n].find("=\"")
+        if eq < 0:
+            break
+        let eq_pos = i + eq
+        let ks = eq_pos - 1
+        while ks >= 0 and xml[ks:ks + 1] != " " and xml[ks:ks + 1] != "\t" and xml[ks:ks + 1] != "\n":
+            ks = ks - 1
+        let k = xml[ks + 1:eq_pos].trim()
+        let vs = eq_pos + 2
+        let ve = xml[vs:n].find("\"")
+        if ve < 0:
+            break
+        let v = xml[vs:vs + ve].replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        if len(k) > 0 and not k.starts_with("xmlns"):
+            out[k] = v
+        i = vs + ve + 1
+    return out
+
+pub fn auto_orient(img: map) -> map:
+    let exif = img.get("exif", {})
+    if exif == nil or not exif.has("Orientation"):
+        return core.img_clone(img)
+    let ori = int(exif["Orientation"])
+    let res = img
+    if ori == 2:
+        res = transform.flip_h(img)
+    elif ori == 3:
+        res = transform.rotate_180(img)
+    elif ori == 4:
+        res = transform.flip_v(img)
+    elif ori == 5:
+        res = transform.transpose(img)
+    elif ori == 6:
+        res = transform.rotate_90(img)
+    elif ori == 7:
+        res = transform.flip_h(transform.rotate_90(img))
+    elif ori == 8:
+        res = transform.rotate_270(img)
+    else:
+        res = core.img_clone(img)
+    let new_exif = {}
+    for k in exif.keys():
+        if k == "Orientation":
+            new_exif[k] = 1
+        else:
+            new_exif[k] = exif[k]
+    res["exif"] = new_exif
+    return res
+
+pub fn meta_get(img: map, key: str, default_val):
+    let m = img.get("meta", {})
+    if m.has(key):
+        return m[key]
+    return default_val
+
+pub fn meta_set(img: map, key: str, val):
+    let m = img["meta"]
+    m[key] = val
+
+pub fn meta_copy(dst: map, src: map):
+    let dm = dst["meta"]
+    for k in src["meta"].keys():
+        dm[k] = src["meta"][k]
+    let de = dst["exif"]
+    for k in src["exif"].keys():
+        de[k] = src["exif"][k]
+
+pub fn meta_strip(img: map) -> map:
+    let out = core.img_clone(img)
+    out["meta"] = {}
+    out["exif"] = {}
+    return out
+
+pub fn meta_strip_gps(img: map) -> map:
+    let out = core.img_clone(img)
+    let clean_exif = {}
+    for k in out["exif"].keys():
+        let kl = str(k).lower()
+        if not kl.contains("gps"):
+            clean_exif[k] = out["exif"][k]
+    out["exif"] = clean_exif
+    return out

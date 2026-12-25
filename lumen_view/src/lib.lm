@@ -1,0 +1,269 @@
+# Lumen View — interactive desktop window viewer (Win32 + OpenGL3 via Dear ImGui)
+# plus headless software preview for lumen_image and lumen_plot.
+#
+# Live API:
+#   lv.show(obj)                 auto-detects lumen_image / RGBA buffer or lumen_plot figure
+#   lv.show_image(img)           interactive image viewer with pan/zoom/pixel RGBA inspector
+#   lv.show_image_path(path)     loads file via lumen_image.open_file and opens viewer
+#   lv.show_plot(fig)            interactive plot viewer with data (x, y) cursor & SVG/HTML export
+#   lv.show_gallery(items)       multi-item viewer with Prev/Next navigation
+#
+# Headless API (works on interp, vm, llvm, asm without a display):
+#   lv.render_viewer_headless(obj, opts_opt)
+
+import imgui as ig
+import lumen_image as li
+import lumen_plot as lp
+import .gl_tex
+import .viewport
+import .ui
+
+# --- Re-exported helpers ---
+pub fn view_state_new(title: str, mode: str, nearest: bool = false, item_count: i64 = 1) -> map = viewport.view_state_new(title, mode, nearest, item_count)
+pub fn compute_image_rect(vx: f64, vy: f64, vw: f64, vh: f64, img_w: i64, img_h: i64, state: map) -> map = viewport.compute_image_rect(vx, vy, vw, vh, img_w, img_h, state)
+pub fn screen_to_image_px(rect: map, img_w: i64, img_h: i64, mx: f64, my: f64) -> map = viewport.screen_to_image_px(rect, img_w, img_h, mx, my)
+pub fn screen_to_plot_coords(rect: map, fig: map?, mx: f64, my: f64) -> map = viewport.screen_to_plot_coords(rect, fig, mx, my)
+pub fn gl_upload_rgba(gl_state: map, width: i64, height: i64, pixels: list, nearest: bool) -> map = gl_tex.gl_upload_rgba(gl_state, width, height, pixels, nearest)
+pub fn gl_update_rgba(gl_state: map, tex: map, width: i64, height: i64, pixels: list, nearest: bool) = gl_tex.gl_update_rgba(gl_state, tex, width, height, pixels, nearest)
+pub fn gl_delete_texture(gl_state: map, tex: map) = gl_tex.gl_delete_texture(gl_state, tex)
+pub fn build_viewer_frame(ctx: map, state: map, raster: map, fig_opt: map?, tex_id: i64) -> map = ui.build_viewer_frame(ctx, state, raster, fig_opt, tex_id)
+
+fn opt_str(opts_opt: map?, key: str, fallback: str) -> str:
+    if opts_opt == nil:
+        return fallback
+    if opts_opt.has(key) and opts_opt[key] != nil:
+        return str(opts_opt[key])
+    return fallback
+
+fn opt_int(opts_opt: map?, key: str, fallback: i64) -> i64:
+    if opts_opt == nil:
+        return fallback
+    if opts_opt.has(key) and opts_opt[key] != nil:
+        return int(opts_opt[key])
+    return fallback
+
+fn opt_bool(opts_opt: map?, key: str, fallback: bool) -> bool:
+    if opts_opt == nil:
+        return fallback
+    if opts_opt.has(key) and opts_opt[key] != nil:
+        return opts_opt[key] == true
+    return fallback
+
+fn normalize_item(raw: map, fallback_title: str) -> map:
+    if raw.has("plot") and raw["plot"] != nil:
+        let fig = raw["plot"]
+        let _k = viewport.detect_item_kind(fig)
+        let title = str(raw.get("title", fig.get("title", fallback_title)))
+        return {"mode": "plot", "title": viewport.sanitize_title(title, fallback_title), "plot": fig, "image": nil}
+    if raw.has("image") and raw["image"] != nil:
+        let im = raw["image"]
+        let _k = viewport.detect_item_kind(im)
+        let title = str(raw.get("title", fallback_title))
+        return {"mode": "image", "title": viewport.sanitize_title(title, fallback_title), "plot": nil, "image": im}
+    let kind = viewport.detect_item_kind(raw)
+    if kind == "plot":
+        let title = str(raw.get("title", fallback_title))
+        return {"mode": "plot", "title": viewport.sanitize_title(title, fallback_title), "plot": raw, "image": nil}
+    return {"mode": "image", "title": viewport.sanitize_title(fallback_title, "Lumen Image"), "plot": nil, "image": raw}
+
+fn rasterize_entry(entry: map) -> map:
+    if entry["mode"] == "plot":
+        let cvs = lp.render_figure_raster(entry["plot"])
+        viewport.validate_rgba_buffer(cvs)
+        return cvs
+    let im = entry["image"]
+    viewport.validate_rgba_buffer(im)
+    return im
+
+fn handle_save_requests(state: map, entry: map, raster: map, save_prefix: str):
+    if state["req_save_png"] == true:
+        state["req_save_png"] = false
+        let n = int(state["save_counter"]) + 1
+        state["save_counter"] = n
+        let path = save_prefix + "_" + str(n) + ".png"
+        if entry["mode"] == "plot":
+            let sz = lp.save_png(entry["plot"], path)
+            state["status"] = "Saved " + path + " (" + str(sz) + " B)"
+        else:
+            let sz = li.save_file(raster, path)
+            state["status"] = "Saved " + path + " (" + str(sz) + " B)"
+    if state["req_save_svg"] == true:
+        state["req_save_svg"] = false
+        if entry["mode"] == "plot":
+            let n = int(state["save_counter"]) + 1
+            state["save_counter"] = n
+            let path = save_prefix + "_" + str(n) + ".svg"
+            let sz = lp.save_svg(entry["plot"], path)
+            state["status"] = "Saved " + path + " (" + str(sz) + " B)"
+    if state["req_save_html"] == true:
+        state["req_save_html"] = false
+        if entry["mode"] == "plot":
+            let n = int(state["save_counter"]) + 1
+            state["save_counter"] = n
+            let path = save_prefix + "_" + str(n) + ".html"
+            let sz = lp.save_html(entry["plot"], path, str(entry["title"]))
+            state["status"] = "Saved " + path + " (" + str(sz) + " B)"
+
+pub fn show_gallery(items: list, opts_opt: map? = nil) -> map:
+    if len(items) == 0:
+        raise "lumen_view: gallery items list cannot be empty"
+    let base_title = opt_str(opts_opt, "title", "Lumen View")
+    let entries = []
+    for i in 0..len(items):
+        let fb = base_title
+        if len(items) > 1:
+            fb = base_title + " [" + str(i + 1) + "/" + str(len(items)) + "]"
+        entries.push(normalize_item(items[i], fb))
+
+    let first = entries[0]
+    let cur_raster = rasterize_entry(first)
+    let win_w = opt_int(opts_opt, "width", 960)
+    let win_h = opt_int(opts_opt, "height", 700)
+    if win_w < 320:
+        win_w = 320
+    if win_h < 240:
+        win_h = 240
+    let max_frames = opt_int(opts_opt, "max_frames", 0)
+    let nearest = opt_bool(opts_opt, "nearest", false)
+    let save_prefix = opt_str(opts_opt, "save_prefix", "lumen_view")
+    if len(save_prefix) == 0:
+        save_prefix = "lumen_view"
+
+    let state = viewport.view_state_new(str(first["title"]), str(first["mode"]), nearest, len(entries))
+    let win = ig.win32_create_window(str(first["title"]), win_w, win_h)
+    let ctx = ig.CreateContext()
+    let gl = ig.ImGui_ImplOpenGL3_Init(ctx, win["hdc"])
+    let tex = gl_tex.gl_upload_rgba(gl, int(cur_raster["width"]), int(cur_raster["height"]), cur_raster["pixels"], nearest)
+
+    let frames = 0
+    let running = true
+    while running:
+        running = ig.ImGui_ImplWin32_ProcessEvents(ctx, win)
+        if not running:
+            break
+        let idx = int(state["item_index"])
+        let cur_entry = entries[idx]
+        ig.ImGui_ImplOpenGL3_NewFrame(ctx, gl)
+        ig.ImGui_ImplWin32_NewFrame(ctx, win)
+        ig.NewFrame(ctx)
+        let _rect = ui.build_viewer_frame(ctx, state, cur_raster, cur_entry["plot"], int(tex["tex_id"]))
+        let dd = ig.Render(ctx)
+        ig.ImGui_ImplOpenGL3_ClearState(gl, 0.08, 0.09, 0.12, 1.0)
+        ig.ImGui_ImplOpenGL3_RenderDrawData(dd, gl)
+        ig.ImGui_ImplOpenGL3_SwapBuffersState(gl)
+        frames = frames + 1
+
+        if state["dirty_tex"] == true:
+            state["dirty_tex"] = false
+            gl_tex.gl_set_texture_filter(gl, tex, state["nearest"] == true)
+
+        handle_save_requests(state, cur_entry, cur_raster, save_prefix)
+
+        if state["req_rerender"] == true:
+            state["req_rerender"] = false
+            cur_raster = rasterize_entry(cur_entry)
+            gl_tex.gl_update_rgba(gl, tex, int(cur_raster["width"]), int(cur_raster["height"]), cur_raster["pixels"], state["nearest"] == true)
+            state["status"] = "Re-rendered"
+
+        let changed_idx = false
+        if state["req_prev"] == true:
+            state["req_prev"] = false
+            idx = (idx - 1 + len(entries)) % len(entries)
+            changed_idx = true
+        elif state["req_next"] == true:
+            state["req_next"] = false
+            idx = (idx + 1) % len(entries)
+            changed_idx = true
+        if changed_idx:
+            state["item_index"] = idx
+            cur_entry = entries[idx]
+            state["mode"] = cur_entry["mode"]
+            state["title"] = cur_entry["title"]
+            state["show_crosshair"] = cur_entry["mode"] == "plot"
+            state["show_checker"] = cur_entry["mode"] == "image"
+            state["status"] = ""
+            viewport.viewport_reset(state)
+            cur_raster = rasterize_entry(cur_entry)
+            gl_tex.gl_update_rgba(gl, tex, int(cur_raster["width"]), int(cur_raster["height"]), cur_raster["pixels"], state["nearest"] == true)
+
+        if state["req_close"] == true:
+            running = false
+        if max_frames > 0 and frames >= max_frames:
+            running = false
+
+    gl_tex.gl_delete_texture(gl, tex)
+    ig.ImGui_ImplOpenGL3_Shutdown(gl)
+    ig.ImGui_ImplWin32_Shutdown(ctx, win)
+    return {"frames": frames, "item_index": int(state["item_index"]), "status": str(state["status"])}
+
+pub fn show_image(img: map, opts_opt: map? = nil) -> map:
+    let _k = viewport.detect_item_kind(img)
+    return show_gallery([{"image": img, "title": opt_str(opts_opt, "title", "Lumen Image")}], opts_opt)
+
+pub fn show_plot(fig: map, opts_opt: map? = nil) -> map:
+    let _k = viewport.detect_item_kind(fig)
+    let title = opt_str(opts_opt, "title", str(fig.get("title", "Lumen Plot")))
+    return show_gallery([{"plot": fig, "title": title}], opts_opt)
+
+pub fn show_rgba(width: i64, height: i64, pixels: list, opts_opt: map? = nil) -> map:
+    let buf = {"width": width, "height": height, "pixels": pixels}
+    viewport.validate_rgba_buffer(buf)
+    return show_image(buf, opts_opt)
+
+pub fn show_image_path(path: str, opts_opt: map? = nil) -> map:
+    let img = li.open_file(path)
+    let opts = {"title": path}
+    if opts_opt != nil:
+        for k in opts_opt.keys():
+            opts[k] = opts_opt[k]
+    return show_image(img, opts)
+
+pub fn show(obj: map, opts_opt: map? = nil) -> map:
+    let kind = viewport.detect_item_kind(obj)
+    if kind == "plot":
+        return show_plot(obj, opts_opt)
+    return show_image(obj, opts_opt)
+
+# Headless software-rendered preview of the full viewer UI (for CI, tests, and non-GUI environments).
+pub fn render_viewer_headless(obj: map, opts_opt: map? = nil) -> map:
+    let fb_title = opt_str(opts_opt, "title", "Lumen View")
+    let entry = normalize_item(obj, fb_title)
+    let raster = rasterize_entry(entry)
+    let w = opt_int(opts_opt, "width", 800)
+    let h = opt_int(opts_opt, "height", 560)
+    if w < 320 or h < 240 or w > 4096 or h > 4096:
+        raise "lumen_view: invalid headless viewport dimensions " + str(w) + "x" + str(h)
+    let nearest = opt_bool(opts_opt, "nearest", false)
+    let count = opt_int(opts_opt, "item_count", 1)
+    let state = viewport.view_state_new(str(entry["title"]), str(entry["mode"]), nearest, count)
+    let ctx = ig.CreateContext()
+    ig.set_display_size(ctx, w * 1.0, h * 1.0)
+    if opts_opt != nil:
+        if opts_opt.has("mouse_pos") and opts_opt["mouse_pos"] != nil:
+            let mp = opts_opt["mouse_pos"]
+            ig.add_mouse_pos(ctx, viewport.to_f64(mp[0]), viewport.to_f64(mp[1]))
+        if opts_opt.has("mouse_wheel") and opts_opt["mouse_wheel"] != nil:
+            ig.add_mouse_wheel(ctx, 0.0, viewport.to_f64(opts_opt["mouse_wheel"]))
+        if opts_opt.has("zoom") and opts_opt["zoom"] != nil:
+            state["fit_mode"] = false
+            state["zoom"] = viewport.clamp_f(viewport.to_f64(opts_opt["zoom"]), viewport.MIN_ZOOM, viewport.MAX_ZOOM)
+
+    let tex_id = 1
+    let rect = {"x0": 0.0, "y0": 0.0, "x1": 0.0, "y1": 0.0, "scale": 1.0}
+    let dd = {}
+    for _ in 0..2:
+        ig.NewFrame(ctx)
+        rect = ui.build_viewer_frame(ctx, state, raster, entry["plot"], tex_id)
+        dd = ig.Render(ctx)
+
+    let fb = ig.framebuffer_new(w, h, ig.col32(20, 23, 30, 255))
+    let textures = {"1": {"width": int(raster["width"]), "height": int(raster["height"]), "rgba": raster["pixels"]}}
+    ig.render_draw_data_ex(fb, dd, ctx["atlas"], textures, not nearest)
+    return {
+        "fb": fb,
+        "draw_data": dd,
+        "rect": rect,
+        "state": state,
+        "mode": entry["mode"],
+        "fnv": ig.framebuffer_fnv1a(fb),
+    }

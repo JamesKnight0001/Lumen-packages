@@ -1,0 +1,32 @@
+import fs
+import math
+import lumen_plot as lp
+
+fn main():
+    let fig = lp.figure_new(640, 480, lp.theme_publication())
+    lp.set_figure_title(fig, "Scientific Suite")
+    let ax_mag = lp.add_subplot(fig, 2, 2, 1)
+    let ax_ph = lp.add_subplot(fig, 2, 2, 2)
+    lp.plot_bode(ax_mag, ax_ph, [1.0], [1.0, 1.0], 0.1, 100.0)
+
+    let ax_st = lp.add_subplot(fig, 2, 2, 3)
+    let vals = [1.2, 1.8, 2.1, 2.3, 2.4, 2.7, 2.9, 3.0, 3.2, 3.8, 4.1]
+    lp.plot_hist(ax_st, vals, 6, true, "hist", nil)
+    lp.plot_kde(ax_st, vals, "KDE", [214, 39, 40, 255])
+
+    let ax_fr = lp.add_subplot(fig, 2, 2, 4)
+    let mb = lp.mandelbrot_grid(-2.0, 0.8, -1.2, 1.2, 48, 48, 36)
+    lp.plot_heatmap(ax_fr, mb["grid"], mb["bounds"], "inferno", 0.0, 1.0)
+    lp.set_title(ax_fr, "Mandelbrot Set")
+
+    let tmp_dir = fs.temp_dir() + "/lumen_plot_sci"
+    fs.mkdir_all(tmp_dir)
+    let p_png = lp.save_png(fig, tmp_dir + "/suite.png")
+    let p_svg = lp.save_svg(fig, tmp_dir + "/suite.svg")
+    let p_pdf = lp.save_pdf(fig, tmp_dir + "/suite.pdf")
+    let p_eps = lp.save_eps(fig, tmp_dir + "/suite.eps")
+    let p_pgf = lp.save_pgf(fig, tmp_dir + "/suite.tex")
+    fs.remove_all(tmp_dir)
+
+    print("scientific_suite OK")
+    print("  PNG=" + str(p_png) + " SVG=" + str(p_svg) + " PDF=" + str(p_pdf) + " EPS=" + str(p_eps) + " PGF=" + str(p_pgf))

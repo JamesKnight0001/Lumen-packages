@@ -1,0 +1,27 @@
+[package]
+name = "lumen_image"
+version = "0.1.0"
+description = "Pure-Lumen image processing library: PNG/APNG, JPEG, GIF89a, BMP, TGA, PBM/PGM/PPM/PAM, QOI, Radiance HDR, ICO/CUR/ICNS, TIFF, XBM/XPM, PCX codecs; color spaces & dithering; resampling & transforms; enhancements, filters & morphology; 2D drawing & bitmap text; SVG rasterizer; 18 blend modes & layers; EXIF/XMP metadata; SSIM/PSNR/aHash/dHash; animation & batch pipelines"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["image", "png", "jpeg", "gif", "qoi", "tiff", "svg", "filters", "drawing", "exif", "graphics"]
+files = [
+    "src/lib.lm",
+    "src/core.lm",
+    "src/color.lm",
+    "src/codec_png.lm",
+    "src/codec_bmp_tga_pnm.lm",
+    "src/codec_gif_ico.lm",
+    "src/codec_jpeg.lm",
+    "src/codec_tiff_misc.lm",
+    "src/transform.lm",
+    "src/enhance_filters.lm",
+    "src/draw.lm",
+    "src/text.lm",
+    "src/svg_render.lm",
+    "src/composite.lm",
+    "src/metadata.lm",
+    "src/analysis.lm",
+    "src/anim_batch.lm",
+]

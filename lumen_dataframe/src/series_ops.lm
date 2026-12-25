@@ -1,0 +1,615 @@
+# Series arithmetic (tensor.nd_* fast path), ufuncs, comparisons, boolean logic,
+# stable merge sort, uniqueness, ranking, and search for lumen_dataframe v0.1.0.
+
+import math
+import tensor
+import .schema
+import .index
+import .series
+
+# --- Elementwise Arithmetic (null-propagating + tensor.nd_* fast path) ---
+
+fn _make_rhs_tensor(b, b_is_s: bool, n: i64, out_dt: str):
+    if b_is_s:
+        return tensor.nd_from_list([n], out_dt, b["data"])
+    return tensor.nd_from_list([1], out_dt, [b])
+
+fn _run_nd_op(ta, tb, op: str):
+    if op == "add":
+        return tensor.nd_add(ta, tb)
+    if op == "sub":
+        return tensor.nd_sub(ta, tb)
+    if op == "mul":
+        return tensor.nd_mul(ta, tb)
+    return tensor.nd_div(ta, tb)
+
+fn _bin_arith(a: map, b, op: str) -> map:
+    let n = len(a["data"])
+    let b_is_s = type(b) == "map" and b.has("kind") and b["kind"] == "series"
+    if b_is_s and len(b["data"]) != n:
+        raise "lumen_dataframe: binary op Series length mismatch"
+    let b_dt = "f64"
+    if b_is_s:
+        b_dt = b["dtype"]
+    else:
+        if type(b) == "i64":
+            b_dt = "i64"
+    let out_dt = "f64"
+    if op != "div" and a["dtype"] == "i64" and b_dt == "i64":
+        out_dt = "i64"
+    # Fast dense tensor path for add/sub/mul/div with zero nulls
+    let b_no_null = (not b_is_s and b != nil) or (b_is_s and b["null_count"] == 0)
+    if a["null_count"] == 0 and b_no_null and n >= 64 and (op == "add" or op == "sub" or op == "mul" or op == "div"):
+        let ta = tensor.nd_from_list([n], out_dt, a["data"])
+        let tb = _make_rhs_tensor(b, b_is_s, n, out_dt)
+        let tr = _run_nd_op(ta, tb, op)
+        let res = tensor.nd_to_list(tr)
+        tensor.nd_free(ta)
+        tensor.nd_free(tb)
+        tensor.nd_free(tr)
+        let valid = []
+        let k = 0
+        while k < n:
+            valid.push(true)
+            k = k + 1
+        return series.make_series(a["name"], out_dt, res, valid, a["index"], [], false)
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        let av_ok = a["valid"][i]
+        let bv_ok = true
+        let bv = b
+        if b_is_s:
+            bv_ok = b["valid"][i]
+            bv = b["data"][i]
+        else:
+            if b == nil:
+                bv_ok = false
+        if not av_ok or not bv_ok:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let av = a["data"][i]
+            if out_dt == "i64":
+                let ai = int(av)
+                let bi = int(bv)
+                if op == "add":
+                    nd.push(ai + bi)
+                else:
+                    if op == "sub":
+                        nd.push(ai - bi)
+                    else:
+                        if op == "mul":
+                            nd.push(ai * bi)
+                        else:
+                            if op == "floordiv":
+                                if bi == 0:
+                                    nd.push(nil)
+                                    nv.push(false)
+                                    i = i + 1
+                                    continue
+                                nd.push(schema.floor_div_i64(ai, bi))
+                            else:
+                                if op == "mod":
+                                    if bi == 0:
+                                        nd.push(nil)
+                                        nv.push(false)
+                                        i = i + 1
+                                        continue
+                                    nd.push(schema.floor_mod_i64(ai, bi))
+                                else:
+                                    if op == "pow":
+                                        nd.push(int(math.pow(float(ai), float(bi))))
+                nv.push(true)
+            else:
+                let af = float(av)
+                let bf = float(bv)
+                if op == "add":
+                    nd.push(af + bf)
+                else:
+                    if op == "sub":
+                        nd.push(af - bf)
+                    else:
+                        if op == "mul":
+                            nd.push(af * bf)
+                        else:
+                            if op == "div":
+                                nd.push(af / bf)
+                            else:
+                                if op == "floordiv":
+                                    nd.push(math.floor(af / bf))
+                                else:
+                                    if op == "mod":
+                                        nd.push(af - math.floor(af / bf) * bf)
+                                    else:
+                                        if op == "pow":
+                                            nd.push(math.pow(af, bf))
+                nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], out_dt, nd, nv, a["index"], [], false)
+
+pub fn s_add(a: map, b) -> map = _bin_arith(a, b, "add")
+pub fn s_sub(a: map, b) -> map = _bin_arith(a, b, "sub")
+pub fn s_mul(a: map, b) -> map = _bin_arith(a, b, "mul")
+pub fn s_div(a: map, b) -> map = _bin_arith(a, b, "div")
+pub fn s_floordiv(a: map, b) -> map = _bin_arith(a, b, "floordiv")
+pub fn s_mod(a: map, b) -> map = _bin_arith(a, b, "mod")
+pub fn s_pow(a: map, b) -> map = _bin_arith(a, b, "pow")
+
+fn _unary_f64(a: map, op: str) -> map:
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(a["data"]):
+        if not a["valid"][i]:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = float(a["data"][i])
+            if op == "abs":
+                nd.push(math.abs(x))
+            else:
+                if op == "neg":
+                    nd.push(-x)
+                else:
+                    if op == "sqrt":
+                        nd.push(math.sqrt(x))
+                    else:
+                        if op == "log":
+                            nd.push(math.log(x))
+                        else:
+                            if op == "log10":
+                                nd.push(math.log10(x))
+                            else:
+                                if op == "exp":
+                                    nd.push(math.exp(x))
+                                else:
+                                    if op == "sin":
+                                        nd.push(math.sin(x))
+                                    else:
+                                        if op == "cos":
+                                            nd.push(math.cos(x))
+                                        else:
+                                            if op == "floor":
+                                                nd.push(math.floor(x))
+                                            else:
+                                                if op == "ceil":
+                                                    nd.push(math.ceil(x))
+                                                else:
+                                                    if op == "sign":
+                                                        nd.push(math.sign(x))
+            nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "f64", nd, nv, a["index"], [], false)
+
+pub fn s_abs(a: map) -> map = _unary_f64(a, "abs")
+pub fn s_neg(a: map) -> map = _unary_f64(a, "neg")
+pub fn s_sqrt(a: map) -> map = _unary_f64(a, "sqrt")
+pub fn s_log(a: map) -> map = _unary_f64(a, "log")
+pub fn s_log10(a: map) -> map = _unary_f64(a, "log10")
+pub fn s_exp(a: map) -> map = _unary_f64(a, "exp")
+pub fn s_sin(a: map) -> map = _unary_f64(a, "sin")
+pub fn s_cos(a: map) -> map = _unary_f64(a, "cos")
+pub fn s_floor(a: map) -> map = _unary_f64(a, "floor")
+pub fn s_ceil(a: map) -> map = _unary_f64(a, "ceil")
+pub fn s_sign(a: map) -> map = _unary_f64(a, "sign")
+
+pub fn s_round(a: map, decimals: i64 = 0) -> map:
+    let mult = 1.0
+    let p = 0
+    while p < decimals:
+        mult = mult * 10.0
+        p = p + 1
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(a["data"]):
+        if not a["valid"][i]:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = float(a["data"][i])
+            if x != x or schema.is_inf_val(x):
+                nd.push(x)
+            else:
+                let y = x * mult
+                let r = math.floor(y + 0.5)
+                if y < 0.0:
+                    r = math.ceil(y - 0.5)
+                nd.push(r / mult)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "f64", nd, nv, a["index"], [], false)
+
+# --- Comparisons & Boolean Logic ---
+
+fn _cmp_op(a: map, b, op: str) -> map:
+    let n = len(a["data"])
+    let b_is_s = type(b) == "map" and b.has("kind") and b["kind"] == "series"
+    if b_is_s and len(b["data"]) != n:
+        raise "lumen_dataframe: comparison Series length mismatch"
+    let raw_a = series.s_to_list(a)
+    let raw_b = []
+    if b_is_s:
+        raw_b = series.s_to_list(b)
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        let av = raw_a[i]
+        let bv = b
+        if b_is_s:
+            bv = raw_b[i]
+        if op == "eq_missing":
+            nd.push(schema.val_eq(av, bv))
+            nv.push(true)
+        else:
+            if av == nil or bv == nil or schema.is_nan_val(av) or schema.is_nan_val(bv):
+                nd.push(false)
+                nv.push(true)
+            else:
+                if op == "eq":
+                    nd.push(schema.val_eq(av, bv))
+                else:
+                    if op == "ne":
+                        nd.push(not schema.val_eq(av, bv))
+                    else:
+                        let c = schema.val_cmp(av, bv)
+                        if op == "lt":
+                            nd.push(c < 0)
+                        else:
+                            if op == "le":
+                                nd.push(c <= 0)
+                            else:
+                                if op == "gt":
+                                    nd.push(c > 0)
+                                else:
+                                    if op == "ge":
+                                        nd.push(c >= 0)
+                nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+pub fn s_eq(a: map, b) -> map = _cmp_op(a, b, "eq")
+pub fn s_ne(a: map, b) -> map = _cmp_op(a, b, "ne")
+pub fn s_lt(a: map, b) -> map = _cmp_op(a, b, "lt")
+pub fn s_le(a: map, b) -> map = _cmp_op(a, b, "le")
+pub fn s_gt(a: map, b) -> map = _cmp_op(a, b, "gt")
+pub fn s_ge(a: map, b) -> map = _cmp_op(a, b, "ge")
+pub fn s_eq_missing(a: map, b) -> map = _cmp_op(a, b, "eq_missing")
+
+pub fn s_between(a: map, lo, hi, inclusive: str = "both") -> map:
+    let raw = series.s_to_list(a)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil or schema.is_nan_val(v):
+            nd.push(false)
+        else:
+            let cl = schema.val_cmp(v, lo)
+            let ch = schema.val_cmp(v, hi)
+            let ok_l = cl >= 0
+            let ok_h = ch <= 0
+            if inclusive == "neither":
+                ok_l = cl > 0
+                ok_h = ch < 0
+            else:
+                if inclusive == "left":
+                    ok_h = ch < 0
+                else:
+                    if inclusive == "right":
+                        ok_l = cl > 0
+            nd.push(ok_l and ok_h)
+        nv.push(true)
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+pub fn s_is_in(a: map, values: list) -> map:
+    let vset = {}
+    for v in values:
+        vset[schema.hash_key(v, a["dtype"])] = true
+    let raw = series.s_to_list(a)
+    let nd = []
+    let nv = []
+    for v in raw:
+        nd.push(vset.has(schema.hash_key(v, a["dtype"])))
+        nv.push(true)
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+pub fn s_and(a: map, b: map) -> map:
+    if len(a["data"]) != len(b["data"]):
+        raise "lumen_dataframe: boolean op length mismatch"
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(a["data"]):
+        let av = a["valid"][i] and a["data"][i] == true
+        let bv = b["valid"][i] and b["data"][i] == true
+        nd.push(av and bv)
+        nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+pub fn s_or(a: map, b: map) -> map:
+    if len(a["data"]) != len(b["data"]):
+        raise "lumen_dataframe: boolean op length mismatch"
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(a["data"]):
+        let av = a["valid"][i] and a["data"][i] == true
+        let bv = b["valid"][i] and b["data"][i] == true
+        nd.push(av or bv)
+        nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+pub fn s_xor(a: map, b: map) -> map:
+    if len(a["data"]) != len(b["data"]):
+        raise "lumen_dataframe: boolean op length mismatch"
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(a["data"]):
+        let av = a["valid"][i] and a["data"][i] == true
+        let bv = b["valid"][i] and b["data"][i] == true
+        nd.push(av != bv)
+        nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+pub fn s_not(a: map) -> map:
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(a["data"]):
+        nd.push(not (a["valid"][i] and a["data"][i] == true))
+        nv.push(true)
+        i = i + 1
+    return series.make_series(a["name"], "bool", nd, nv, a["index"], [], false)
+
+# --- Stable O(n log n) Merge Sort (reused by DataFrame sort_values & GroupBy) ---
+
+pub fn compare_rows_at(data: list, valid: list, i: i64, j: i64, ascending: bool, na_last: bool) -> i64:
+    let mi = (not valid[i]) or schema.is_nan_val(data[i])
+    let mj = (not valid[j]) or schema.is_nan_val(data[j])
+    if mi and mj:
+        return 0
+    if mi:
+        if na_last:
+            return 1
+        return -1
+    if mj:
+        if na_last:
+            return -1
+        return 1
+    let c = schema.val_cmp(data[i], data[j])
+    if not ascending:
+        c = -c
+    return c
+
+pub fn argsort_raw(data: list, valid: list, ascending: bool = true, na_position: str = "last") -> list:
+    let n = len(data)
+    let idxs = []
+    let i = 0
+    while i < n:
+        idxs.push(i)
+        i = i + 1
+    if n <= 1:
+        return idxs
+    let na_last = na_position != "first"
+    let width = 1
+    let buf = []
+    i = 0
+    while i < n:
+        buf.push(0)
+        i = i + 1
+    while width < n:
+        let left = 0
+        while left < n:
+            let mid = left + width
+            let right = left + 2 * width
+            if mid > n:
+                mid = n
+            if right > n:
+                right = n
+            let p = left
+            let q = mid
+            let k = left
+            while p < mid and q < right:
+                if compare_rows_at(data, valid, idxs[p], idxs[q], ascending, na_last) <= 0:
+                    buf[k] = idxs[p]
+                    p = p + 1
+                else:
+                    buf[k] = idxs[q]
+                    q = q + 1
+                k = k + 1
+            while p < mid:
+                buf[k] = idxs[p]
+                p = p + 1
+                k = k + 1
+            while q < right:
+                buf[k] = idxs[q]
+                q = q + 1
+                k = k + 1
+            left = left + 2 * width
+        let tmp = idxs
+        idxs = buf
+        buf = tmp
+        width = width * 2
+    return idxs
+
+pub fn s_argsort(s: map, ascending: bool = true, na_position: str = "last") -> list:
+    return argsort_raw(s["data"], s["valid"], ascending, na_position)
+
+pub fn s_sort(s: map, ascending: bool = true, na_position: str = "last") -> map:
+    let ord = s_argsort(s, ascending, na_position)
+    return series.s_take(s, ord)
+
+pub fn s_nlargest(s: map, n: i64) -> map:
+    let clean = series.s_dropna(s)
+    let sorted = s_sort(clean, false, "last")
+    return series.s_head(sorted, n)
+
+pub fn s_nsmallest(s: map, n: i64) -> map:
+    let clean = series.s_dropna(s)
+    let sorted = s_sort(clean, true, "last")
+    return series.s_head(sorted, n)
+
+# --- Uniqueness, Ranking & Search ---
+
+pub fn s_unique(s: map) -> map:
+    let raw = series.s_to_list(s)
+    let seen = {}
+    let out = []
+    for v in raw:
+        let k = schema.hash_key(v, s["dtype"])
+        if not seen.has(k):
+            seen[k] = true
+            out.push(v)
+    return series.series(s["name"], out, s["dtype"])
+
+pub fn s_nunique(s: map, dropna: bool = true) -> i64:
+    let raw = series.s_to_list(s)
+    let seen = {}
+    let cnt = 0
+    for v in raw:
+        if dropna and schema.is_na_val(v):
+            continue
+        let k = schema.hash_key(v, s["dtype"])
+        if not seen.has(k):
+            seen[k] = true
+            cnt = cnt + 1
+    return cnt
+
+pub fn s_duplicated(s: map, keep: str = "first") -> map:
+    let raw = series.s_to_list(s)
+    let n = len(raw)
+    let dup = []
+    let vout = []
+    let i = 0
+    while i < n:
+        dup.push(false)
+        vout.push(true)
+        i = i + 1
+    if keep == "first":
+        let seen = {}
+        i = 0
+        while i < n:
+            let k = schema.hash_key(raw[i], s["dtype"])
+            if seen.has(k):
+                dup[i] = true
+            else:
+                seen[k] = true
+            i = i + 1
+    else:
+        if keep == "last":
+            let seen = {}
+            i = n - 1
+            while i >= 0:
+                let k = schema.hash_key(raw[i], s["dtype"])
+                if seen.has(k):
+                    dup[i] = true
+                else:
+                    seen[k] = true
+                i = i - 1
+        else:
+            let counts = {}
+            for v in raw:
+                let k = schema.hash_key(v, s["dtype"])
+                if counts.has(k):
+                    counts[k] = counts[k] + 1
+                else:
+                    counts[k] = 1
+            i = 0
+            while i < n:
+                let k = schema.hash_key(raw[i], s["dtype"])
+                dup[i] = counts[k] > 1
+                i = i + 1
+    return series.make_series(s["name"], "bool", dup, vout, s["index"], [], false)
+
+pub fn s_drop_duplicates(s: map, keep: str = "first") -> map:
+    let dup = s_duplicated(s, keep)
+    return series.s_filter(s, s_not(dup))
+
+pub fn s_rank(s: map, method: str = "average", ascending: bool = true, pct: bool = false) -> map:
+    let n = len(s["data"])
+    let out = []
+    let vout = []
+    let i = 0
+    while i < n:
+        out.push(nil)
+        vout.push(false)
+        i = i + 1
+    let ord = s_argsort(s, ascending, "last")
+    let valid_n = 0
+    for idx in ord:
+        if s["valid"][idx] and not schema.is_nan_val(s["data"][idx]):
+            valid_n = valid_n + 1
+    let pos = 0
+    let dense_r = 0
+    while pos < valid_n:
+        let grp_start = pos
+        let first_val = s["data"][ord[pos]]
+        while pos + 1 < valid_n and schema.val_eq(s["data"][ord[pos + 1]], first_val):
+            pos = pos + 1
+        let grp_end = pos
+        dense_r = dense_r + 1
+        let j = grp_start
+        while j <= grp_end:
+            let orig = ord[j]
+            let r = 0.0
+            if method == "average":
+                r = 0.5 * (float(grp_start + 1) + float(grp_end + 1))
+            else:
+                if method == "min":
+                    r = float(grp_start + 1)
+                else:
+                    if method == "max":
+                        r = float(grp_end + 1)
+                    else:
+                        if method == "first":
+                            r = float(j + 1)
+                        else:
+                            if method == "dense":
+                                r = float(dense_r)
+                            else:
+                                raise "lumen_dataframe: unknown rank method '" + method + "'"
+            if pct and valid_n > 0:
+                if method == "dense":
+                    r = r
+                else:
+                    r = r / float(valid_n)
+            out[orig] = r
+            vout[orig] = true
+            j = j + 1
+        pos = pos + 1
+    if pct and method == "dense" and dense_r > 0:
+        i = 0
+        while i < n:
+            if vout[i]:
+                out[i] = out[i] / float(dense_r)
+            i = i + 1
+    return series.make_series(s["name"], "f64", out, vout, s["index"], [], false)
+
+pub fn s_searchsorted(s: map, val, side: str = "left") -> i64:
+    let lo = 0
+    let hi = len(s["data"])
+    while lo < hi:
+        let mid = int((lo + hi) / 2)
+        let c = schema.val_cmp(series.s_iloc(s, mid), val)
+        let go_right = c < 0
+        if side == "right":
+            go_right = c <= 0
+        if go_right:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+pub fn s_notna(s: map) -> map:
+    return s_not(series.s_isna(s))
+
+pub fn s_mask(s: map, cond: map, other = nil) -> map:
+    return series.s_where(s, s_not(cond), other)

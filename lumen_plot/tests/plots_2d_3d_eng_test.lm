@@ -1,0 +1,92 @@
+import math
+import lumen_plot as lp
+
+@test
+fn test_2d_plot_builders_and_colormaps():
+    let c = lp.cmap_sample("viridis", 0.5, false)
+    assert(len(c) == 4 and c[1] > c[0])
+    let cd = lp.cmap_discrete("turbo", 8, 0.9, false)
+    assert(len(cd) == 4)
+    assert(lp.norm_log(100.0, 1.0, 1000.0) > 0.6)
+
+    let fig = lp.figure_new(640, 480, lp.theme_dark())
+    lp.set_figure_title(fig, "Dashboard")
+    let ax = lp.add_subplot(fig, 2, 2, 1)
+    lp.plot_expr(ax, "sin(x)", -3.14, 3.14, 60, "sin", nil)
+    lp.plot_scatter(ax, [0.0, 1.0, 2.0], [0.0, 0.8, 0.9], "pts", nil, 4.0, "circle")
+    lp.plot_asymptote_v(ax, 1.5, nil)
+    lp.plot_annotate(ax, 0.0, 0.0, "origin", nil)
+    assert(len(ax["series"]) == 3)
+    assert(len(ax["annotations"]) == 1)
+
+    let ax2 = lp.add_subplot(fig, 2, 2, 2)
+    lp.plot_bar(ax2, [1.0, 2.0, 3.0], [4.0, 7.0, 5.0], 0.6, "bars", nil)
+    lp.plot_box(ax2, [[1.0, 2.0, 3.0, 4.0], [2.0, 3.0, 5.0, 8.0]], nil)
+    assert(len(ax2["series"]) == 2)
+
+    let ax3 = lp.add_subplot(fig, 2, 2, 3)
+    fn implicit_circle(x: f64, y: f64) -> f64:
+        return x * x + y * y - 1.0
+    lp.plot_implicit(ax3, implicit_circle, [-2.0, 2.0, -2.0, 2.0], 24, nil)
+    assert(len(ax3["series"]) == 1)
+
+    let ax4 = lp.add_subplot(fig, 2, 2, 4)
+    lp.plot_pie(ax4, [30.0, 50.0, 20.0], ["A", "B", "C"], 0.4)
+    assert(len(ax4["series"]) == 1)
+
+@test
+fn test_3d_surfaces_meshes_and_engineering():
+    let fig = lp.figure_new(480, 360, lp.theme_light())
+    let ax = lp.add_subplot_3d(fig, 1, 1, 1)
+    fn surf(x: f64, y: f64) -> f64:
+        return math.sin(x) * math.cos(y)
+    lp.plot_surface(ax, surf, -3.0, 3.0, -3.0, 3.0, 14, 14, "viridis", true)
+    lp.set_camera(ax, -55.0, 30.0, 4.2, true)
+    lp.set_camera_options(ax, true, true)
+    assert(len(ax["series"]) == 1)
+
+    let beam = lp.beam_deflection_mesh(10.0, 2.0, 1.0, 10, 0.6)
+    assert(len(beam["quads"]) > 40)
+    assert(len(beam["ref_edges"]) > 40)
+
+    let bd = lp.bode_data([1.0], [1.0, 1.0], 0.1, 100.0, 20)
+    assert(len(bd["mag_db"]) == 20)
+    assert(bd["mag_db"][0] > bd["mag_db"][19])
+
+    let nq = lp.nyquist_data([1.0], [1.0, 1.0], 0.1, 100.0, 20)
+    assert(len(nq["re"]) == 20)
+
+    let sm = lp.shear_moment_data(4.0, 2.0, 11)
+    assert(math.abs(sm["moment"][5] - 4.0) < 0.01)
+
+    let proj = lp.projectile_trajectory(20.0, 45.0, 9.81, 20)
+    assert(proj["t_flight"] > 2.8)
+
+    let orb = lp.orbit_rk4(1.0, 0.0, 0.0, 1.0, 1.0, 0.05, 40)
+    assert(len(orb["xs"]) == 41)
+
+@test
+fn test_interaction_controller_zoom_pan_undo_redo_sync():
+    let fig = lp.figure_new(400, 300, lp.theme_light())
+    let ax1 = lp.add_subplot(fig, 1, 2, 1)
+    let ax2 = lp.add_subplot(fig, 1, 2, 2)
+    lp.set_xlim(ax1, 0.0, 10.0)
+    lp.set_ylim(ax1, 0.0, 10.0)
+    let ctrl = lp.interaction_new(ax1)
+    lp.sync_axes(ctrl, ax2)
+    lp.zoom_at(ctrl, 5.0, 5.0, 2.0)
+    assert(math.abs(ax1["xlim"][0] - 2.5) < 0.001)
+    assert(math.abs(ax2["xlim"][1] - 7.5) < 0.001)
+    lp.pan_by(ctrl, 1.0, -1.0)
+    assert(math.abs(ax1["xlim"][0] - 3.5) < 0.001)
+    assert(lp.undo_view(ctrl))
+    assert(math.abs(ax1["xlim"][0] - 2.5) < 0.001)
+    assert(lp.redo_view(ctrl))
+    assert(math.abs(ax1["xlim"][0] - 3.5) < 0.001)
+    lp.reset_view(ctrl)
+    assert(math.abs(ax1["xlim"][0]) < 0.001)
+
+    let sel = lp.box_select([0.0, 2.0, 5.0, 9.0], [1.0, 3.0, 4.0, 9.0], 1.0, 2.0, 6.0, 5.0)
+    assert(len(sel) == 2)
+    let np = lp.nearest_point([0.0, 2.0, 5.0], [0.0, 2.0, 5.0], 2.1, 1.9)
+    assert(np["index"] == 1)

@@ -1,0 +1,392 @@
+# TIFF (uncompressed & PackBits, II/MM, multi-page), XBM, XPM, PCX codecs,
+# magic-byte format signature detection (20+ formats), and pluggable format registry.
+
+import bytes
+import .core
+
+fn read_u16_e(data: list, off: i64, le: bool) -> i64:
+    if le:
+        return core.read_u16_le(data, off)
+    return core.read_u16_be(data, off)
+
+fn read_u32_e(data: list, off: i64, le: bool) -> i64:
+    if le:
+        return core.read_u32_le(data, off)
+    return core.read_u32_be(data, off)
+
+fn packbits_decode(data: list, start: i64, length: i64, expected: i64) -> list:
+    let out = []
+    let pos = start
+    let stop = start + length
+    while pos < stop and len(out) < expected:
+        let n = data[pos] & 255
+        pos = pos + 1
+        if n <= 127:
+            for _ in 0..(n + 1):
+                if pos < stop:
+                    out.push(data[pos] & 255)
+                    pos = pos + 1
+        elif n >= 129:
+            let count = 257 - n
+            if pos < stop:
+                let b = data[pos] & 255
+                pos = pos + 1
+                for _ in 0..count:
+                    out.push(b)
+    return out
+
+fn write_ifd_entry(out: list, tag: i64, ftype: i64, count: i64, val: i64):
+    core.push_u16_le(out, tag)
+    core.push_u16_le(out, ftype)
+    core.push_u32_le(out, count)
+    if ftype == 3 and count == 1:
+        core.push_u16_le(out, val)
+        core.push_u16_le(out, 0)
+    else:
+        core.push_u32_le(out, val)
+
+pub fn tiff_encode_pages(images: list) -> list:
+    if len(images) == 0:
+        raise "lumen_image: TIFF requires at least one page"
+    let out = [73, 73, 42, 0] # "II", magic 42
+    core.push_u32_le(out, 8)
+    for pi in 0..len(images):
+        let im = images[pi]
+        let w = int(im["width"])
+        let h = int(im["height"])
+        let px_off = len(out) + 2 + 9 * 12 + 4
+        let bps_off = px_off
+        let data_off = bps_off + 8
+        let pixel_len = w * h * 4
+        let next_ifd = 0
+        if pi + 1 < len(images):
+            next_ifd = data_off + pixel_len
+        core.push_u16_le(out, 9)
+        write_ifd_entry(out, 256, 4, 1, w)
+        write_ifd_entry(out, 257, 4, 1, h)
+        write_ifd_entry(out, 258, 3, 4, bps_off)
+        write_ifd_entry(out, 259, 3, 1, 1) # Uncompressed
+        write_ifd_entry(out, 262, 3, 1, 2) # RGB
+        write_ifd_entry(out, 273, 4, 1, data_off)
+        write_ifd_entry(out, 277, 3, 1, 4) # SamplesPerPixel
+        write_ifd_entry(out, 278, 4, 1, h)
+        write_ifd_entry(out, 279, 4, 1, pixel_len)
+        core.push_u32_le(out, next_ifd)
+        for _ in 0..4:
+            core.push_u16_le(out, 8)
+        for b in im["pixels"]:
+            out.push(b & 255)
+    return out
+
+pub fn tiff_encode(img: map) -> list:
+    return tiff_encode_pages([img])
+
+pub fn tiff_decode_pages(data: list, limits_opt: map?) -> list:
+    if len(data) < 8:
+        raise "lumen_image: truncated TIFF header"
+    let le = data[0] == 73 and data[1] == 73
+    let be = data[0] == 77 and data[1] == 77
+    if not le and not be:
+        raise "lumen_image: invalid TIFF byte order"
+    if read_u16_e(data, 2, le) != 42:
+        raise "lumen_image: invalid TIFF magic"
+    let ifd_off = read_u32_e(data, 4, le)
+    let pages = []
+    while ifd_off > 0 and ifd_off + 2 <= len(data):
+        let count = read_u16_e(data, ifd_off, le)
+        let w = 0
+        let h = 0
+        let comp = 1
+        let spp = 3
+        let strip_off = 0
+        let strip_len = 0
+        for i in 0..count:
+            let eo = ifd_off + 2 + i * 12
+            if eo + 12 > len(data):
+                break
+            let tag = read_u16_e(data, eo, le)
+            let ftype = read_u16_e(data, eo + 2, le)
+            let val = read_u32_e(data, eo + 8, le)
+            if ftype == 3:
+                val = read_u16_e(data, eo + 8, le)
+            if tag == 256:
+                w = val
+            elif tag == 257:
+                h = val
+            elif tag == 259:
+                comp = val
+            elif tag == 273:
+                strip_off = val
+            elif tag == 277:
+                spp = val
+            elif tag == 279:
+                strip_len = val
+        core.validate_dims(w, h, limits_opt)
+        let expected = w * h * spp
+        let raw = []
+        if comp == 32773:
+            raw = packbits_decode(data, strip_off, strip_len, expected)
+        else:
+            for i in 0..expected:
+                raw.push(data[strip_off + i] & 255)
+        let px = []
+        for i in 0..(w * h):
+            let o = i * spp
+            if spp == 1:
+                let g = raw[o]
+                px.push(g)
+                px.push(g)
+                px.push(g)
+                px.push(255)
+            else:
+                px.push(raw[o])
+                px.push(raw[o + 1])
+                px.push(raw[o + 2])
+                if spp >= 4:
+                    px.push(raw[o + 3])
+                else:
+                    px.push(255)
+        let im = core.img_from_rgba(w, h, px)
+        im["format"] = "tiff"
+        pages.push(im)
+        let nxt_pos = ifd_off + 2 + count * 12
+        if nxt_pos + 4 <= len(data):
+            ifd_off = read_u32_e(data, nxt_pos, le)
+        else:
+            ifd_off = 0
+    return pages
+
+pub fn tiff_decode(data: list, limits_opt: map?) -> map:
+    let pages = tiff_decode_pages(data, limits_opt)
+    if len(pages) == 0:
+        raise "lumen_image: TIFF contains no pages"
+    let im = pages[0]
+    im["frames"] = pages
+    return im
+
+# --- XBM & XPM (X11 bitmap/pixmap) ---
+fn byte_hex2(b: i64) -> str:
+    let hex = "0123456789abcdef"
+    let v = b & 255
+    return "0x" + hex[(v >> 4):(v >> 4) + 1] + hex[(v & 15):(v & 15) + 1]
+
+pub fn xbm_encode(img: map, name: str) -> str:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let out = "#define " + name + "_width " + str(w) + "\n#define " + name + "_height " + str(h) + "\nstatic unsigned char " + name + "_bits[] = {\n"
+    let vals = []
+    for y in 0..h:
+        let bv = 0
+        let bit_i = 0
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            let luma = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]
+            if luma < 128.0:
+                bv = bv | (1 << bit_i)
+            bit_i = bit_i + 1
+            if bit_i == 8:
+                vals.push(byte_hex2(bv))
+                bv = 0
+                bit_i = 0
+        if bit_i > 0:
+            vals.push(byte_hex2(bv))
+    for i in 0..len(vals):
+        if i > 0:
+            out = out + ", "
+        out = out + vals[i]
+    return out + "};\n"
+
+pub fn xbm_decode(src: str, limits_opt: map?) -> map:
+    let w = 0
+    let h = 0
+    for line in src.replace("\r\n", "\n").split("\n"):
+        let t = line.trim()
+        if t.contains("_width "):
+            let parts = t.split(" ")
+            w = int(parts[len(parts) - 1])
+        elif t.contains("_height "):
+            let parts = t.split(" ")
+            h = int(parts[len(parts) - 1])
+    core.validate_dims(w, h, limits_opt)
+    let lb = src.find("{")
+    let rb = src.find("}")
+    if lb < 0 or rb < 0:
+        raise "lumen_image: invalid XBM bit array"
+    let raw_vals = src[lb + 1:rb].replace("\n", "").replace(" ", "").split(",")
+    let hex_digits = "0123456789abcdef"
+    let bts = []
+    for rv in raw_vals:
+        let s = rv.trim().lower()
+        if s.starts_with("0x"):
+            let v = 0
+            for i in 2..len(s):
+                let d = hex_digits.find(s[i:i + 1])
+                if d >= 0:
+                    v = v * 16 + d
+            bts.push(v)
+    let row_b = (w + 7) / 8
+    let px = []
+    for y in 0..h:
+        for x in 0..w:
+            let bi = y * row_b + (x / 8)
+            let bit = 0
+            if bi < len(bts):
+                bit = (bts[bi] >> (x % 8)) & 1
+            let g = 255
+            if bit == 1:
+                g = 0
+            px.push(g)
+            px.push(g)
+            px.push(g)
+            px.push(255)
+    let im = core.img_from_rgba(w, h, px)
+    im["format"] = "xbm"
+    return im
+
+pub fn xpm_encode(img: map, name: str) -> str:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let colors = {}
+    let chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+*"
+    let pal = []
+    let rows = []
+    for y in 0..h:
+        let row = ""
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            let hx = "#" + byte_hex2(px[o])[2:4] + byte_hex2(px[o + 1])[2:4] + byte_hex2(px[o + 2])[2:4]
+            if not colors.has(hx):
+                let idx = len(pal) % len(chars)
+                let sym = chars[idx:idx + 1]
+                colors[hx] = sym
+                pal.push([sym, hx])
+            row = row + str(colors[hx])
+        rows.push(row)
+    let out = "/* XPM */\nstatic char *" + name + "[] = {\n\"" + str(w) + " " + str(h) + " " + str(len(pal)) + " 1\",\n"
+    for p in pal:
+        out = out + "\"" + str(p[0]) + " c " + str(p[1]) + "\",\n"
+    for i in 0..len(rows):
+        out = out + "\"" + rows[i] + "\""
+        if i + 1 < len(rows):
+            out = out + ","
+        out = out + "\n"
+    return out + "};\n"
+
+# --- PCX decoder (256-color/RGB uncompressed & RLE) ---
+pub fn pcx_decode(data: list, limits_opt: map?) -> map:
+    if len(data) < 128 or data[0] != 10:
+        raise "lumen_image: invalid PCX header"
+    let xmin = core.read_u16_le(data, 4)
+    let ymin = core.read_u16_le(data, 6)
+    let xmax = core.read_u16_le(data, 8)
+    let ymax = core.read_u16_le(data, 10)
+    let w = xmax - xmin + 1
+    let h = ymax - ymin + 1
+    core.validate_dims(w, h, limits_opt)
+    let planes = data[65] & 255
+    let bpl = core.read_u16_le(data, 66)
+    let pos = 128
+    let total = h * planes * bpl
+    let scan = []
+    while len(scan) < total and pos < len(data):
+        let b = data[pos] & 255
+        pos = pos + 1
+        if (b & 0xC0) == 0xC0:
+            let cnt = b & 0x3F
+            if pos >= len(data):
+                break
+            let v = data[pos] & 255
+            pos = pos + 1
+            for _ in 0..cnt:
+                scan.push(v)
+        else:
+            scan.push(b)
+    let px = []
+    for y in 0..h:
+        let ro = y * planes * bpl
+        for x in 0..w:
+            if planes >= 3:
+                px.push(scan[ro + x])
+                px.push(scan[ro + bpl + x])
+                px.push(scan[ro + bpl * 2 + x])
+                px.push(255)
+            else:
+                let g = scan[ro + x]
+                px.push(g)
+                px.push(g)
+                px.push(g)
+                px.push(255)
+    let im = core.img_from_rgba(w, h, px)
+    im["format"] = "pcx"
+    return im
+
+# --- Format Signature Detection (20+ formats) & Pluggable Registry ---
+pub fn detect_format(data: list) -> str:
+    let n = len(data)
+    if n >= 8 and data[0] == 137 and data[1] == 80 and data[2] == 78 and data[3] == 71:
+        return "png"
+    if n >= 3 and data[0] == 0xFF and data[1] == 0xD8 and data[2] == 0xFF:
+        return "jpeg"
+    if n >= 6 and data[0] == 71 and data[1] == 73 and data[2] == 70:
+        return "gif"
+    if n >= 2 and data[0] == 66 and data[1] == 77:
+        return "bmp"
+    if n >= 12 and data[0] == 82 and data[1] == 73 and data[2] == 70 and data[3] == 70 and data[8] == 87 and data[9] == 69 and data[10] == 66 and data[11] == 80:
+        return "webp"
+    if n >= 4 and ((data[0] == 73 and data[1] == 73 and data[2] == 42 and data[3] == 0) or (data[0] == 77 and data[1] == 77 and data[2] == 0 and data[3] == 42)):
+        return "tiff"
+    if n >= 4 and data[0] == 0 and data[1] == 0 and data[2] == 1 and data[3] == 0:
+        return "ico"
+    if n >= 4 and data[0] == 0 and data[1] == 0 and data[2] == 2 and data[3] == 0:
+        return "cur"
+    if n >= 4 and data[0] == 113 and data[1] == 111 and data[2] == 105 and data[3] == 102:
+        return "qoi"
+    if n >= 4 and data[0] == 105 and data[1] == 99 and data[2] == 110 and data[3] == 115:
+        return "icns"
+    if n >= 4 and data[0] == 56 and data[1] == 66 and data[2] == 80 and data[3] == 83:
+        return "psd"
+    if n >= 4 and data[0] == 68 and data[1] == 68 and data[2] == 83 and data[3] == 32:
+        return "dds"
+    if n >= 4 and data[0] == 0x76 and data[1] == 0x2F and data[2] == 0x31 and data[3] == 0x01:
+        return "exr"
+    if n >= 11 and bytes.to_str([data[0] & 255, data[1] & 255, data[2] & 255, data[3] & 255]) == "#?RA":
+        return "hdr"
+    if n >= 12 and data[4] == 102 and data[5] == 116 and data[6] == 121 and data[7] == 112:
+        let brand = bytes.to_str([data[8] & 255, data[9] & 255, data[10] & 255, data[11] & 255])
+        if brand == "avif" or brand == "avis":
+            return "avif"
+        if brand == "heic" or brand == "heix" or brand == "mif1":
+            return "heif"
+    if n >= 2 and data[0] == 0xFF and data[1] == 0x0A:
+        return "jxl"
+    if n >= 4 and data[0] == 10 and data[1] <= 5 and data[2] == 1:
+        return "pcx"
+    if n >= 2 and data[0] == 80 and (data[1] >= 49 and data[1] <= 55):
+        return "pnm"
+    let head = ""
+    let hlen = len(data)
+    if hlen > 64:
+        hlen = 64
+    let hb = []
+    for i in 0..hlen:
+        hb.push(data[i] & 255)
+    head = bytes.to_str(hb).trim().lower()
+    if head.contains("<svg"):
+        return "svg"
+    if head.starts_with("/* xpm"):
+        return "xpm"
+    if head.starts_with("#define"):
+        return "xbm"
+    return "unknown"
+
+pub fn format_registry_new() -> map:
+    return {"decoders": {}, "encoders": {}}
+
+pub fn register_format(reg: map, fmt: str, decoder_fn, encoder_fn):
+    let k = fmt.lower()
+    if decoder_fn != nil:
+        reg["decoders"][k] = decoder_fn
+    if encoder_fn != nil:
+        reg["encoders"][k] = encoder_fn

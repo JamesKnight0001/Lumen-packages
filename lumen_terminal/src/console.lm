@@ -1,0 +1,367 @@
+# Console session, ANSI control sequences, optional Windows kernel32.dll cffi
+# console driver (VT100 enable, live size, raw mode, non-blocking key/resize poll),
+# interactive CLI prompts, recording, and HTML / SVG screenshot export
+# for lumen_terminal v0.1.0.
+
+import os
+import io
+import cffi
+import bytes
+import .color
+import .style
+import .cells
+
+# --- ANSI Screen & Cursor Control ---
+
+pub fn alt_screen_enter() -> str = style.esc() + "[?1049h"
+pub fn alt_screen_exit() -> str = style.esc() + "[?1049l"
+pub fn cursor_hide() -> str = style.esc() + "[?25l"
+pub fn cursor_show() -> str = style.esc() + "[?25h"
+pub fn cursor_move(row_1: i64, col_1: i64) -> str = style.esc() + "[" + str(row_1) + ";" + str(col_1) + "H"
+pub fn clear_screen() -> str = style.esc() + "[2J" + style.esc() + "[H"
+pub fn clear_line() -> str = style.esc() + "[2K\r"
+pub fn set_window_title(title: str) -> str = style.esc() + "]0;" + title + chr(7)
+pub fn bell() -> str = chr(7)
+
+# --- Optional Dynamic Windows kernel32.dll Console Backend ---
+
+pub fn win_console_open() -> map:
+    if os.platform() != "windows":
+        return {"active": false, "k32": 0}
+    let k32 = cffi.dlopen("kernel32.dll")
+    if k32 == 0:
+        return {"active": false, "k32": 0}
+    let fn_std = cffi.dlsym(k32, "GetStdHandle")
+    let fn_get_mode = cffi.dlsym(k32, "GetConsoleMode")
+    let fn_set_mode = cffi.dlsym(k32, "SetConsoleMode")
+    let fn_info = cffi.dlsym(k32, "GetConsoleScreenBufferInfo")
+    let fn_cnt = cffi.dlsym(k32, "GetNumberOfConsoleInputEvents")
+    let fn_read = cffi.dlsym(k32, "ReadConsoleInputW")
+    if fn_std == 0 or fn_get_mode == 0 or fn_set_mode == 0 or fn_info == 0:
+        cffi.dlclose(k32)
+        return {"active": false, "k32": 0}
+    let h_out = cffi.call_raw(fn_std, [-11], 0)
+    let h_in = cffi.call_raw(fn_std, [-10], 0)
+    let mode_buf = cffi.cbuf(8)
+    let ok_out = cffi.call_raw(fn_get_mode, [h_out, cffi.addr(mode_buf)], 0)
+    let orig_out = cffi.get_i32(mode_buf, 0) & 4294967295
+    let ok_in = cffi.call_raw(fn_get_mode, [h_in, cffi.addr(mode_buf)], 0)
+    let orig_in = cffi.get_i32(mode_buf, 0) & 4294967295
+    return {
+        "active": ok_out != 0,
+        "has_in": ok_in != 0,
+        "k32": k32,
+        "h_out": h_out,
+        "h_in": h_in,
+        "orig_out": orig_out,
+        "orig_in": orig_in,
+        "fn_set_mode": fn_set_mode,
+        "fn_info": fn_info,
+        "fn_cnt": fn_cnt,
+        "fn_read": fn_read,
+    }
+
+pub fn win_enable_vt(drv: map) -> bool:
+    if not drv["active"]:
+        return false
+    # ENABLE_VIRTUAL_TERMINAL_PROCESSING (0x0004)
+    let res = cffi.call_raw(drv["fn_set_mode"], [drv["h_out"], drv["orig_out"] | 4], 0)
+    return res != 0
+
+pub fn win_set_raw_input(drv: map, raw: bool) -> bool:
+    if not drv["active"] or not drv["has_in"]:
+        return false
+    let mode = drv["orig_in"]
+    if raw:
+        # Disable LINE_INPUT (2), ECHO_INPUT (4), PROCESSED_INPUT (1); enable WINDOW_INPUT (8)
+        mode = (mode & (-8)) | 8
+    let res = cffi.call_raw(drv["fn_set_mode"], [drv["h_in"], mode], 0)
+    return res != 0
+
+pub fn win_term_size(drv: map) -> map:
+    if not drv["active"]:
+        return {"width": 80, "height": 24, "live": false}
+    let buf = cffi.cbuf(24)
+    let ok = cffi.call_raw(drv["fn_info"], [drv["h_out"], cffi.addr(buf)], 0)
+    if ok == 0:
+        return {"width": 80, "height": 24, "live": false}
+    # CONSOLE_SCREEN_BUFFER_INFO.srWindow is at offset 10 (Left, Top, Right, Bottom as i16)
+    let left = cffi.get_i16(buf, 10)
+    let top = cffi.get_i16(buf, 12)
+    let right = cffi.get_i16(buf, 14)
+    let bottom = cffi.get_i16(buf, 16)
+    return {"width": right - left + 1, "height": bottom - top + 1, "live": true}
+
+pub fn win_poll_event(drv: map) -> map:
+    if not drv["active"] or not drv["has_in"] or drv["fn_cnt"] == 0 or drv["fn_read"] == 0:
+        return {"kind": "none", "key": "", "char": ""}
+    let cnt_buf = cffi.cbuf(8)
+    let ok = cffi.call_raw(drv["fn_cnt"], [drv["h_in"], cffi.addr(cnt_buf)], 0)
+    if ok == 0 or cffi.get_i32(cnt_buf, 0) <= 0:
+        return {"kind": "none", "key": "", "char": ""}
+    let rec = cffi.cbuf(24)
+    let read_buf = cffi.cbuf(8)
+    let rok = cffi.call_raw(drv["fn_read"], [drv["h_in"], cffi.addr(rec), 1, cffi.addr(read_buf)], 0)
+    if rok == 0 or cffi.get_i32(read_buf, 0) <= 0:
+        return {"kind": "none", "key": "", "char": ""}
+    let ev_type = cffi.get_i16(rec, 0)
+    if ev_type == 4:
+        let sz = win_term_size(drv)
+        return {"kind": "resize", "key": "resize", "char": "", "width": sz["width"], "height": sz["height"]}
+    if ev_type == 1:
+        let key_down = cffi.get_i32(rec, 4)
+        if key_down == 0:
+            return {"kind": "none", "key": "", "char": ""}
+        let vk = cffi.get_i16(rec, 10)
+        let u_char = cffi.get_i16(rec, 14) & 65535
+        if vk == 38:
+            return {"kind": "key", "key": "up", "char": ""}
+        if vk == 40:
+            return {"kind": "key", "key": "down", "char": ""}
+        if vk == 37:
+            return {"kind": "key", "key": "left", "char": ""}
+        if vk == 39:
+            return {"kind": "key", "key": "right", "char": ""}
+        if vk == 13:
+            return {"kind": "key", "key": "enter", "char": ""}
+        if vk == 27:
+            return {"kind": "key", "key": "esc", "char": ""}
+        if vk == 8:
+            return {"kind": "key", "key": "backspace", "char": ""}
+        if vk == 9:
+            return {"kind": "key", "key": "tab", "char": ""}
+        if u_char == 3:
+            return {"kind": "key", "key": "ctrl_c", "char": ""}
+        if u_char >= 32 and u_char < 127:
+            let ch = chr(u_char)
+            return {"kind": "key", "key": ch, "char": ch}
+    return {"kind": "none", "key": "", "char": ""}
+
+pub fn win_console_close(drv: map):
+    if drv["k32"] != 0:
+        if drv["active"]:
+            cffi.call_raw(drv["fn_set_mode"], [drv["h_out"], drv["orig_out"]], 0)
+            if drv["has_in"]:
+                cffi.call_raw(drv["fn_set_mode"], [drv["h_in"], drv["orig_in"]], 0)
+        cffi.dlclose(drv["k32"])
+
+# --- Console Session, Recording & Export (HTML / SVG / Plain Text) ---
+
+pub fn console_new(width: i64 = 0, height: i64 = 0, color_sys: str = "", theme_name: str = "tokyo_night", record: bool = false) -> map:
+    let cs = color_sys
+    if cs == "":
+        cs = color.detect_color_system()
+    let w = width
+    let h = height
+    if w <= 0:
+        w = 88
+    if h <= 0:
+        h = 28
+    return {
+        "kind": "console",
+        "width": w,
+        "height": h,
+        "color_system": cs,
+        "theme_name": theme_name,
+        "record": record,
+        "buffer": [],
+    }
+
+pub fn console_print(con: map, text: str):
+    if con["record"]:
+        con["buffer"].push(text)
+    print(text)
+
+pub fn console_record(con: map, text: str):
+    con["buffer"].push(text)
+
+pub fn console_export_text(con: map) -> str:
+    return cells.strip_ansi("\n".join(con["buffer"]))
+
+fn _html_esc(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+fn _ansi_lines_to_spans(raw: str) -> list:
+    # Parses basic SGR truecolor/256/16/bold/italic/underline into styled HTML/SVG spans
+    let bs = bytes.from_str(raw)
+    let spans = []
+    let fg = ""
+    let bg = ""
+    let bold = false
+    let italic = false
+    let under = false
+    let buf = []
+    let i = 0
+    let n = len(bs)
+    while i < n:
+        if bs[i] == 27 and i + 1 < n and bs[i + 1] == 91:
+            if len(buf) > 0:
+                spans.push({"text": bytes.to_str(buf), "fg": fg, "bg": bg, "bold": bold, "italic": italic, "under": under})
+                buf = []
+            let j = i + 2
+            while j < n and (bs[j] < 64 or bs[j] > 126):
+                j = j + 1
+            if j < n and bs[j] == 109:
+                let csi_b = []
+                let k = i + 2
+                while k < j:
+                    csi_b.push(bs[k])
+                    k = k + 1
+                let parts = bytes.to_str(csi_b).split(";")
+                let pi = 0
+                while pi < len(parts):
+                    let p = parts[pi]
+                    if p == "" or p == "0":
+                        fg = ""
+                        bg = ""
+                        bold = false
+                        italic = false
+                        under = false
+                    else:
+                        if p == "1":
+                            bold = true
+                        else:
+                            if p == "3":
+                                italic = true
+                            else:
+                                if p == "4":
+                                    under = true
+                                else:
+                                    if p == "38" and pi + 4 < len(parts) and parts[pi + 1] == "2":
+                                        fg = color.color_to_hex(color.rgb(int(float(parts[pi + 2])), int(float(parts[pi + 3])), int(float(parts[pi + 4]))))
+                                        pi = pi + 4
+                                    else:
+                                        if p == "48" and pi + 4 < len(parts) and parts[pi + 1] == "2":
+                                            bg = color.color_to_hex(color.rgb(int(float(parts[pi + 2])), int(float(parts[pi + 3])), int(float(parts[pi + 4]))))
+                                            pi = pi + 4
+                    pi = pi + 1
+            i = j + 1
+            continue
+        buf.push(bs[i])
+        i = i + 1
+    if len(buf) > 0:
+        spans.push({"text": bytes.to_str(buf), "fg": fg, "bg": bg, "bold": bold, "italic": italic, "under": under})
+    return spans
+
+pub fn console_export_html(con: map, title: str = "Lumen Terminal") -> str:
+    let theme = style.theme_get(con["theme_name"])
+    let body_parts = []
+    let raw = "\n".join(con["buffer"])
+    for sp in _ansi_lines_to_spans(raw):
+        let css = []
+        if sp["fg"] != "":
+            css.push("color:" + sp["fg"])
+        if sp["bg"] != "":
+            css.push("background:" + sp["bg"])
+        if sp["bold"]:
+            css.push("font-weight:700")
+        if sp["italic"]:
+            css.push("font-style:italic")
+        if sp["under"]:
+            css.push("text-decoration:underline")
+        let esc_t = _html_esc(sp["text"])
+        if len(css) > 0:
+            body_parts.push("<span style=\"" + ";".join(css) + "\">" + esc_t + "</span>")
+        else:
+            body_parts.push(esc_t)
+    let html_parts = [
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + _html_esc(title) + "</title>",
+        "<style>body{background:#0b1020;margin:0;padding:28px;font-family:ui-monospace,'Cascadia Code','JetBrains Mono',monospace}",
+        ".win{background:" + theme["bg"] + ";border:1px solid " + theme["border"] + ";border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.55);display:inline-block;overflow:hidden}",
+        ".bar{background:" + theme["surface"] + ";padding:10px 14px;display:flex;align-items:center;gap:8px;color:" + theme["muted"] + ";font-size:12px}",
+        ".dot{width:11px;height:11px;border-radius:50%;display:inline-block}",
+        "pre{margin:0;padding:18px 22px;color:" + theme["fg"] + ";font-size:13px;line-height:1.42}</style></head>",
+        "<body><div class=\"win\"><div class=\"bar\"><span class=\"dot\" style=\"background:#ff5f56\"></span>",
+        "<span class=\"dot\" style=\"background:#ffbd2e\"></span><span class=\"dot\" style=\"background:#27c93f\"></span>",
+        "<span style=\"margin-left:8px\">" + _html_esc(title) + "</span></div><pre>" + "".join(body_parts) + "</pre></div></body></html>\n",
+    ]
+    return "".join(html_parts)
+
+pub fn console_export_svg(con: map, title: str = "Lumen Terminal") -> str:
+    let theme = style.theme_get(con["theme_name"])
+    let lines = "\n".join(con["buffer"]).split("\n")
+    let max_cols = 40
+    for ln in lines:
+        let cw = cells.cell_len(ln)
+        if cw > max_cols:
+            max_cols = cw
+    let char_w = 8.0
+    let line_h = 18.0
+    let pad_x = 22.0
+    let hdr_h = 36.0
+    let w = int(pad_x * 2.0 + float(max_cols) * char_w)
+    let h = int(hdr_h + 24.0 + float(len(lines)) * line_h)
+    let svg = [
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + str(w) + "\" height=\"" + str(h) + "\" viewBox=\"0 0 " + str(w) + " " + str(h) + "\">",
+        "<rect width=\"" + str(w) + "\" height=\"" + str(h) + "\" rx=\"12\" fill=\"" + theme["bg"] + "\" stroke=\"" + theme["border"] + "\" stroke-width=\"1.5\"/>",
+        "<path d=\"M0,12 Q0,0 12,0 L" + str(w - 12) + ",0 Q" + str(w) + ",0 " + str(w) + ",12 L" + str(w) + "," + str(hdr_h) + " L0," + str(hdr_h) + " Z\" fill=\"" + theme["surface"] + "\"/>",
+        "<circle cx=\"20\" cy=\"18\" r=\"5.5\" fill=\"#ff5f56\"/>",
+        "<circle cx=\"38\" cy=\"18\" r=\"5.5\" fill=\"#ffbd2e\"/>",
+        "<circle cx=\"56\" cy=\"18\" r=\"5.5\" fill=\"#27c93f\"/>",
+        "<text x=\"" + str(int(w / 2)) + "\" y=\"22\" text-anchor=\"middle\" fill=\"" + theme["muted"] + "\" font-family=\"monospace\" font-size=\"12\">" + _html_esc(title) + "</text>",
+    ]
+    let ri = 0
+    while ri < len(lines):
+        let y = int(hdr_h + 20.0 + float(ri) * line_h)
+        let spans = _ansi_lines_to_spans(lines[ri])
+        let tspans = []
+        for sp in spans:
+            let fill = theme["fg"]
+            if sp["fg"] != "":
+                fill = sp["fg"]
+            let extra = ""
+            if sp["bold"]:
+                extra = extra + " font-weight=\"700\""
+            if sp["italic"]:
+                extra = extra + " font-style=\"italic\""
+            tspans.push("<tspan fill=\"" + fill + "\"" + extra + ">" + _html_esc(sp["text"]) + "</tspan>")
+        svg.push("<text x=\"20\" y=\"" + str(y) + "\" xml:space=\"preserve\" font-family=\"'Cascadia Code','JetBrains Mono',Consolas,monospace\" font-size=\"13\">" + "".join(tspans) + "</text>")
+        ri = ri + 1
+    svg.push("</svg>")
+    return "\n".join(svg) + "\n"
+
+# --- Interactive CLI Prompts (with clean default & validation) ---
+
+pub fn prompt_text(question: str, default_val: str = "", color_sys: str = "truecolor") -> str:
+    let q = style.style_text("? ", "bold #7aa2f7", color_sys) + style.style_text(question, "bold #e2e8f0", color_sys)
+    if default_val != "":
+        q = q + style.style_text(" [" + default_val + "]", "#64748b", color_sys)
+    io.print(q + ": ")
+    io.flush_stdout()
+    let ans = input("")
+    if ans == nil or ans.trim() == "":
+        return default_val
+    return ans.trim()
+
+pub fn prompt_confirm(question: str, default_yes: bool = true, color_sys: str = "truecolor") -> bool:
+    let hint = " [Y/n]"
+    if not default_yes:
+        hint = " [y/N]"
+    let q = style.style_text("? ", "bold #7aa2f7", color_sys) + style.style_text(question, "bold #e2e8f0", color_sys) + style.style_text(hint, "#64748b", color_sys)
+    io.print(q + ": ")
+    io.flush_stdout()
+    let ans = input("")
+    if ans == nil or ans.trim() == "":
+        return default_yes
+    let low = ans.trim().lower()
+    if low == "y" or low == "yes" or low == "true":
+        return true
+    return false
+
+pub fn prompt_select(question: str, choices: list, default_idx: i64 = 0, color_sys: str = "truecolor") -> str:
+    print(style.style_text("? ", "bold #7aa2f7", color_sys) + style.style_text(question, "bold #e2e8f0", color_sys))
+    let i = 0
+    while i < len(choices):
+        let marker = "  "
+        if i == default_idx:
+            marker = style.style_text("▸ ", "bold #34d399", color_sys)
+        print(marker + style.style_text(str(i + 1) + ". ", "#7aa2f7", color_sys) + choices[i])
+        i = i + 1
+    let ans = prompt_text("Select number", str(default_idx + 1), color_sys)
+    try:
+        let idx = int(float(ans)) - 1
+        if idx >= 0 and idx < len(choices):
+            return choices[idx]
+    catch _:
+        return choices[default_idx]
+    return choices[default_idx]

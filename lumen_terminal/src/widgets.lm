@@ -1,0 +1,233 @@
+# Rich visual widgets: Trees, gradient Sparklines, eighth-block Bar Charts,
+# utilization Meters, colorized Data Inspector, and framed Error Tracebacks
+# for lumen_terminal v0.1.0.
+
+import math
+import .color
+import .style
+import .cells
+import .layout
+
+# ==============================================================================
+# TREES (Unicode guides: ├── └── │)
+# ==============================================================================
+
+pub fn tree_new(label: str, guide_spec: str = "#475569", label_spec: str = "bold #7aa2f7") -> map:
+    return {"label": label, "guide_spec": guide_spec, "label_spec": label_spec, "children": []}
+
+pub fn tree_add(parent: map, label: str) -> map:
+    let child = tree_new(label, parent["guide_spec"], "")
+    parent["children"].push(child)
+    return child
+
+fn _render_tree_node(node: map, prefix: str, is_last: bool, is_root: bool, guide_st: map, color_sys: str, lines: list):
+    let lbl = node["label"]
+    if node["label_spec"] != "":
+        lbl = style.style_text(lbl, node["label_spec"], color_sys)
+    if is_root:
+        lines.push(lbl)
+    else:
+        let branch = "├── "
+        if is_last:
+            branch = "└── "
+        lines.push(prefix + style.render_styled(branch, guide_st, color_sys) + lbl)
+    let next_prefix = prefix
+    if not is_root:
+        if is_last:
+            next_prefix = prefix + "    "
+        else:
+            next_prefix = prefix + style.render_styled("│   ", guide_st, color_sys)
+    let kids = node["children"]
+    let i = 0
+    while i < len(kids):
+        _render_tree_node(kids[i], next_prefix, i == len(kids) - 1, false, guide_st, color_sys, lines)
+        i = i + 1
+
+pub fn tree_render(root: map, color_sys: str = "truecolor") -> str:
+    let lines = []
+    let guide_st = style.parse_style(root["guide_spec"])
+    _render_tree_node(root, "", true, true, guide_st, color_sys, lines)
+    return "\n".join(lines)
+
+# ==============================================================================
+# SPARKLINES, EIGHTH-BLOCK BAR CHARTS & METERS
+# ==============================================================================
+
+pub fn sparkline(values: list, fg_low: str = "#38bdf8", fg_high: str = "#f472b6", color_sys: str = "truecolor") -> str:
+    if len(values) == 0:
+        return ""
+    let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let lo = float(values[0])
+    let hi = float(values[0])
+    for v in values:
+        let fv = float(v)
+        if fv < lo:
+            lo = fv
+        if fv > hi:
+            hi = fv
+    let span = hi - lo
+    let c0 = color.parse_color(fg_low)
+    let c1 = color.parse_color(fg_high)
+    let out = ""
+    for v in values:
+        let t = 0.5
+        if span > 0.0:
+            t = (float(v) - lo) / span
+        let idx = int(t * 7.0 + 0.5)
+        if idx < 0:
+            idx = 0
+        if idx > 7:
+            idx = 7
+        let st = style.style_null()
+        st["fg"] = color.color_lerp(c0, c1, t)
+        out = out + style.render_styled(glyphs[idx], st, color_sys)
+    return out
+
+pub fn bar_fractional(frac_in: f64, width: i64, fill_hex: str = "#7aa2f7", track_hex: str = "#24283b", color_sys: str = "truecolor") -> str:
+    let f = frac_in
+    if f < 0.0:
+        f = 0.0
+    if f > 1.0:
+        f = 1.0
+    let parts = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let total_eighths = int(f * float(width * 8) + 0.5)
+    let full = int(total_eighths / 8)
+    let rem = total_eighths % 8
+    let fill_str = "█".repeat(full)
+    if rem > 0 and full < width:
+        fill_str = fill_str + parts[rem]
+    let used_cells = full
+    if rem > 0 and full < width:
+        used_cells = used_cells + 1
+    let empty_cells = width - used_cells
+    if empty_cells < 0:
+        empty_cells = 0
+    let track_str = "░".repeat(empty_cells)
+    let fst = style.style_null()
+    fst["fg"] = color.parse_color(fill_hex)
+    let tst = style.style_null()
+    tst["fg"] = color.parse_color(track_hex)
+    return style.render_styled(fill_str, fst, color_sys) + style.render_styled(track_str, tst, color_sys)
+
+pub fn bar_chart(labels: list, values: list, bar_width: i64 = 36, fg_low: str = "#38bdf8", fg_high: str = "#a78bfa", show_values: bool = true, color_sys: str = "truecolor") -> str:
+    if len(labels) == 0 or len(values) == 0:
+        return ""
+    let n = len(labels)
+    if len(values) < n:
+        n = len(values)
+    let lbl_w = 0
+    let max_v = 0.0
+    let i = 0
+    while i < n:
+        let lw = cells.cell_len(labels[i])
+        if lw > lbl_w:
+            lbl_w = lw
+        let fv = float(values[i])
+        if fv > max_v:
+            max_v = fv
+        i = i + 1
+    let c0 = color.parse_color(fg_low)
+    let c1 = color.parse_color(fg_high)
+    let out = []
+    i = 0
+    while i < n:
+        let fv = float(values[i])
+        let frac = 0.0
+        if max_v > 0.0:
+            frac = fv / max_v
+        let col_hex = color.color_to_hex(color.color_lerp(c0, c1, frac))
+        let bar = bar_fractional(frac, bar_width, col_hex, "#313244", color_sys)
+        let row = cells.pad_cells(labels[i], lbl_w, "right", " ") + "  " + bar
+        if show_values:
+            row = row + "  " + style.style_text(str(values[i]), "bold #c0caf5", color_sys)
+        out.push(row)
+        i = i + 1
+    return "\n".join(out)
+
+pub fn meter(label: str, value: f64, max_val: f64 = 100.0, width: i64 = 24, color_sys: str = "truecolor") -> str:
+    let frac = 0.0
+    if max_val > 0.0:
+        frac = value / max_val
+    if frac < 0.0:
+        frac = 0.0
+    if frac > 1.0:
+        frac = 1.0
+    let col_hex = "#34d399"
+    if frac >= 0.85:
+        col_hex = "#fb7185"
+    else:
+        if frac >= 0.65:
+            col_hex = "#fbbf24"
+    let pct = int(frac * 100.0 + 0.5)
+    return style.style_text(label, "bold #c0caf5", color_sys) + "  " + bar_fractional(frac, width, col_hex, "#313244", color_sys) + "  " + style.style_text(str(pct) + "%", "bold " + col_hex, color_sys)
+
+# ==============================================================================
+# COLORIZED DATA INSPECTOR & RICH ERROR TRACEBACK
+# ==============================================================================
+
+fn _fmt_data(val, depth: i64, max_depth: i64, indent: i64, theme: map, color_sys: str) -> str:
+    let t = type(val)
+    if val == nil:
+        return style.style_text("null", theme["syn_kw"], color_sys)
+    if t == "bool":
+        return style.style_text(str(val), theme["syn_kw"], color_sys)
+    if t == "i64" or t == "f64":
+        return style.style_text(str(val), theme["syn_num"], color_sys)
+    if t == "str":
+        return style.style_text("\"" + val + "\"", theme["syn_str"], color_sys)
+    if depth >= max_depth:
+        return style.style_text("...", theme["muted"], color_sys)
+    let pad = " ".repeat((depth + 1) * indent)
+    let cpad = " ".repeat(depth * indent)
+    if t == "list":
+        if len(val) == 0:
+            return "[]"
+        let items = []
+        for item in val:
+            items.push(pad + _fmt_data(item, depth + 1, max_depth, indent, theme, color_sys))
+        return "[\n" + ",\n".join(items) + "\n" + cpad + "]"
+    if t == "map":
+        let ks = val.keys()
+        if len(ks) == 0:
+            return "{}"
+        let items = []
+        for k in ks:
+            let ks_s = style.style_text("\"" + str(k) + "\"", theme["syn_fn"], color_sys)
+            items.push(pad + ks_s + ": " + _fmt_data(val[k], depth + 1, max_depth, indent, theme, color_sys))
+        return "{\n" + ",\n".join(items) + "\n" + cpad + "}"
+    return str(val)
+
+pub fn pretty_data(val, max_depth: i64 = 6, indent: i64 = 2, theme_name: str = "tokyo_night", color_sys: str = "truecolor") -> str:
+    return _fmt_data(val, 0, max_depth, indent, style.theme_get(theme_name), color_sys)
+
+pub fn render_error(title: str, message: str, file_path: str = "", line_no: i64 = 0, source_lines: list = [], context: i64 = 2, hint: str = "", color_sys: str = "truecolor") -> str:
+    let body = []
+    if file_path != "":
+        let loc = file_path
+        if line_no > 0:
+            loc = loc + ":" + str(line_no)
+        body.push(style.style_text("  --> " + loc, "#7dcfff", color_sys))
+        body.push("")
+    if len(source_lines) > 0 and line_no > 0:
+        let lo = line_no - context
+        if lo < 1:
+            lo = 1
+        let hi = line_no + context
+        if hi > len(source_lines):
+            hi = len(source_lines)
+        let num_w = len(str(hi))
+        let ln = lo
+        while ln <= hi:
+            let ns = cells.pad_cells(str(ln), num_w, "right", " ")
+            let src = source_lines[ln - 1]
+            if ln == line_no:
+                body.push(style.style_text(" > " + ns + " │ ", "bold #fb7185", color_sys) + style.style_text(src, "bold #f8fafc on #450a0a", color_sys))
+            else:
+                body.push(style.style_text("   " + ns + " │ ", "#64748b", color_sys) + style.style_text(src, "#94a3b8", color_sys))
+            ln = ln + 1
+        body.push("")
+    body.push(style.style_text(title + ": ", "bold #fb7185", color_sys) + message)
+    if hint != "":
+        body.push("")
+        body.push(style.style_text("Hint: ", "bold #a78bfa", color_sys) + hint)
+    return layout.panel("\n".join(body), "Traceback", "", "rounded", "#fb7185", "bold #fb7185", 0, 1, 2, false, "left", color_sys)

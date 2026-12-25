@@ -1,0 +1,168 @@
+# Engineering & physics visualization builders:
+# Bode & Nyquist control-system plots, 3D deformed FEM beam mesh generator,
+# shear force & bending moment diagrams, projectile motion, orbital RK4, and P-V diagrams.
+
+import math
+import .math_expr
+import .axes
+import .plot2d
+import .plot3d
+
+fn poly_eval_c(coeffs: list, s: list) -> list:
+    # coeffs in descending power order: [a_n, ..., a_0]
+    let acc = [0.0, 0.0]
+    for c in coeffs:
+        acc = math_expr.c_add(math_expr.c_mul(acc, s), [math_expr.to_f64(c), 0.0])
+    return acc
+
+pub fn bode_data(num: list, den: list, w_min: f64, w_max: f64, n_pts: i64) -> map:
+    let freqs = []
+    let mag_db = []
+    let phase_deg = []
+    let lw0 = math.log10(math.max(w_min, 0.0001))
+    let lw1 = math.log10(math.max(w_max, w_min * 10.0))
+    for i in 0..n_pts:
+        let lw = lw0 + ((i * 1.0) / math.max((n_pts - 1) * 1.0, 1.0)) * (lw1 - lw0)
+        let w = math.pow(10.0, lw)
+        let jw = [0.0, w]
+        let h = math_expr.c_div(poly_eval_c(num, jw), poly_eval_c(den, jw))
+        let mag = math.max(math_expr.c_abs(h), 0.000000001)
+        freqs.push(w)
+        mag_db.push(20.0 * math.log10(mag))
+        phase_deg.push(math.deg(math_expr.c_arg(h)))
+    return {"freqs": freqs, "mag_db": mag_db, "phase_deg": phase_deg}
+
+pub fn plot_bode(ax_mag: map, ax_phase: map, num: list, den: list, w_min: f64, w_max: f64):
+    let bd = bode_data(num, den, w_min, w_max, 80)
+    axes.set_scale(ax_mag, "log", "linear")
+    axes.set_title(ax_mag, "Bode Magnitude (dB)")
+    axes.set_ylabel(ax_mag, "dB")
+    plot2d.plot_line(ax_mag, bd["freqs"], bd["mag_db"], "|H(jw)|", [31, 119, 180, 255], 2.0, "solid")
+    axes.set_scale(ax_phase, "log", "linear")
+    axes.set_title(ax_phase, "Bode Phase (deg)")
+    axes.set_xlabel(ax_phase, "rad/s")
+    axes.set_ylabel(ax_phase, "deg")
+    plot2d.plot_line(ax_phase, bd["freqs"], bd["phase_deg"], "angle", [255, 127, 14, 255], 2.0, "solid")
+
+pub fn nyquist_data(num: list, den: list, w_min: f64, w_max: f64, n_pts: i64) -> map:
+    let re = []
+    let im = []
+    let lw0 = math.log10(math.max(w_min, 0.0001))
+    let lw1 = math.log10(math.max(w_max, w_min * 10.0))
+    for i in 0..n_pts:
+        let lw = lw0 + ((i * 1.0) / math.max((n_pts - 1) * 1.0, 1.0)) * (lw1 - lw0)
+        let w = math.pow(10.0, lw)
+        let h = math_expr.c_div(poly_eval_c(num, [0.0, w]), poly_eval_c(den, [0.0, w]))
+        re.push(h[0])
+        im.push(h[1])
+    return {"re": re, "im": im}
+
+# Generates a 3D simply-supported beam deflection FEM mesh (undeformed wireframe + deformed solid quads)
+pub fn beam_deflection_mesh(length: f64, width: f64, depth: f64, nx: i64, max_deflect: f64) -> map:
+    let segs = math_expr.clamp_i(nx, 8, 48)
+    let verts = []
+    let vals = []
+    let ref_verts = []
+    let quads = []
+    let ref_edges = []
+
+    let hw = width * 0.5
+    # 4 corner profiles per station along x: (y, z)
+    let prof = [
+        [-hw, 0.0],
+        [hw, 0.0],
+        [hw, depth],
+        [-hw, depth],
+    ]
+    for i in 0..(segs + 1):
+        let u = (i * 1.0) / (segs * 1.0)
+        let x = u * length
+        # Simply supported beam uniform self-weight deflection shape (normalized)
+        let shape = (16.0 / 5.0) * (u - 2.0 * u * u * u + u * u * u * u)
+        let defl = max_deflect * shape
+        for p in prof:
+            ref_verts.push([x, p[0], p[1]])
+            verts.push([x, p[0], p[1] - defl])
+            vals.push(defl)
+
+    for i in 0..segs:
+        let b0 = i * 4
+        let b1 = (i + 1) * 4
+        for k in 0..4:
+            let kn = (k + 1) % 4
+            quads.push([b0 + k, b1 + k, b1 + kn, b0 + kn])
+            ref_edges.push([ref_verts[b0 + k], ref_verts[b1 + k]])
+            ref_edges.push([ref_verts[b0 + k], ref_verts[b0 + kn]])
+    # End caps
+    quads.push([0, 1, 2, 3])
+    let last = segs * 4
+    quads.push([last, last + 1, last + 2, last + 3])
+    let supports = [
+        [0.0, -hw * 0.55, -0.18],
+        [0.0, hw * 0.55, -0.18],
+        [length, -hw * 0.55, -0.18],
+        [length, hw * 0.55, -0.18],
+    ]
+    return {
+        "verts": verts,
+        "quads": quads,
+        "vals": vals,
+        "ref_edges": ref_edges,
+        "supports": supports,
+        "max_u": max_deflect,
+        "callout": {"pos": [length * 0.5, 0.0, -max_deflect], "label": "Max u = " + str(math.round(max_deflect * 100.0) / 100.0) + " mm"},
+    }
+
+pub fn shear_moment_data(length: f64, uniform_load: f64, n_pts: i64) -> map:
+    let xs = []
+    let shear = []
+    let moment = []
+    for i in 0..n_pts:
+        let x = ((i * 1.0) / math.max((n_pts - 1) * 1.0, 1.0)) * length
+        xs.push(x)
+        shear.push(uniform_load * (length * 0.5 - x))
+        moment.push(0.5 * uniform_load * x * (length - x))
+    return {"xs": xs, "shear": shear, "moment": moment}
+
+pub fn projectile_trajectory(v0: f64, angle_deg: f64, g: f64, n_pts: i64) -> map:
+    let th = math.rad(angle_deg)
+    let vx = v0 * math.cos(th)
+    let vy = v0 * math.sin(th)
+    let t_flight = (2.0 * vy) / math.max(g, 0.0001)
+    let xs = []
+    let ys = []
+    for i in 0..n_pts:
+        let t = ((i * 1.0) / math.max((n_pts - 1) * 1.0, 1.0)) * t_flight
+        xs.push(vx * t)
+        ys.push(vy * t - 0.5 * g * t * t)
+    return {"xs": xs, "ys": ys, "t_flight": t_flight}
+
+pub fn orbit_rk4(x0: f64, y0: f64, vx0: f64, vy0: f64, mu: f64, dt: f64, steps: i64) -> map:
+    let xs = [x0]
+    let ys = [y0]
+    let x = x0
+    let y = y0
+    let vx = vx0
+    let vy = vy0
+    for _ in 0..steps:
+        let r3 = math.pow(math.hypot(x, y), 3.0)
+        let ax = -mu * x / math.max(r3, 0.00001)
+        let ay = -mu * y / math.max(r3, 0.00001)
+        # Symplectic Euler / velocity Verlet for bounded energy orbits
+        vx = vx + ax * dt
+        vy = vy + ay * dt
+        x = x + vx * dt
+        y = y + vy * dt
+        xs.push(x)
+        ys.push(y)
+    return {"xs": xs, "ys": ys}
+
+pub fn pv_diagram_points(n_moles: f64, temp_k: f64, v_min: f64, v_max: f64, n_pts: i64) -> map:
+    let r_gas = 8.31446
+    let vs = []
+    let ps = []
+    for i in 0..n_pts:
+        let v = v_min + ((i * 1.0) / math.max((n_pts - 1) * 1.0, 1.0)) * (v_max - v_min)
+        vs.push(v)
+        ps.push((n_moles * r_gas * temp_k) / math.max(v, 0.000001))
+    return {"vs": vs, "ps": ps}

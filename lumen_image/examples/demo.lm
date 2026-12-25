@@ -1,0 +1,16 @@
+import lumen_image as li
+
+fn main():
+    let svg = "<svg viewBox=\"0 0 120 80\"><rect x=\"4\" y=\"4\" width=\"112\" height=\"72\" rx=\"10\" fill=\"#1e293b\"/><circle cx=\"34\" cy=\"40\" r=\"20\" fill=\"#38bdf8\"/><text x=\"60\" y=\"46\" font-size=\"14\" fill=\"white\">LUMEN</text></svg>"
+    let card = li.svg_rasterize(svg, 120, 80, [15, 23, 42, 255])
+    let blurred = li.gaussian_blur(card, 1.0)
+    let png = li.png_encode(card)
+    let qoi = li.qoi_encode(card)
+    let jpg = li.jpeg_encode(card, 88)
+    let jpg_dec = li.jpeg_decode(jpg, nil)
+    print("lumen_image demo OK")
+    print("  PNG bytes:  " + str(len(png)))
+    print("  QOI bytes:  " + str(len(qoi)))
+    print("  JPEG bytes: " + str(len(jpg)) + "  PSNR=" + str(li.psnr(card, jpg_dec)) + "  SSIM=" + str(li.ssim(card, jpg_dec)))
+    print("  Sharpness raw=" + str(li.sharpness_score(card)) + " blurred=" + str(li.sharpness_score(blurred)))
+    print("  dHash=" + li.dhash(card))

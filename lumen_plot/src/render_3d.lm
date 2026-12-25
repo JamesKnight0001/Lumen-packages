@@ -1,0 +1,231 @@
+# Dedicated 3D software rasterizer for Lumen Plot:
+# back walls & grid, 3D numeric axis ticks, Gouraud + Blinn-Phong lit surfaces,
+# depth-tested wireframe mesh lines, discrete/continuous FEM meshes with support pads,
+# 3D line/scatter plots, and rounded X/Y/Z orientation triad gizmo.
+
+import math
+import .math_expr
+import .colormaps
+import .canvas
+import .mathtext
+import .axes
+import .plot3d
+
+fn render_3d_walls(cvs: map, ax: map, basis: map, theme: map):
+    let cam = ax["camera"]
+    if cam["show_walls"] != true:
+        return
+    let walls = [
+        [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0]],
+        [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]],
+        [[-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0], [-1.0, -1.0, 1.0]],
+    ]
+    for wl in walls:
+        let pts = []
+        for v in wl:
+            let p = plot3d.project_norm(ax, basis, v[0], v[1], v[2])
+            pts.push([p[0], p[1]])
+        canvas.canvas_fill_polygon(cvs, pts, theme["wall"])
+        for i in 0..4:
+            let a = pts[i]
+            let b = pts[(i + 1) % 4]
+            canvas.canvas_line_aa(cvs, a[0], a[1], b[0], b[1], theme["grid"], 1.0)
+    for k in 1..4:
+        let f = -1.0 + (k * 0.4)
+        let p0 = plot3d.project_norm(ax, basis, f, -1.0, -1.0)
+        let p1 = plot3d.project_norm(ax, basis, f, 1.0, -1.0)
+        canvas.canvas_line_aa(cvs, p0[0], p0[1], p1[0], p1[1], theme["grid"], 0.75)
+        let p2 = plot3d.project_norm(ax, basis, -1.0, f, -1.0)
+        let p3 = plot3d.project_norm(ax, basis, 1.0, f, -1.0)
+        canvas.canvas_line_aa(cvs, p2[0], p2[1], p3[0], p3[1], theme["grid"], 0.75)
+        let p4 = plot3d.project_norm(ax, basis, -1.0, 1.0, f)
+        let p5 = plot3d.project_norm(ax, basis, 1.0, 1.0, f)
+        canvas.canvas_line_aa(cvs, p4[0], p4[1], p5[0], p5[1], theme["grid"], 0.75)
+        let p6 = plot3d.project_norm(ax, basis, -1.0, -1.0, f)
+        let p7 = plot3d.project_norm(ax, basis, -1.0, 1.0, f)
+        canvas.canvas_line_aa(cvs, p6[0], p6[1], p7[0], p7[1], theme["grid"], 0.75)
+
+fn render_3d_ticks(cvs: map, ax: map, basis: map, theme: map):
+    if ax["camera"]["show_walls"] != true:
+        return
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    let zl = ax["zlim"]
+    let xticks = axes.auto_ticks(math_expr.to_f64(xl[0]), math_expr.to_f64(xl[1]), 5)
+    for tv in xticks:
+        let nx = plot3d.norm_coord(tv, xl[0], xl[1])
+        let p = plot3d.project_norm(ax, basis, nx, -1.0, -1.0)
+        let p_out = plot3d.project_norm(ax, basis, nx, -1.16, -1.0)
+        canvas.canvas_line_aa(cvs, p[0], p[1], p_out[0], p_out[1], theme["border"], 1.0)
+        mathtext.text_draw_styled(cvs, p_out[0], p_out[1] + 2.0, axes.format_tick(tv, "general"), theme["muted"], 10.0, false, false, "center", 0.0)
+    let yticks = axes.auto_ticks(math_expr.to_f64(yl[0]), math_expr.to_f64(yl[1]), 5)
+    for tv in yticks:
+        let ny = plot3d.norm_coord(tv, yl[0], yl[1])
+        let p = plot3d.project_norm(ax, basis, 1.0, ny, -1.0)
+        let p_out = plot3d.project_norm(ax, basis, 1.15, ny, -1.0)
+        canvas.canvas_line_aa(cvs, p[0], p[1], p_out[0], p_out[1], theme["border"], 1.0)
+        mathtext.text_draw_styled(cvs, p_out[0] + 6.0, p_out[1] - 4.0, axes.format_tick(tv, "general"), theme["muted"], 10.0, false, false, "left", 0.0)
+    let zticks = axes.auto_ticks(math_expr.to_f64(zl[0]), math_expr.to_f64(zl[1]), 5)
+    for tv in zticks:
+        let nz = plot3d.norm_coord(tv, zl[0], zl[1])
+        let p = plot3d.project_norm(ax, basis, -1.0, -1.0, nz)
+        let p_out = plot3d.project_norm(ax, basis, -1.15, -1.0, nz)
+        canvas.canvas_line_aa(cvs, p[0], p[1], p_out[0], p_out[1], theme["border"], 1.0)
+        mathtext.text_draw_styled(cvs, p_out[0] - 5.0, p_out[1] - 4.0, axes.format_tick(tv, "general"), theme["muted"], 10.0, false, false, "right", 0.0)
+    let xlp = plot3d.project_norm(ax, basis, 0.0, -1.42, -1.0)
+    let ylp = plot3d.project_norm(ax, basis, 1.42, 0.0, -1.0)
+    mathtext.text_draw_styled(cvs, xlp[0], xlp[1], str(ax["xlabel"]), theme["fg"], 13.0, false, true, "center", 0.0)
+    mathtext.text_draw_styled(cvs, ylp[0], ylp[1], str(ax["ylabel"]), theme["fg"], 13.0, false, true, "center", 0.0)
+
+fn render_3d_triad(cvs: map, ax: map, basis: map):
+    let r = ax["rect"]
+    let ox = r[0] + 46.0
+    let oy = r[1] + r[3] - 42.0
+    let len_px = 30.0
+    let rt = basis["right"]
+    let up = basis["up"]
+    let axes_def = [
+        {"vec": [1.0, 0.0, 0.0], "c": [220, 48, 48, 255], "lbl": "X"},
+        {"vec": [0.0, 1.0, 0.0], "c": [34, 165, 76, 255], "lbl": "Y"},
+        {"vec": [0.0, 0.0, 1.0], "c": [37, 99, 235, 255], "lbl": "Z"},
+    ]
+    canvas.canvas_shadow_rect(cvs, ox - 38.0, oy - 40.0, 82.0, 74.0, 8.0, 5.0, 16)
+    canvas.canvas_fill_rect_rounded(cvs, ox - 38.0, oy - 40.0, 82.0, 74.0, 8.0, [255, 255, 255, 224])
+    canvas.canvas_stroke_rect_rounded(cvs, ox - 38.0, oy - 40.0, 82.0, 74.0, 8.0, [214, 220, 230, 255], 1.0)
+    for ad in axes_def:
+        let v = ad["vec"]
+        let ex = ox + (v[0] * rt[0] + v[1] * rt[1] + v[2] * rt[2]) * len_px
+        let ey = oy - (v[0] * up[0] + v[1] * up[1] + v[2] * up[2]) * len_px
+        canvas.canvas_arrow(cvs, ox, oy, ex, ey, ad["c"], 2.0, 6.5)
+        mathtext.text_draw_styled(cvs, ex + (ex - ox) * 0.28, ey + (ey - oy) * 0.28 - 4.0, str(ad["lbl"]), ad["c"], 10.0, true, false, "center", 0.0)
+
+fn surface_vcolor(gx: list, gy: list, gz: list, xl: list, yl: list, zl: list, ix: i64, iy: i64, nx: i64, ny: i64, cmap: str, vmin: f64, vmax: f64) -> list:
+    let ix0 = math_expr.clamp_i(ix - 1, 0, nx - 1)
+    let ix1 = math_expr.clamp_i(ix + 1, 0, nx - 1)
+    let iy0 = math_expr.clamp_i(iy - 1, 0, ny - 1)
+    let iy1 = math_expr.clamp_i(iy + 1, 0, ny - 1)
+    let tx = [plot3d.norm_coord(gx[iy][ix1], xl[0], xl[1]) - plot3d.norm_coord(gx[iy][ix0], xl[0], xl[1]), plot3d.norm_coord(gy[iy][ix1], yl[0], yl[1]) - plot3d.norm_coord(gy[iy][ix0], yl[0], yl[1]), plot3d.norm_coord(gz[iy][ix1], zl[0], zl[1]) - plot3d.norm_coord(gz[iy][ix0], zl[0], zl[1])]
+    let ty = [plot3d.norm_coord(gx[iy1][ix], xl[0], xl[1]) - plot3d.norm_coord(gx[iy0][ix], xl[0], xl[1]), plot3d.norm_coord(gy[iy1][ix], yl[0], yl[1]) - plot3d.norm_coord(gy[iy0][ix], yl[0], yl[1]), plot3d.norm_coord(gz[iy1][ix], zl[0], zl[1]) - plot3d.norm_coord(gz[iy0][ix], zl[0], zl[1])]
+    let nvec = [tx[1] * ty[2] - tx[2] * ty[1], tx[2] * ty[0] - tx[0] * ty[2], tx[0] * ty[1] - tx[1] * ty[0]]
+    let base_c = colormaps.cmap_sample(cmap, colormaps.norm_linear(gz[iy][ix], vmin, vmax), false)
+    return plot3d.shade_vertex_phong(nvec, base_c, true)
+
+pub fn render_3d_scene(cvs: map, ax: map, theme: map):
+    let r = ax["rect"]
+    let basis = plot3d.camera_basis(ax["camera"])
+    render_3d_walls(cvs, ax, basis, theme)
+    canvas.canvas_enable_zbuf(cvs)
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    let zl = ax["zlim"]
+    for s in ax["series"]:
+        let k = str(s["kind"])
+        if k == "surface3d":
+            let gx = s["gx"]
+            let gy = s["gy"]
+            let gz = s["gz"]
+            let nx = int(s["nx"])
+            let ny = int(s["ny"])
+            let cmap = str(s["cmap"])
+            let vmin = math_expr.to_f64(s["vmin"])
+            let vmax = math_expr.to_f64(s["vmax"])
+            let mesh = s["show_mesh"] == true
+            let pgrid = []
+            let cgrid = []
+            for iy in 0..ny:
+                let pr = []
+                let cr = []
+                for ix in 0..nx:
+                    pr.push(plot3d.project_norm(ax, basis, plot3d.norm_coord(gx[iy][ix], xl[0], xl[1]), plot3d.norm_coord(gy[iy][ix], yl[0], yl[1]), plot3d.norm_coord(gz[iy][ix], zl[0], zl[1])))
+                    cr.push(surface_vcolor(gx, gy, gz, xl, yl, zl, ix, iy, nx, ny, cmap, vmin, vmax))
+                pgrid.push(pr)
+                cgrid.push(cr)
+            for iy in 0..(ny - 1):
+                for ix in 0..(nx - 1):
+                    let p0 = pgrid[iy][ix]
+                    let p1 = pgrid[iy][ix + 1]
+                    let p2 = pgrid[iy + 1][ix + 1]
+                    let p3 = pgrid[iy + 1][ix]
+                    let c0 = cgrid[iy][ix]
+                    let c1 = cgrid[iy][ix + 1]
+                    let c2 = cgrid[iy + 1][ix + 1]
+                    let c3 = cgrid[iy + 1][ix]
+                    canvas.canvas_fill_triangle_z_gouraud(cvs, p0, p1, p2, c0, c1, c2)
+                    canvas.canvas_fill_triangle_z_gouraud(cvs, p0, p2, p3, c0, c2, c3)
+                    if mesh:
+                        let ec = [255, 255, 255, 48]
+                        canvas.canvas_line_z(cvs, p0, p1, ec, 0.008)
+                        canvas.canvas_line_z(cvs, p1, p2, ec, 0.008)
+        elif k == "mesh3d":
+            if s.has("supports"):
+                for sp in s["supports"]:
+                    let ws = plot3d.norm_point3(ax, sp[0], sp[1], sp[2])
+                    let ps = plot3d.project_norm(ax, basis, ws[0], ws[1], ws[2])
+                    canvas.canvas_fill_rect_rounded(cvs, ps[0] - 9.0, ps[1] - 2.0, 18.0, 7.0, 2.0, [34, 197, 94, 225])
+                    canvas.canvas_stroke_rect_rounded(cvs, ps[0] - 9.0, ps[1] - 2.0, 18.0, 7.0, 2.0, [21, 128, 61, 255], 1.0)
+            let verts = s["verts"]
+            let quads = s["quads"]
+            let vals = s["vals"]
+            let cmap = str(s["cmap"])
+            let vmin = math_expr.to_f64(s["vmin"])
+            let vmax = math_expr.to_f64(s["vmax"])
+            let disc = int(s["discrete"])
+            for q in quads:
+                let i0 = int(q[0])
+                let i1 = int(q[1])
+                let i2 = int(q[2])
+                let i3 = int(q[3])
+                let v0 = verts[i0]
+                let v1 = verts[i1]
+                let v2 = verts[i2]
+                let v3 = verts[i3]
+                let w0 = plot3d.norm_point3(ax, v0[0], v0[1], v0[2])
+                let w1 = plot3d.norm_point3(ax, v1[0], v1[1], v1[2])
+                let w2 = plot3d.norm_point3(ax, v2[0], v2[1], v2[2])
+                let w3 = plot3d.norm_point3(ax, v3[0], v3[1], v3[2])
+                let avg = (math_expr.to_f64(vals[i0]) + math_expr.to_f64(vals[i1]) + math_expr.to_f64(vals[i2]) + math_expr.to_f64(vals[i3])) * 0.25
+                let t = colormaps.norm_linear(avg, vmin, vmax)
+                let base_c = colormaps.cmap_sample(cmap, t, false)
+                if disc >= 2:
+                    base_c = colormaps.cmap_discrete(cmap, disc, t, false)
+                let lit = plot3d.shade_normal(w0, w1, w2, base_c)
+                let p0 = plot3d.project_norm(ax, basis, w0[0], w0[1], w0[2])
+                let p1 = plot3d.project_norm(ax, basis, w1[0], w1[1], w1[2])
+                let p2 = plot3d.project_norm(ax, basis, w2[0], w2[1], w2[2])
+                let p3 = plot3d.project_norm(ax, basis, w3[0], w3[1], w3[2])
+                canvas.canvas_fill_triangle_z(cvs, p0, p1, p2, lit)
+                canvas.canvas_fill_triangle_z(cvs, p0, p2, p3, lit)
+                let ec = [24, 28, 36, 110]
+                canvas.canvas_line_z(cvs, p0, p1, ec, 0.008)
+                canvas.canvas_line_z(cvs, p1, p2, ec, 0.008)
+            for edge in s["ref_edges"]:
+                let a = edge[0]
+                let b = edge[1]
+                let wa = plot3d.norm_point3(ax, a[0], a[1], a[2])
+                let wb = plot3d.norm_point3(ax, b[0], b[1], b[2])
+                let pa = plot3d.project_norm(ax, basis, wa[0], wa[1], wa[2])
+                let pb = plot3d.project_norm(ax, basis, wb[0], wb[1], wb[2])
+                canvas.canvas_line_aa(cvs, pa[0], pa[1], pb[0], pb[1], [96, 108, 126, 165], 0.75)
+        elif k == "line3d":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let zs = s["zs"]
+            for i in 1..len(xs):
+                let p0 = plot3d.project_norm(ax, basis, plot3d.norm_coord(xs[i - 1], xl[0], xl[1]), plot3d.norm_coord(ys[i - 1], yl[0], yl[1]), plot3d.norm_coord(zs[i - 1], zl[0], zl[1]))
+                let p1 = plot3d.project_norm(ax, basis, plot3d.norm_coord(xs[i], xl[0], xl[1]), plot3d.norm_coord(ys[i], yl[0], yl[1]), plot3d.norm_coord(zs[i], zl[0], zl[1]))
+                canvas.canvas_line_z(cvs, p0, p1, s["color"], 0.01)
+        elif k == "scatter3d":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let zs = s["zs"]
+            for i in 0..len(xs):
+                let p = plot3d.project_norm(ax, basis, plot3d.norm_coord(xs[i], xl[0], xl[1]), plot3d.norm_coord(ys[i], yl[0], yl[1]), plot3d.norm_coord(zs[i], zl[0], zl[1]))
+                canvas.canvas_circle(cvs, p[0], p[1], math_expr.to_f64(s["size"]), s["color"], true, 1.0)
+    cvs["zbuf"] = []
+
+    render_3d_ticks(cvs, ax, basis, theme)
+    if ax["camera"]["show_triad"] == true:
+        render_3d_triad(cvs, ax, basis)
+    let title = str(ax["title"])
+    if len(title) > 0:
+        mathtext.text_draw_styled(cvs, r[0] + r[2] * 0.5, r[1] - 18.0, title, theme["fg"], 14.0, true, false, "center", 0.0)

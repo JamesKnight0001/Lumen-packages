@@ -1,0 +1,307 @@
+# Proleptic Gregorian calendar math (Howard Hinnant), ISO-8601 parsing,
+# and date/datetime/duration formatting for lumen_dataframe v0.1.0.
+
+# --- Proleptic Gregorian Calendar (Howard Hinnant algorithm; exact for all years) ---
+
+pub fn is_leap_year(y: i64) -> bool:
+    return (y % 4 == 0 and y % 100 != 0) or (y % 400 == 0)
+
+pub fn days_in_month(y: i64, m: i64) -> i64:
+    if m == 1 or m == 3 or m == 5 or m == 7 or m == 8 or m == 10 or m == 12:
+        return 31
+    if m == 4 or m == 6 or m == 9 or m == 11:
+        return 30
+    if m == 2:
+        if is_leap_year(y):
+            return 29
+        return 28
+    raise "lumen_dataframe: invalid month " + str(m)
+
+pub fn floor_div_i64(a: i64, b: i64) -> i64:
+    let q = int(a / b)
+    let r = a - q * b
+    if r != 0 and ((r < 0) != (b < 0)):
+        return q - 1
+    return q
+
+pub fn floor_mod_i64(a: i64, b: i64) -> i64:
+    return a - floor_div_i64(a, b) * b
+
+pub fn days_from_civil(y_in: i64, m: i64, d: i64) -> i64:
+    if m < 1 or m > 12:
+        raise "lumen_dataframe: invalid month " + str(m)
+    let dim = days_in_month(y_in, m)
+    if d < 1 or d > dim:
+        raise "lumen_dataframe: invalid day " + str(d) + " for " + str(y_in) + "-" + str(m)
+    let y = y_in
+    if m <= 2:
+        y = y - 1
+    let era = floor_div_i64(y, 400)
+    let yoe = y - era * 400
+    let mp = m - 3
+    if m <= 2:
+        mp = m + 9
+    let doy = int((153 * mp + 2) / 5) + d - 1
+    let doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+
+pub fn civil_from_days(z_in: i64) -> map:
+    let z = z_in + 719468
+    let era = floor_div_i64(z, 146097)
+    let doe = z - era * 146097
+    let yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+    let mp = int((5 * doy + 2) / 153)
+    let d = doy - int((153 * mp + 2) / 5) + 1
+    let m = mp + 3
+    if mp >= 10:
+        m = mp - 9
+    if m <= 2:
+        y = y + 1
+    return {"year": y, "month": m, "day": d}
+
+# Day of week: 0=Monday .. 6=Sunday (Pandas convention; 1970-01-01 was Thursday=3)
+pub fn weekday_mon0_from_days(days: i64) -> i64:
+    return floor_mod_i64(days + 3, 7)
+
+pub fn day_of_year(y: i64, m: i64, d: i64) -> i64:
+    let total = d
+    let mm = 1
+    while mm < m:
+        total = total + days_in_month(y, mm)
+        mm = mm + 1
+    return total
+
+pub fn iso_week_from_days(days: i64) -> map:
+    let wd = weekday_mon0_from_days(days)
+    let thu = days + (3 - wd)
+    let thu_c = civil_from_days(thu)
+    let jan1 = days_from_civil(thu_c["year"], 1, 1)
+    let wk = int((thu - jan1) / 7) + 1
+    return {"iso_year": thu_c["year"], "iso_week": wk, "iso_weekday": wd + 1}
+
+pub fn pad_int(n: i64, width: i64) -> str:
+    let neg = n < 0
+    let v = n
+    if neg:
+        v = -v
+    let s = str(v)
+    while len(s) < width:
+        s = "0" + s
+    if neg:
+        return "-" + s
+    return s
+
+pub fn format_date_days(days: i64) -> str:
+    let c = civil_from_days(days)
+    return pad_int(c["year"], 4) + "-" + pad_int(c["month"], 2) + "-" + pad_int(c["day"], 2)
+
+pub fn decompose_datetime_ms(ms: i64) -> map:
+    let days = floor_div_i64(ms, 86400000)
+    let rem_ms = ms - days * 86400000
+    let hour = int(rem_ms / 3600000)
+    let rem2 = rem_ms - hour * 3600000
+    let minute = int(rem2 / 60000)
+    let rem3 = rem2 - minute * 60000
+    let second = int(rem3 / 1000)
+    let milli = rem3 - second * 1000
+    let c = civil_from_days(days)
+    return {"year": c["year"], "month": c["month"], "day": c["day"], "hour": hour, "minute": minute, "second": second, "millisecond": milli, "days": days}
+
+pub fn format_datetime_ms(ms: i64) -> str:
+    let p = decompose_datetime_ms(ms)
+    let base = pad_int(p["year"], 4) + "-" + pad_int(p["month"], 2) + "-" + pad_int(p["day"], 2) + " " + pad_int(p["hour"], 2) + ":" + pad_int(p["minute"], 2) + ":" + pad_int(p["second"], 2)
+    if p["millisecond"] != 0:
+        return base + "." + pad_int(p["millisecond"], 3)
+    return base
+
+pub fn format_duration_ms(ms: i64) -> str:
+    let neg = ms < 0
+    let a = ms
+    if neg:
+        a = -a
+    let d = int(a / 86400000)
+    let rem = a - d * 86400000
+    let h = int(rem / 3600000)
+    let rem2 = rem - h * 3600000
+    let mn = int(rem2 / 60000)
+    let rem3 = rem2 - mn * 60000
+    let sc = int(rem3 / 1000)
+    let ml = rem3 - sc * 1000
+    let prefix = ""
+    if neg:
+        prefix = "-"
+    let t = pad_int(h, 2) + ":" + pad_int(mn, 2) + ":" + pad_int(sc, 2)
+    if ml != 0:
+        t = t + "." + pad_int(ml, 3)
+    if d > 0:
+        return prefix + str(d) + "d " + t
+    return prefix + t
+
+pub fn is_all_digits(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    let i = 0
+    while i < len(s):
+        let ch = s[i]
+        if ch < "0" or ch > "9":
+            return false
+        i = i + 1
+    return true
+
+pub fn parse_digits_int(s: str) -> i64:
+    let i = 0
+    let acc = 0
+    let neg = false
+    if len(s) > 0 and s[0] == "-":
+        neg = true
+        i = 1
+    else:
+        if len(s) > 0 and s[0] == "+":
+            i = 1
+    while i < len(s):
+        let ch = s[i]
+        if ch < "0" or ch > "9":
+            raise "lumen_dataframe: invalid integer '" + s + "'"
+        let d = ord(ch) - 48
+        acc = acc * 10 + d
+        i = i + 1
+    if neg:
+        return -acc
+    return acc
+
+fn ord(ch: str) -> i64:
+    if ch == "0":
+        return 48
+    if ch == "1":
+        return 49
+    if ch == "2":
+        return 50
+    if ch == "3":
+        return 51
+    if ch == "4":
+        return 52
+    if ch == "5":
+        return 53
+    if ch == "6":
+        return 54
+    if ch == "7":
+        return 55
+    if ch == "8":
+        return 56
+    if ch == "9":
+        return 57
+    return -1
+
+pub fn parse_date_str_opt(raw: str):
+    let s = raw.trim()
+    if len(s) < 10:
+        return nil
+    if s[4] != "-" or s[7] != "-":
+        return nil
+    let ys = s[0:4]
+    let ms = s[5:7]
+    let ds = s[8:10]
+    if not is_all_digits(ys) or not is_all_digits(ms) or not is_all_digits(ds):
+        return nil
+    let y = parse_digits_int(ys)
+    let m = parse_digits_int(ms)
+    let d = parse_digits_int(ds)
+    if m < 1 or m > 12:
+        return nil
+    if d < 1 or d > days_in_month(y, m):
+        return nil
+    return days_from_civil(y, m, d)
+
+pub fn parse_datetime_str_opt(raw: str):
+    let s = raw.trim()
+    if len(s) < 10:
+        return nil
+    let d_opt = parse_date_str_opt(s[0:10])
+    if d_opt == nil:
+        return nil
+    let days = d_opt
+    if len(s) == 10:
+        return days * 86400000
+    let sep = s[10]
+    if sep != "T" and sep != "t" and sep != " ":
+        return nil
+    let rest = s[11:len(s)]
+    let tz_off_ms = 0
+    let tz_pos = -1
+    let zi = 0
+    while zi < len(rest):
+        let ch = rest[zi]
+        if ch == "Z" or ch == "z":
+            tz_pos = zi
+            break
+        if (ch == "+" or ch == "-") and zi >= 5:
+            tz_pos = zi
+            break
+        zi = zi + 1
+    let tpart = rest
+    if tz_pos >= 0:
+        tpart = rest[0:tz_pos]
+        let tz = rest[tz_pos:len(rest)]
+        if tz != "Z" and tz != "z":
+            let sign = 1
+            if tz[0] == "-":
+                sign = -1
+            let tz_body = tz[1:len(tz)]
+            let colon = tz_body.find(":")
+            let tzh = 0
+            let tzm = 0
+            if colon >= 0:
+                let hs = tz_body[0:colon]
+                let mns = tz_body[colon + 1:len(tz_body)]
+                if not is_all_digits(hs) or not is_all_digits(mns):
+                    return nil
+                tzh = parse_digits_int(hs)
+                tzm = parse_digits_int(mns)
+            else:
+                if len(tz_body) == 4 and is_all_digits(tz_body):
+                    tzh = parse_digits_int(tz_body[0:2])
+                    tzm = parse_digits_int(tz_body[2:4])
+                else:
+                    if len(tz_body) == 2 and is_all_digits(tz_body):
+                        tzh = parse_digits_int(tz_body)
+                    else:
+                        return nil
+            tz_off_ms = sign * (tzh * 3600000 + tzm * 60000)
+    if len(tpart) < 5 or tpart[2] != ":":
+        return nil
+    let hs = tpart[0:2]
+    let mns = tpart[3:5]
+    if not is_all_digits(hs) or not is_all_digits(mns):
+        return nil
+    let hh = parse_digits_int(hs)
+    let mm = parse_digits_int(mns)
+    let ss = 0
+    let ms = 0
+    if len(tpart) > 5:
+        if len(tpart) < 8 or tpart[5] != ":":
+            return nil
+        let scs = tpart[6:8]
+        if not is_all_digits(scs):
+            return nil
+        ss = parse_digits_int(scs)
+        if len(tpart) > 8:
+            if tpart[8] != ".":
+                return nil
+            let frac = tpart[9:len(tpart)]
+            if len(frac) == 0 or not is_all_digits(frac):
+                return nil
+            if len(frac) == 1:
+                ms = parse_digits_int(frac) * 100
+            else:
+                if len(frac) == 2:
+                    ms = parse_digits_int(frac) * 10
+                else:
+                    ms = parse_digits_int(frac[0:3])
+    if hh < 0 or hh > 23 or mm < 0 or mm > 59 or ss < 0 or ss > 59:
+        return nil
+    return days * 86400000 + hh * 3600000 + mm * 60000 + ss * 1000 + ms - tz_off_ms
+
+# --- Scalar Parsing & Inference ---
+

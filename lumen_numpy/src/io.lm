@@ -1,0 +1,386 @@
+# NumPy binary & text I/O:
+#   - .npy v1.0 / v2.0 exact binary encode/decode (all 13 dtypes, < and > endian, C & F order!)
+#   - .npz ZIP archive encode/decode (via stdlib compress.zip_pack / zip_unpack_max)
+#   - savetxt / loadtxt CSV/whitespace numeric text I/O
+
+import bits
+import bytes
+import compress
+import decimal
+import fs
+import .core
+
+const MAX_NPZ_BYTES = 134217728
+
+fn push_u16_le(out: list, v: i64):
+    out.push(v & 255)
+    out.push((v >> 8) & 255)
+
+fn push_u32_le(out: list, v: i64):
+    out.push(v & 255)
+    out.push((v >> 8) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 24) & 255)
+
+fn push_u64_le(out: list, v: i64):
+    for s in 0..8:
+        out.push((v >> (s * 8)) & 255)
+
+fn read_u16(b: list, off: i64, le: bool) -> i64:
+    if le:
+        return (int(b[off]) & 255) | ((int(b[off + 1]) & 255) << 8)
+    return ((int(b[off]) & 255) << 8) | (int(b[off + 1]) & 255)
+
+fn read_u32(b: list, off: i64, le: bool) -> i64:
+    if le:
+        return (int(b[off]) & 255) | ((int(b[off + 1]) & 255) << 8) | ((int(b[off + 2]) & 255) << 16) | ((int(b[off + 3]) & 255) << 24)
+    return ((int(b[off]) & 255) << 24) | ((int(b[off + 1]) & 255) << 16) | ((int(b[off + 2]) & 255) << 8) | (int(b[off + 3]) & 255)
+
+fn read_u64(b: list, off: i64, le: bool) -> i64:
+    let acc = 0
+    if le:
+        for s in 0..8:
+            acc = acc | ((int(b[off + s]) & 255) << (s * 8))
+    else:
+        for s in 0..8:
+            acc = (acc << 8) | (int(b[off + s]) & 255)
+    return acc
+
+fn dtype_to_npy_descr(dt: str) -> str:
+    if dt == "f64":
+        return "<f8"
+    if dt == "f32":
+        return "<f4"
+    if dt == "i64":
+        return "<i8"
+    if dt == "i32":
+        return "<i4"
+    if dt == "i16":
+        return "<i2"
+    if dt == "i8":
+        return "|i1"
+    if dt == "u32":
+        return "<u4"
+    if dt == "u16":
+        return "<u2"
+    if dt == "u8":
+        return "|u1"
+    if dt == "bool":
+        return "|b1"
+    if dt == "c128":
+        return "<c16"
+    if dt == "c64":
+        return "<c8"
+    raise "lumen_numpy.io: dtype '" + dt + "' cannot be saved to .npy (cast to f32/f64 first)"
+
+fn npy_descr_to_info(descr: str) -> map:
+    if len(descr) < 2:
+        raise "lumen_numpy.io: invalid .npy descr '" + descr + "'"
+    let endian = descr[0:1]
+    let le = endian != ">"
+    let code = descr[1:len(descr)]
+    if code == "f8":
+        return {"dtype": "f64", "le": le, "itemsize": 8}
+    if code == "f4":
+        return {"dtype": "f32", "le": le, "itemsize": 4}
+    if code == "i8":
+        return {"dtype": "i64", "le": le, "itemsize": 8}
+    if code == "i4":
+        return {"dtype": "i32", "le": le, "itemsize": 4}
+    if code == "i2":
+        return {"dtype": "i16", "le": le, "itemsize": 2}
+    if code == "i1":
+        return {"dtype": "i8", "le": le, "itemsize": 1}
+    if code == "u4":
+        return {"dtype": "u32", "le": le, "itemsize": 4}
+    if code == "u2":
+        return {"dtype": "u16", "le": le, "itemsize": 2}
+    if code == "u1":
+        return {"dtype": "u8", "le": le, "itemsize": 1}
+    if code == "b1":
+        return {"dtype": "bool", "le": le, "itemsize": 1}
+    if code == "c16":
+        return {"dtype": "c128", "le": le, "itemsize": 16}
+    if code == "c8":
+        return {"dtype": "c64", "le": le, "itemsize": 8}
+    raise "lumen_numpy.io: unsupported .npy dtype '" + descr + "'"
+
+fn shape_to_py_tuple(sh: list) -> str:
+    if len(sh) == 0:
+        return "()"
+    if len(sh) == 1:
+        return "(" + str(int(sh[0])) + ",)"
+    let parts = []
+    for d in sh:
+        parts.push(str(int(d)))
+    return "(" + parts.join(", ") + ")"
+
+pub fn npy_encode(a: map) -> list:
+    let dt = str(a["dtype"])
+    let descr = dtype_to_npy_descr(dt)
+    let header = "{'descr': '" + descr + "', 'fortran_order': False, 'shape': " + shape_to_py_tuple(a["shape"]) + ", }"
+    let prefix_len = 10
+    let ver_major = 1
+    if len(header) + 1 > 65000:
+        ver_major = 2
+        prefix_len = 12
+    let rem = (prefix_len + len(header) + 1) % 64
+    let pad = 0
+    if rem != 0:
+        pad = 64 - rem
+    for _ in 0..pad:
+        header = header + " "
+    header = header + "\n"
+    let hlen = len(header)
+
+    let out = [147, 78, 85, 77, 80, 89, ver_major, 0]
+    if ver_major == 1:
+        push_u16_le(out, hlen)
+    else:
+        push_u32_le(out, hlen)
+    let hbytes = bytes.from_str(header)
+    for b in hbytes:
+        out.push(int(b) & 255)
+
+    let n = core.size(a)
+    if dt == "c128":
+        let rf = core.to_flat_real(a)
+        let imf = core.to_flat_imag(a)
+        for i in 0..n:
+            push_u64_le(out, bits.f64_to_u64(float(rf[i])))
+            push_u64_le(out, bits.f64_to_u64(float(imf[i])))
+    elif dt == "c64":
+        let rf = core.to_flat_real(a)
+        let imf = core.to_flat_imag(a)
+        for i in 0..n:
+            push_u32_le(out, bits.f32_to_u32(float(rf[i])))
+            push_u32_le(out, bits.f32_to_u32(float(imf[i])))
+    elif dt == "f64":
+        for v in core.to_flat_real(a):
+            push_u64_le(out, bits.f64_to_u64(float(v)))
+    elif dt == "f32":
+        for v in core.to_flat_real(a):
+            push_u32_le(out, bits.f32_to_u32(float(v)))
+    elif dt == "i64":
+        for v in core.to_flat_real(a):
+            push_u64_le(out, int(v))
+    elif dt == "i32" or dt == "u32":
+        for v in core.to_flat_real(a):
+            push_u32_le(out, int(v))
+    elif dt == "i16" or dt == "u16":
+        for v in core.to_flat_real(a):
+            push_u16_le(out, int(v))
+    else:
+        for v in core.to_flat_real(a):
+            out.push(int(v) & 255)
+    return out
+
+fn extract_header_field(hdr: str, key: str) -> str:
+    let needle = "'" + key + "'"
+    let idx = hdr.find(needle)
+    if idx < 0:
+        raise "lumen_numpy.io: .npy header missing '" + key + "'"
+    let colon = hdr.find(":", idx + len(needle))
+    if colon < 0:
+        raise "lumen_numpy.io: malformed .npy header"
+    let p = colon + 1
+    while p < len(hdr) and hdr[p:p + 1] == " ":
+        p = p + 1
+    let ch = hdr[p:p + 1]
+    if ch == "'":
+        let end_q = hdr.find("'", p + 1)
+        return hdr[p + 1:end_q]
+    if ch == "(":
+        let end_p = hdr.find(")", p + 1)
+        return hdr[p + 1:end_p]
+    let comma = hdr.find(",", p)
+    if comma < 0:
+        comma = hdr.find("}", p)
+    return hdr[p:comma].trim()
+
+fn parse_shape_tuple(s: str) -> list:
+    let trimmed = s.trim()
+    if len(trimmed) == 0:
+        return []
+    let parts = trimmed.split(",")
+    let sh = []
+    for p in parts:
+        let tok = p.trim()
+        if len(tok) > 0:
+            let d = int(tok)
+            if d < 0:
+                raise "lumen_numpy.io: negative dimension in .npy shape"
+            sh.push(d)
+    return sh
+
+pub fn npy_decode(data: list) -> map:
+    if len(data) < 10:
+        raise "lumen_numpy.io: .npy data too short"
+    if (int(data[0]) & 255) != 147 or (int(data[1]) & 255) != 78 or (int(data[2]) & 255) != 85 or (int(data[3]) & 255) != 77 or (int(data[4]) & 255) != 80 or (int(data[5]) & 255) != 89:
+        raise "lumen_numpy.io: invalid .npy magic header"
+    let maj = int(data[6]) & 255
+    let off = 10
+    let hlen = 0
+    if maj == 1:
+        hlen = read_u16(data, 8, true)
+        off = 10
+    elif maj == 2 or maj == 3:
+        if len(data) < 12:
+            raise "lumen_numpy.io: truncated .npy v2/v3 header"
+        hlen = read_u32(data, 8, true)
+        off = 12
+    else:
+        raise "lumen_numpy.io: unsupported .npy version " + str(maj)
+    if off + hlen > len(data) or hlen > 1048576:
+        raise "lumen_numpy.io: invalid .npy header length"
+    let hslice = []
+    for i in off..(off + hlen):
+        hslice.push(int(data[i]) & 255)
+    let hdr = bytes.to_str(hslice)
+    let descr = extract_header_field(hdr, "descr")
+    let fortran = extract_header_field(hdr, "fortran_order") == "True"
+    let sh = parse_shape_tuple(extract_header_field(hdr, "shape"))
+    let info = npy_descr_to_info(descr)
+    let dt = str(info["dtype"])
+    let le = info["le"] == true
+    let isz = int(info["itemsize"])
+    let n = core.shape_numel(sh)
+    let payload_off = off + hlen
+    if payload_off + n * isz > len(data):
+        raise "lumen_numpy.io: truncated .npy payload"
+
+    let out = []
+    let p = payload_off
+    for _ in 0..n:
+        if dt == "c128":
+            let rv = bits.u64_to_f64(read_u64(data, p, le))
+            let iv = bits.u64_to_f64(read_u64(data, p + 8, le))
+            out.push([rv, iv])
+        elif dt == "c64":
+            let rv = bits.u32_to_f32(read_u32(data, p, le))
+            let iv = bits.u32_to_f32(read_u32(data, p + 4, le))
+            out.push([rv, iv])
+        elif dt == "f64":
+            out.push(bits.u64_to_f64(read_u64(data, p, le)))
+        elif dt == "f32":
+            out.push(bits.u32_to_f32(read_u32(data, p, le)))
+        elif dt == "i64":
+            out.push(read_u64(data, p, le))
+        elif dt == "i32":
+            let x = read_u32(data, p, le)
+            if x >= 2147483648:
+                x = x - 4294967296
+            out.push(x)
+        elif dt == "u32":
+            out.push(read_u32(data, p, le))
+        elif dt == "i16":
+            let x = read_u16(data, p, le)
+            if x >= 32768:
+                x = x - 65536
+            out.push(x)
+        elif dt == "u16":
+            out.push(read_u16(data, p, le))
+        elif dt == "i8":
+            let x = int(data[p]) & 255
+            if x >= 128:
+                x = x - 256
+            out.push(x)
+        elif dt == "u8":
+            out.push(int(data[p]) & 255)
+        else:
+            if (int(data[p]) & 255) != 0:
+                out.push(1)
+            else:
+                out.push(0)
+        p = p + isz
+
+    if fortran and len(sh) > 1:
+        let rev_sh = []
+        let i = len(sh) - 1
+        while i >= 0:
+            rev_sh.push(int(sh[i]))
+            i = i - 1
+        return core.T(core.from_flat(rev_sh, out, dt))
+    return core.from_flat(sh, out, dt)
+
+pub fn save_npy(path: str, a: map) -> i64:
+    let raw = npy_encode(a)
+    fs.write_bytes(path, raw)
+    return len(raw)
+
+pub fn load_npy(path: str) -> map:
+    return npy_decode(fs.read_bytes(path))
+
+pub fn npz_encode(named_arrays: map) -> list:
+    let files = {}
+    for k in named_arrays.keys():
+        let fname = k
+        if not fname.ends_with(".npy"):
+            fname = fname + ".npy"
+        files[fname] = npy_encode(named_arrays[k])
+    return compress.zip_pack(files)
+
+pub fn npz_decode(zip_bytes: list) -> map:
+    let files = compress.zip_unpack_max(zip_bytes, MAX_NPZ_BYTES)
+    let out = {}
+    for k in files.keys():
+        let name = k
+        if name.ends_with(".npy"):
+            name = name[0:len(name) - 4]
+        out[name] = npy_decode(files[k])
+    return out
+
+pub fn save_npz(path: str, named_arrays: map) -> i64:
+    let raw = npz_encode(named_arrays)
+    fs.write_bytes(path, raw)
+    return len(raw)
+
+pub fn load_npz(path: str) -> map:
+    return npz_decode(fs.read_bytes(path))
+
+pub fn savetxt(path: str, a: map, delimiter: str = " ") -> i64:
+    let sh = a["shape"]
+    if len(sh) != 2:
+        raise "lumen_numpy.savetxt: expects 2D array"
+    let rows = int(sh[0])
+    let cols = int(sh[1])
+    let flat = core.to_flat_real(a)
+    let lines = []
+    for r in 0..rows:
+        let cells = []
+        for c in 0..cols:
+            cells.push(str(flat[r * cols + c]))
+        lines.push(cells.join(delimiter))
+    let text = lines.join("\n") + "\n"
+    fs.write_text(path, text)
+    return len(text)
+
+pub fn loadtxt(path: str, delimiter: str = "", comments: str = "#", skiprows: i64 = 0) -> map:
+    let raw = fs.read_text(path)
+    let lines = raw.replace("\r\n", "\n").split("\n")
+    let rows = []
+    let cols = -1
+    for i in skiprows..len(lines):
+        let ln = lines[i].trim()
+        if len(ln) == 0 or (len(comments) > 0 and ln.starts_with(comments)):
+            continue
+        let parts = []
+        if len(delimiter) == 0:
+            let toks = ln.replace("\t", " ").split(" ")
+            for t in toks:
+                let tt = t.trim()
+                if len(tt) > 0:
+                    parts.push(tt)
+        else:
+            parts = ln.split(delimiter)
+        let row = []
+        for p in parts:
+            row.push(decimal.to_float(p.trim()))
+        if cols == -1:
+            cols = len(row)
+        elif len(row) != cols:
+            raise "lumen_numpy.loadtxt: inconsistent column count at line " + str(i + 1)
+        rows.push(row)
+    if len(rows) == 0:
+        return core.zeros([0, 0], "f64")
+    return core.array(rows, "f64")

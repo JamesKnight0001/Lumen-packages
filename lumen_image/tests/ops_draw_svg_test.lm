@@ -1,0 +1,166 @@
+import lumen_image as li
+
+@test
+fn test_color_spaces_modes_alpha_and_quantization():
+    let hsv = li.rgb_to_hsv(255, 0, 0)
+    let rgb_h = li.hsv_to_rgb(hsv[0], hsv[1], hsv[2])
+    assert(rgb_h[0] == 255 and rgb_h[1] == 0 and rgb_h[2] == 0)
+
+    let hsl = li.rgb_to_hsl(0, 128, 255)
+    let rgb_l = li.hsl_to_rgb(hsl[0], hsl[1], hsl[2])
+    assert(li.clamp_i(rgb_l[0] - 0, -2, 2) == rgb_l[0])
+    assert(rgb_l[2] >= 250)
+
+    let cmyk = li.rgb_to_cmyk(200, 100, 50)
+    let rgb_c = li.cmyk_to_rgb(cmyk[0], cmyk[1], cmyk[2], cmyk[3])
+    assert(rgb_c[0] >= 198 and rgb_c[0] <= 202)
+
+    let ycc = li.rgb_to_ycbcr(180, 90, 40)
+    let rgb_y = li.ycbcr_to_rgb(ycc[0], ycc[1], ycc[2])
+    assert(rgb_y[0] >= 176 and rgb_y[0] <= 184)
+
+    let lab = li.rgb_to_lab(120, 160, 200)
+    let rgb_b = li.lab_to_rgb(lab[0], lab[1], lab[2])
+    assert(rgb_b[0] >= 115 and rgb_b[0] <= 125)
+
+    let luv = li.rgb_to_luv(120, 160, 200)
+    assert(luv[0] > 50.0)
+
+    let warm = li.color_temp_rgb(3000.0)
+    let cool = li.color_temp_rgb(9000.0)
+    assert(warm[0] > cool[0])
+
+    let im = li.img_gradient_linear(16, 16, [255, 0, 0, 128], [0, 0, 255, 255], true)
+    let prem = li.premultiply_alpha(im)
+    assert(li.get_pixel(prem, 0, 0)[0] < 200)
+    let unp = li.unpremultiply_alpha(prem)
+    assert(li.get_pixel(unp, 0, 0)[0] >= 250)
+
+    let chs = li.split_channels(im)
+    let merged = li.merge_channels(16, 16, chs[0], chs[1], chs[2], chs[3])
+    assert(li.images_equal(im, merged))
+
+    let q_nod = li.quantize_indexed(im, 8, false)
+    let q_d = li.quantize_indexed(im, 8, true)
+    assert(len(q_nod["palette"]) <= 8)
+    assert(len(q_d["palette"]) <= 8)
+    assert(q_d["image"]["width"] == 16)
+
+@test
+fn test_resampling_methods_and_geometric_transforms():
+    let src = li.img_checkerboard(16, 16, 4, [20, 20, 20, 255], [230, 230, 230, 255])
+    for m in ["nearest", "bilinear", "bicubic", "lanczos", "box", "hamming"]:
+        let r = li.resize(src, 24, 20, m)
+        assert(r["width"] == 24)
+        assert(r["height"] == 20)
+
+    let int_sc = li.scale_integer(src, 2)
+    assert(int_sc["width"] == 32 and int_sc["height"] == 32)
+
+    let fit = li.resize_fit(li.img_new(40, 20, [255, 0, 0, 255]), 20, 20, [0, 0, 0, 255], "bilinear")
+    assert(fit["width"] == 20 and fit["height"] == 20)
+
+    let fill = li.resize_fill(li.img_new(40, 20, [255, 0, 0, 255]), 20, 20, "bilinear")
+    assert(fill["width"] == 20 and fill["height"] == 20)
+
+    let padded = li.pad(li.img_new(8, 8, [255, 0, 0, 255]), 4, 4, 4, 4, [0, 0, 0, 0])
+    assert(padded["width"] == 16)
+    let ac = li.auto_crop(padded, [0, 0, 0, 0], 5)
+    assert(ac["width"] == 8 and ac["height"] == 8)
+
+    assert(li.images_equal(src, li.flip_h(li.flip_h(src))))
+    assert(li.images_equal(src, li.flip_v(li.flip_v(src))))
+    assert(li.images_equal(src, li.rotate_180(li.rotate_180(src))))
+    assert(li.images_equal(src, li.rotate_270(li.rotate_90(src))))
+    assert(li.images_equal(src, li.transpose(li.transpose(src))))
+
+    let rot = li.rotate(src, 30.0, [0, 0, 0, 255])
+    assert(rot["width"] == 16 and rot["height"] == 16)
+    let sh = li.shear(src, 0.2, 0.0, [0, 0, 0, 255])
+    assert(sh["width"] == 16)
+    let pw = li.polar_warp(src, [0, 0, 0, 255])
+    assert(pw["width"] == 16)
+
+@test
+fn test_enhancements_filters_math_and_morphology():
+    let im = li.img_checkerboard(20, 20, 5, [40, 80, 120, 255], [200, 160, 100, 255])
+    let inv = li.invert(im)
+    assert(li.images_equal(im, li.invert(inv)))
+
+    let br = li.brightness(im, 1.2)
+    assert(li.channel_stats(br)["r"]["mean"] > li.channel_stats(im)["r"]["mean"])
+
+    assert(li.contrast(im, 1.3)["width"] == 20)
+    assert(li.saturation(im, 1.2)["width"] == 20)
+    assert(li.hue_shift(im, 45.0)["width"] == 20)
+    assert(li.exposure(im, 0.5)["width"] == 20)
+    assert(li.gamma_correct(im, 1.8)["width"] == 20)
+    assert(li.vibrance(im, 0.4)["width"] == 20)
+    assert(li.white_balance(im, 1.1, 1.0, 0.9)["width"] == 20)
+    assert(li.auto_contrast(im)["width"] == 20)
+    assert(li.histogram_equalize(im)["width"] == 20)
+    assert(li.sepia(im)["width"] == 20)
+    assert(li.threshold(im, 128)["width"] == 20)
+    assert(li.adaptive_threshold(im, 2, 5.0)["width"] == 20)
+    assert(li.posterize(im, 4)["width"] == 20)
+    assert(li.solarize(im, 128)["width"] == 20)
+
+    let blurred = li.gaussian_blur(im, 1.5)
+    assert(li.sharpness_score(blurred) < li.sharpness_score(im))
+    assert(li.box_blur(im, 1)["width"] == 20)
+    assert(li.motion_blur(im, 5)["width"] == 20)
+    assert(li.median_filter(im, 1)["width"] == 20)
+    assert(li.bilateral_filter(im, 1, 1.5, 30.0)["width"] == 20)
+    assert(li.sharpen(im)["width"] == 20)
+    assert(li.unsharp_mask(im, 1.0, 1.2)["width"] == 20)
+    assert(li.sobel_edges(im)["width"] == 20)
+    assert(li.prewitt_edges(im)["width"] == 20)
+    assert(li.scharr_edges(im)["width"] == 20)
+    assert(li.laplacian_edges(im)["width"] == 20)
+    assert(li.emboss(im)["width"] == 20)
+    assert(li.pixelate(im, 4)["width"] == 20)
+    assert(li.vignette(im, 0.6)["width"] == 20)
+    assert(li.bloom(im, 180, 1.0, 0.5)["width"] == 20)
+    assert(li.chromatic_aberration(im, 2)["width"] == 20)
+    assert(li.film_grain(im, 12, 42)["width"] == 20)
+
+    let diff_self = li.img_abs_diff(im, im)
+    assert(li.channel_stats(diff_self)["r"]["max"] == 0)
+    assert(li.img_add(im, im)["width"] == 20)
+    assert(li.img_sub(im, im)["width"] == 20)
+    assert(li.img_mul(im, im)["width"] == 20)
+    assert(li.img_bitwise_xor(im, im)["width"] == 20)
+    assert(li.morph_erode(im, 1)["width"] == 20)
+    assert(li.morph_dilate(im, 1)["width"] == 20)
+    assert(li.morph_gradient(im, 1)["width"] == 20)
+    let dt = li.distance_transform(im, 128)
+    assert(len(dt) == 20 * 20)
+
+@test
+fn test_drawing_primitives_text_and_svg_rasterization():
+    let c = li.img_new(80, 60, [20, 24, 32, 255])
+    li.draw_line(c, 2.0, 2.0, 70.0, 50.0, [255, 80, 80, 255], 2.0)
+    li.draw_dashed_line(c, 2.0, 50.0, 70.0, 10.0, [80, 255, 120, 255], 1.5, 6.0, 4.0)
+    li.draw_rounded_rect(c, 10.0, 10.0, 30.0, 20.0, 4.0, [80, 140, 255, 200], true, 1.0)
+    li.draw_circle(c, 55.0, 30.0, 12.0, [255, 200, 40, 255], true, 1.0)
+    li.draw_ellipse(c, 40.0, 45.0, 15.0, 6.0, [200, 100, 255, 255], false, 1.5)
+    li.draw_star(c, 65.0, 14.0, 8.0, 4.0, 5, [255, 255, 255, 255], true, 1.0)
+    li.draw_cubic_bezier(c, [5.0, 55.0], [25.0, 5.0], [55.0, 55.0], [75.0, 5.0], [255, 128, 0, 255], 1.5, 20)
+    li.draw_text_ex(c, 4, 4, "LUMEN", [255, 255, 255, 255], {"scale": 1, "outline": [0, 0, 0, 255], "shadow": [0, 0, 0, 180]})
+    let m = li.measure_text("HELLO\nWORLD", 2, 1, 2)
+    assert(m["lines"] == 2)
+    assert(m["width"] > 0)
+    assert(li.unique_color_count(c) > 5)
+
+    let svg = "<svg viewBox=\"0 0 100 100\"><rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" rx=\"8\" fill=\"#2563eb\"/><circle cx=\"50\" cy=\"50\" r=\"24\" fill=\"white\"/><path d=\"M 20 80 L 50 30 L 80 80 Z\" stroke=\"orange\" stroke-width=\"3\" fill=\"none\"/><text x=\"30\" y=\"95\" font-size=\"14\" fill=\"black\">HI</text></svg>"
+    let rast = li.svg_rasterize(svg, 64, 64, [255, 255, 255, 255])
+    assert(rast["width"] == 64 and rast["height"] == 64)
+    let center_px = li.get_pixel(rast, 32, 32)
+    assert(center_px[0] > 200 and center_px[1] > 200 and center_px[2] > 200)
+
+    let blocked = false
+    try:
+        li.svg_rasterize("<!DOCTYPE svg SYSTEM \"http://evil.example/x.dtd\"><svg/>", 16, 16, [0, 0, 0, 0])
+    catch e:
+        blocked = true
+    assert(blocked)

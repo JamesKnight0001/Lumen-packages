@@ -1,0 +1,164 @@
+# Built-in crisp 5x7 bitmap ASCII font renderer, text measurement, wrapping,
+# alignment, outlines, drop shadows, and pluggable TTF/OTF font provider hook.
+
+import bytes
+import .core
+import .draw
+
+# 5-column x 7-row glyphs encoded as 5 byte columns (LSB = top row) for ASCII 32..95 (uppercased fallback)
+fn glyph_rows(ch: str) -> list:
+    let glyphs = {
+        "A": [0x7E, 0x11, 0x11, 0x11, 0x7E],
+        "B": [0x7F, 0x49, 0x49, 0x49, 0x36],
+        "C": [0x3E, 0x41, 0x41, 0x41, 0x22],
+        "D": [0x7F, 0x41, 0x41, 0x22, 0x1C],
+        "E": [0x7F, 0x49, 0x49, 0x49, 0x41],
+        "F": [0x7F, 0x09, 0x09, 0x09, 0x01],
+        "G": [0x3E, 0x41, 0x49, 0x49, 0x7A],
+        "H": [0x7F, 0x08, 0x08, 0x08, 0x7F],
+        "I": [0x00, 0x41, 0x7F, 0x41, 0x00],
+        "J": [0x20, 0x40, 0x41, 0x3F, 0x01],
+        "K": [0x7F, 0x08, 0x14, 0x22, 0x41],
+        "L": [0x7F, 0x40, 0x40, 0x40, 0x40],
+        "M": [0x7F, 0x02, 0x0C, 0x02, 0x7F],
+        "N": [0x7F, 0x04, 0x08, 0x10, 0x7F],
+        "O": [0x3E, 0x41, 0x41, 0x41, 0x3E],
+        "P": [0x7F, 0x09, 0x09, 0x09, 0x06],
+        "Q": [0x3E, 0x41, 0x51, 0x21, 0x5E],
+        "R": [0x7F, 0x09, 0x19, 0x29, 0x46],
+        "S": [0x46, 0x49, 0x49, 0x49, 0x31],
+        "T": [0x01, 0x01, 0x7F, 0x01, 0x01],
+        "U": [0x3F, 0x40, 0x40, 0x40, 0x3F],
+        "V": [0x1F, 0x20, 0x40, 0x20, 0x1F],
+        "W": [0x3F, 0x40, 0x38, 0x40, 0x3F],
+        "X": [0x63, 0x14, 0x08, 0x14, 0x63],
+        "Y": [0x07, 0x08, 0x70, 0x08, 0x07],
+        "Z": [0x61, 0x51, 0x49, 0x45, 0x43],
+        "0": [0x3E, 0x51, 0x49, 0x45, 0x3E],
+        "1": [0x00, 0x42, 0x7F, 0x40, 0x00],
+        "2": [0x42, 0x61, 0x51, 0x49, 0x46],
+        "3": [0x21, 0x41, 0x45, 0x4B, 0x31],
+        "4": [0x18, 0x14, 0x12, 0x7F, 0x10],
+        "5": [0x27, 0x45, 0x45, 0x45, 0x39],
+        "6": [0x3C, 0x4A, 0x49, 0x49, 0x30],
+        "7": [0x01, 0x71, 0x09, 0x05, 0x03],
+        "8": [0x36, 0x49, 0x49, 0x49, 0x36],
+        "9": [0x06, 0x49, 0x49, 0x29, 0x1E],
+        "!": [0x00, 0x00, 0x5F, 0x00, 0x00],
+        ".": [0x00, 0x60, 0x60, 0x00, 0x00],
+        ",": [0x00, 0x80, 0x70, 0x30, 0x00],
+        ":": [0x00, 0x36, 0x36, 0x00, 0x00],
+        "-": [0x08, 0x08, 0x08, 0x08, 0x08],
+        "+": [0x08, 0x08, 0x3E, 0x08, 0x08],
+        "/": [0x20, 0x10, 0x08, 0x04, 0x02],
+        "_": [0x40, 0x40, 0x40, 0x40, 0x40],
+        "=": [0x14, 0x14, 0x14, 0x14, 0x14],
+        "?": [0x02, 0x01, 0x51, 0x09, 0x06],
+        "(": [0x00, 0x1C, 0x22, 0x41, 0x00],
+        ")": [0x00, 0x41, 0x22, 0x1C, 0x00],
+        "#": [0x14, 0x7F, 0x14, 0x7F, 0x14],
+        "%": [0x23, 0x13, 0x08, 0x64, 0x62],
+        "@": [0x32, 0x49, 0x79, 0x41, 0x3E],
+    }
+    let c = ch.upper()
+    if glyphs.has(c):
+        return glyphs[c]
+    return [0x00, 0x00, 0x00, 0x00, 0x00]
+
+pub fn wrap_text(text: str, max_chars: i64) -> list:
+    if max_chars <= 0:
+        return text.replace("\r\n", "\n").split("\n")
+    let out = []
+    for para in text.replace("\r\n", "\n").split("\n"):
+        let words = para.split(" ")
+        let cur = ""
+        for w in words:
+            if len(cur) == 0:
+                cur = w
+            elif len(cur) + 1 + len(w) <= max_chars:
+                cur = cur + " " + w
+            else:
+                out.push(cur)
+                cur = w
+        out.push(cur)
+    return out
+
+pub fn measure_text(text: str, scale: i64, letter_spacing: i64, line_spacing: i64) -> map:
+    let sc = core.clamp_i(scale, 1, 16)
+    let lines = text.replace("\r\n", "\n").split("\n")
+    let max_w = 0
+    for ln in lines:
+        let lw = len(ln) * (5 * sc + sc + letter_spacing)
+        if lw > max_w:
+            max_w = lw
+    let h = len(lines) * (7 * sc + line_spacing)
+    return {"width": max_w, "height": h, "lines": len(lines)}
+
+fn blit_glyph(img: map, gx: i64, gy: i64, ch: str, sc: i64, rgba: list):
+    let cols = glyph_rows(ch)
+    for col in 0..5:
+        let bits = cols[col]
+        for row in 0..7:
+            if ((bits >> row) & 1) != 0:
+                for sy in 0..sc:
+                    for sx in 0..sc:
+                        draw.draw_pixel_blend(img, gx + col * sc + sx, gy + row * sc + sy, rgba, 1.0)
+
+pub fn draw_text_ex(img: map, x: i64, y: i64, text: str, rgba: list, opts: map?):
+    let sc = 1
+    let letter_sp = 0
+    let line_sp = 2
+    let align = "left"
+    let wrap_chars = 0
+    let has_shadow = false
+    let shadow_rgba = [0, 0, 0, 0]
+    let has_outline = false
+    let outline_rgba = [0, 0, 0, 0]
+    if opts != nil:
+        if opts.has("scale"):
+            sc = core.clamp_i(int(opts["scale"]), 1, 16)
+        if opts.has("letter_spacing"):
+            letter_sp = int(opts["letter_spacing"])
+        if opts.has("line_spacing"):
+            line_sp = int(opts["line_spacing"])
+        if opts.has("align"):
+            align = str(opts["align"]).lower()
+        if opts.has("wrap_chars"):
+            wrap_chars = int(opts["wrap_chars"])
+        if opts.has("shadow"):
+            shadow_rgba = opts["shadow"]
+            has_shadow = true
+        if opts.has("outline"):
+            outline_rgba = opts["outline"]
+            has_outline = true
+
+    let lines = wrap_text(text, wrap_chars)
+    let adv = 5 * sc + sc + letter_sp
+    let lh = 7 * sc + line_sp
+    for li in 0..len(lines):
+        let ln = lines[li]
+        let lw = len(ln) * adv
+        let lx = x
+        if align == "center":
+            lx = x - lw / 2
+        elif align == "right":
+            lx = x - lw
+        let ly = y + li * lh
+        for ci in 0..len(ln):
+            let ch = ln[ci:ci + 1]
+            let gx = lx + ci * adv
+            if has_shadow:
+                blit_glyph(img, gx + sc, ly + sc, ch, sc, shadow_rgba)
+            if has_outline:
+                blit_glyph(img, gx - 1, ly, ch, sc, outline_rgba)
+                blit_glyph(img, gx + 1, ly, ch, sc, outline_rgba)
+                blit_glyph(img, gx, ly - 1, ch, sc, outline_rgba)
+                blit_glyph(img, gx, ly + 1, ch, sc, outline_rgba)
+            blit_glyph(img, gx, ly, ch, sc, rgba)
+
+pub fn draw_text(img: map, x: i64, y: i64, text: str, rgba: list, scale: i64):
+    draw_text_ex(img, x, y, text, rgba, {"scale": scale})
+
+# Pluggable provider hook for external TTF/OTF/HarfBuzz font rendering packages
+pub fn font_provider_new(name: str, render_fn, measure_fn) -> map:
+    return {"name": name, "render": render_fn, "measure": measure_fn}

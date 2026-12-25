@@ -1,0 +1,198 @@
+# Immediate-mode Dear ImGui viewer UI (toolbar, menu bar, clipped image/plot stage,
+# checkerboard alpha backdrop, plot crosshairs, pixel/data inspector status bar).
+# Works identically with OpenGL3 live windows AND headless software rendering.
+
+import imgui as ig
+import .viewport
+
+fn draw_checkerboard(dl: map, x0: f64, y0: f64, x1: f64, y1: f64, cell: f64):
+    let c0 = ig.col32(52, 56, 66, 255)
+    let c1 = ig.col32(70, 75, 88, 255)
+    ig.DrawListAddRectFilled(dl, x0, y0, x1, y1, c0, 0.0, 0)
+    let y = y0
+    let row = 0
+    while y < y1:
+        let ny = y + cell
+        if ny > y1:
+            ny = y1
+        let x = x0
+        let col = row % 2
+        while x < x1:
+            let nx = x + cell
+            if nx > x1:
+                nx = x1
+            if col == 1:
+                ig.DrawListAddRectFilled(dl, x, y, nx, ny, c1, 0.0, 0)
+            x = x + cell
+            col = 1 - col
+        y = y + cell
+        row = row + 1
+
+fn zoom_percent_str(rect: map) -> str:
+    let pct = int(viewport.to_f64(rect["scale"]) * 100.0 + 0.5)
+    return str(pct) + "%"
+
+pub fn build_viewer_frame(ctx: map, state: map, raster: map, fig_opt: map?, tex_id: i64):
+    viewport.validate_rgba_buffer(raster)
+    let img_w = int(raster["width"])
+    let img_h = int(raster["height"])
+    let io = ig.GetIO(ctx)
+    let ds = io["DisplaySize"]
+    let disp_w = viewport.to_f64(ds["x"])
+    let disp_h = viewport.to_f64(ds["y"])
+
+    # Main menu bar
+    let menu_h = 0.0
+    if ig.BeginMainMenuBar(ctx):
+        menu_h = ig.GetFrameHeight(ctx)
+        if ig.BeginMenu(ctx, "File"):
+            if ig.MenuItem(ctx, "Save PNG", ""):
+                state["req_save_png"] = true
+            if state["mode"] == "plot":
+                if ig.MenuItem(ctx, "Save SVG", ""):
+                    state["req_save_svg"] = true
+                if ig.MenuItem(ctx, "Save HTML", ""):
+                    state["req_save_html"] = true
+            ig.Separator(ctx)
+            if ig.MenuItem(ctx, "Close", ""):
+                state["req_close"] = true
+            ig.EndMenu(ctx)
+        if ig.BeginMenu(ctx, "View"):
+            if ig.MenuItem(ctx, "Fit to Window", ""):
+                viewport.viewport_reset(state)
+            if ig.MenuItem(ctx, "Actual Size (100%)", ""):
+                viewport.viewport_set_actual_size(state)
+            if state["mode"] == "plot":
+                if ig.MenuItem(ctx, "Toggle Crosshair", ""):
+                    state["show_crosshair"] = not state["show_crosshair"]
+            else:
+                if ig.MenuItem(ctx, "Toggle Checkerboard", ""):
+                    state["show_checker"] = not state["show_checker"]
+            ig.EndMenu(ctx)
+        ig.EndMainMenuBar(ctx)
+    if menu_h <= 0.0:
+        menu_h = ig.GetFrameHeight(ctx)
+
+    let host_flags = ig.ImGuiWindowFlags_NoTitleBar | ig.ImGuiWindowFlags_NoResize | ig.ImGuiWindowFlags_NoMove | ig.ImGuiWindowFlags_NoCollapse | ig.ImGuiWindowFlags_NoScrollbar
+    ig.SetNextWindowPos(ctx, 0.0, menu_h, ig.ImGuiCond_Always)
+    ig.SetNextWindowSize(ctx, disp_w, viewport.max_f(80.0, disp_h - menu_h), ig.ImGuiCond_Always)
+    let _ = ig.Begin(ctx, "##lumen_view_root", host_flags)
+
+    # Top toolbar
+    let idx = int(state["item_index"])
+    let cnt = int(state["item_count"])
+    if cnt > 1:
+        if ig.Button(ctx, "< Prev"):
+            state["req_prev"] = true
+        ig.SameLine(ctx)
+        ig.AlignTextToFramePadding(ctx)
+        ig.Text(ctx, str(idx + 1) + "/" + str(cnt))
+        ig.SameLine(ctx)
+        if ig.Button(ctx, "Next >"):
+            state["req_next"] = true
+        ig.SameLine(ctx)
+
+    if ig.Button(ctx, "Fit"):
+        viewport.viewport_reset(state)
+    ig.SameLine(ctx)
+    if ig.Button(ctx, "100%"):
+        viewport.viewport_set_actual_size(state)
+    ig.SameLine(ctx)
+    let req_zin = ig.Button(ctx, "Zoom +")
+    ig.SameLine(ctx)
+    let req_zout = ig.Button(ctx, "Zoom -")
+    ig.SameLine(ctx)
+    let near_res = ig.Checkbox(ctx, "Nearest", state["nearest"] == true)
+    if near_res["changed"] == true:
+        state["nearest"] = near_res["value"] == true
+        state["dirty_tex"] = true
+    ig.SameLine(ctx)
+    if ig.Button(ctx, "Save PNG"):
+        state["req_save_png"] = true
+    if state["mode"] == "plot":
+        ig.SameLine(ctx)
+        if ig.Button(ctx, "Save SVG"):
+            state["req_save_svg"] = true
+        ig.SameLine(ctx)
+        if ig.Button(ctx, "Save HTML"):
+            state["req_save_html"] = true
+        ig.SameLine(ctx)
+        if ig.Button(ctx, "Re-render"):
+            state["req_rerender"] = true
+
+    ig.Separator(ctx)
+
+    # Clipped stage area leaving space for bottom status bar
+    let avail = ig.GetContentRegionAvail(ctx)
+    let stage_w = viewport.max_f(64.0, viewport.to_f64(avail["x"]))
+    let status_h = ig.GetFrameHeightWithSpacing(ctx) + 6.0
+    let stage_h = viewport.max_f(64.0, viewport.to_f64(avail["y"]) - status_h)
+    let rect = {"x0": 0.0, "y0": 0.0, "x1": 0.0, "y1": 0.0, "scale": 1.0}
+
+    let child_flags = ig.ImGuiWindowFlags_NoScrollbar
+    if ig.BeginChild(ctx, "##lumen_view_stage", stage_w, stage_h, true, child_flags):
+        let sp = ig.GetCursorScreenPos(ctx)
+        let cav = ig.GetContentRegionAvail(ctx)
+        let vx = viewport.to_f64(sp["x"])
+        let vy = viewport.to_f64(sp["y"])
+        let vw = viewport.max_f(16.0, viewport.to_f64(cav["x"]))
+        let vh = viewport.max_f(16.0, viewport.to_f64(cav["y"]))
+
+        if req_zin:
+            viewport.viewport_zoom_by(state, 1.25, vx + vw * 0.5, vy + vh * 0.5, vx, vy, vw, vh, img_w, img_h)
+        if req_zout:
+            viewport.viewport_zoom_by(state, 0.8, vx + vw * 0.5, vy + vh * 0.5, vx, vy, vw, vh, img_w, img_h)
+
+        let _hit = ig.InvisibleButton(ctx, "##stage_drag", vw, vh)
+        let hov = ig.IsItemHovered(ctx)
+        let act = ig.IsItemActive(ctx)
+        let mp = io["MousePos"]
+        let mx = viewport.to_f64(mp["x"])
+        let my = viewport.to_f64(mp["y"])
+        let lmb = io["MouseDown"][0] == true
+        let wheel = viewport.to_f64(io["MouseWheel"])
+
+        viewport.viewport_apply_pan_zoom(state, hov, act, lmb, mx, my, wheel, vx, vy, vw, vh, img_w, img_h)
+        rect = viewport.compute_image_rect(vx, vy, vw, vh, img_w, img_h, state)
+
+        let dl = ig.GetWindowDrawList(ctx)
+        let stage_bg = ig.col32(20, 23, 30, 255)
+        ig.DrawListAddRectFilled(dl, vx, vy, vx + vw, vy + vh, stage_bg, 0.0, 0)
+
+        let x0 = viewport.to_f64(rect["x0"])
+        let y0 = viewport.to_f64(rect["y0"])
+        let x1 = viewport.to_f64(rect["x1"])
+        let y1 = viewport.to_f64(rect["y1"])
+        if state["show_checker"] == true:
+            draw_checkerboard(dl, x0, y0, x1, y1, 12.0)
+
+        let white = ig.col32(255, 255, 255, 255)
+        ig.DrawListAddImage(dl, tex_id, x0, y0, x1, y1, 0.0, 0.0, 1.0, 1.0, white)
+        ig.DrawListAddRect(dl, x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0, ig.col32(82, 92, 112, 220), 0.0, 0, 1.0)
+
+        if hov:
+            viewport.format_cursor_readout(state, rect, raster, fig_opt, mx, my)
+            if state["show_crosshair"] == true and mx >= x0 and mx <= x1 and my >= y0 and my <= y1:
+                let ch_col = ig.col32(148, 163, 184, 140)
+                ig.DrawListAddLine(dl, mx, y0, mx, y1, ch_col, 1.0)
+                ig.DrawListAddLine(dl, x0, my, x1, my, ch_col, 1.0)
+    ig.EndChild(ctx)
+
+    # Bottom status bar
+    let swatch = state["hover_rgba"]
+    if swatch != nil:
+        let s_col = ig.col32(int(swatch[0]), int(swatch[1]), int(swatch[2]), 255)
+        let sp_b = ig.GetCursorScreenPos(ctx)
+        let bdl = ig.GetWindowDrawList(ctx)
+        ig.DrawListAddRectFilled(bdl, sp_b["x"], sp_b["y"] + 2.0, sp_b["x"] + 12.0, sp_b["y"] + 14.0, s_col, 2.0, 0)
+        ig.DrawListAddRect(bdl, sp_b["x"], sp_b["y"] + 2.0, sp_b["x"] + 12.0, sp_b["y"] + 14.0, ig.col32(200, 205, 215, 255), 2.0, 0, 1.0)
+        ig.Dummy(ctx, 14.0, 14.0)
+        ig.SameLine(ctx)
+
+    let info_line = str(state["title"]) + "  |  " + str(img_w) + "x" + str(img_h) + "  |  " + zoom_percent_str(rect) + "  |  " + str(state["cursor_text"])
+    if len(str(state["status"])) > 0:
+        info_line = info_line + "  |  " + str(state["status"])
+    ig.Text(ctx, info_line)
+
+    ig.End(ctx)
+    return rect

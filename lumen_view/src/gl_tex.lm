@@ -1,0 +1,108 @@
+# Dynamic OpenGL 2D RGBA texture upload/update/delete helper reusing imgui's loaded
+# opengl32.dll symbols (gl_state["api"]). Zero static DLL links; safe on all backends.
+
+import cffi
+
+const GL_TEXTURE_2D = 0x0DE1
+const GL_RGBA = 0x1908
+const GL_UNSIGNED_BYTE = 0x1401
+const GL_TEXTURE_MIN_FILTER = 0x2801
+const GL_TEXTURE_MAG_FILTER = 0x2800
+const GL_TEXTURE_WRAP_S = 0x2802
+const GL_TEXTURE_WRAP_T = 0x2803
+const GL_NEAREST = 0x2600
+const GL_LINEAR = 0x2601
+const GL_CLAMP_TO_EDGE = 0x812F
+
+const MAX_TEX_DIM = 8192
+
+fn pack_rgba_into_cbuf(buf, pixels: list, byte_len: i64):
+    for i in 0..byte_len:
+        let v = int(pixels[i]) & 255
+        if v >= 128:
+            v = v - 256
+        cffi.set_i8(buf, i, v)
+
+pub fn gl_upload_rgba(gl_state: map, width: i64, height: i64, pixels: list, nearest: bool) -> map:
+    if width <= 0 or height <= 0 or width > MAX_TEX_DIM or height > MAX_TEX_DIM:
+        raise "lumen_view: invalid texture dimensions " + str(width) + "x" + str(height)
+    let need = width * height * 4
+    if len(pixels) < need:
+        raise "lumen_view: RGBA pixel buffer too short (" + str(len(pixels)) + " < " + str(need) + ")"
+    let api = gl_state["api"]
+    let buf = cffi.cbuf(need)
+    pack_rgba_into_cbuf(buf, pixels, need)
+    let id_buf = cffi.cbuf(4)
+    cffi.call_raw(api["glGenTextures"], [1, cffi.addr(id_buf)], 3)
+    let tex_id = cffi.get_i32(id_buf, 0)
+    if tex_id == 0:
+        raise "lumen_view: glGenTextures returned 0"
+    let filt = GL_LINEAR
+    if nearest:
+        filt = GL_NEAREST
+    cffi.call_raw(api["glBindTexture"], [GL_TEXTURE_2D, tex_id], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE], 3)
+    cffi.call_raw(api["glTexImage2D"], [GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, cffi.addr(buf)], 3)
+    return {
+        "tex_id": tex_id,
+        "width": width,
+        "height": height,
+        "byte_len": need,
+        "buf": buf,
+        "id_buf": id_buf,
+        "nearest": nearest,
+    }
+
+pub fn gl_set_texture_filter(gl_state: map, tex: map, nearest: bool):
+    if tex["tex_id"] == 0:
+        return
+    if tex["nearest"] == nearest:
+        return
+    let api = gl_state["api"]
+    let filt = GL_LINEAR
+    if nearest:
+        filt = GL_NEAREST
+    cffi.call_raw(api["glBindTexture"], [GL_TEXTURE_2D, tex["tex_id"]], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt], 3)
+    tex["nearest"] = nearest
+
+pub fn gl_update_rgba(gl_state: map, tex: map, width: i64, height: i64, pixels: list, nearest: bool):
+    if tex["tex_id"] == 0:
+        raise "lumen_view: cannot update deleted texture"
+    if width <= 0 or height <= 0 or width > MAX_TEX_DIM or height > MAX_TEX_DIM:
+        raise "lumen_view: invalid texture dimensions " + str(width) + "x" + str(height)
+    let need = width * height * 4
+    if len(pixels) < need:
+        raise "lumen_view: RGBA pixel buffer too short (" + str(len(pixels)) + " < " + str(need) + ")"
+    let buf = tex["buf"]
+    if need != tex["byte_len"]:
+        buf = cffi.cbuf(need)
+        tex["buf"] = buf
+        tex["byte_len"] = need
+    pack_rgba_into_cbuf(buf, pixels, need)
+    let api = gl_state["api"]
+    let filt = GL_LINEAR
+    if nearest:
+        filt = GL_NEAREST
+    cffi.call_raw(api["glBindTexture"], [GL_TEXTURE_2D, tex["tex_id"]], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt], 3)
+    cffi.call_raw(api["glTexParameteri"], [GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt], 3)
+    cffi.call_raw(api["glTexImage2D"], [GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, cffi.addr(buf)], 3)
+    tex["width"] = width
+    tex["height"] = height
+    tex["nearest"] = nearest
+
+pub fn gl_delete_texture(gl_state: map, tex: map):
+    let tid = tex.get("tex_id", 0)
+    if tid == 0:
+        return
+    if gl_state.has("api") and gl_state["api"].has("gl") and gl_state["api"]["gl"] != 0:
+        let api = gl_state["api"]
+        let id_buf = tex["id_buf"]
+        cffi.set_i32(id_buf, 0, tid)
+        cffi.call_raw(api["glDeleteTextures"], [1, cffi.addr(id_buf)], 3)
+    tex["tex_id"] = 0

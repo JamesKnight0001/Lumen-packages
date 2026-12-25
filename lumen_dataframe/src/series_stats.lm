@@ -1,0 +1,620 @@
+# Series reductions, unbiased stats, quantiles, value counts, correlations,
+# cumulative ops, shift/diff/pct_change, and binning for lumen_dataframe v0.1.0.
+
+import math
+import tensor
+import .schema
+import .index
+import .series
+import .series_ops
+
+# --- Numeric Reductions & Statistics (verified against pandas 2.3.3) ---
+
+pub fn s_valid_floats(s: map) -> list:
+    let out = []
+    let data = s["data"]
+    let valid = s["valid"]
+    let i = 0
+    while i < len(data):
+        if valid[i] and not schema.is_nan_val(data[i]):
+            let v = data[i]
+            if type(v) == "bool":
+                if v:
+                    out.push(1.0)
+                else:
+                    out.push(0.0)
+            else:
+                out.push(float(v))
+        i = i + 1
+    return out
+
+pub fn s_count(s: map) -> i64:
+    let cnt = 0
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let i = 0
+    while i < len(data):
+        if valid[i] and not (dt == "f64" and schema.is_nan_val(data[i])):
+            cnt = cnt + 1
+        i = i + 1
+    return cnt
+
+pub fn s_sum(s: map, skipna: bool = true) -> f64:
+    if not skipna and s_count(s) < len(s["data"]):
+        return schema.nan_f64()
+    if s["null_count"] == 0 and len(s["data"]) >= 64 and schema.is_numeric_dtype(s["dtype"]):
+        let t = tensor.nd_from_list([len(s["data"])], "f64", s["data"])
+        let sm = tensor.nd_to_list(tensor.nd_sum(t))[0]
+        tensor.nd_free(t)
+        return float(sm)
+    let acc = 0.0
+    for v in s_valid_floats(s):
+        acc = acc + v
+    return acc
+
+pub fn s_prod(s: map, skipna: bool = true) -> f64:
+    if not skipna and s_count(s) < len(s["data"]):
+        return schema.nan_f64()
+    let acc = 1.0
+    for v in s_valid_floats(s):
+        acc = acc * v
+    return acc
+
+pub fn s_mean(s: map, skipna: bool = true) -> f64:
+    if not skipna and s_count(s) < len(s["data"]):
+        return schema.nan_f64()
+    let xs = s_valid_floats(s)
+    if len(xs) == 0:
+        return schema.nan_f64()
+    let acc = 0.0
+    for v in xs:
+        acc = acc + v
+    return acc / float(len(xs))
+
+pub fn s_var(s: map, ddof: i64 = 1, skipna: bool = true) -> f64:
+    if not skipna and s_count(s) < len(s["data"]):
+        return schema.nan_f64()
+    let xs = s_valid_floats(s)
+    let n = len(xs)
+    if n - ddof <= 0:
+        return schema.nan_f64()
+    let mu = 0.0
+    for v in xs:
+        mu = mu + v
+    mu = mu / float(n)
+    let ss = 0.0
+    for v in xs:
+        let d = v - mu
+        ss = ss + d * d
+    return ss / float(n - ddof)
+
+pub fn s_std(s: map, ddof: i64 = 1, skipna: bool = true) -> f64:
+    let v = s_var(s, ddof, skipna)
+    if v != v:
+        return v
+    return math.sqrt(v)
+
+pub fn s_sem(s: map, ddof: i64 = 1) -> f64:
+    let n = s_count(s)
+    if n - ddof <= 0:
+        return schema.nan_f64()
+    return s_std(s, ddof) / math.sqrt(float(n))
+
+pub fn s_skew(s: map) -> f64:
+    let xs = s_valid_floats(s)
+    let n = len(xs)
+    if n < 3:
+        return schema.nan_f64()
+    let mu = 0.0
+    for v in xs:
+        mu = mu + v
+    mu = mu / float(n)
+    let m2 = 0.0
+    let m3 = 0.0
+    for v in xs:
+        let d = v - mu
+        m2 = m2 + d * d
+        m3 = m3 + d * d * d
+    m2 = m2 / float(n)
+    m3 = m3 / float(n)
+    if m2 == 0.0:
+        return 0.0
+    let nf = float(n)
+    return (math.sqrt(nf * (nf - 1.0)) / (nf - 2.0)) * (m3 / math.pow(m2, 1.5))
+
+pub fn s_kurt(s: map) -> f64:
+    let xs = s_valid_floats(s)
+    let n = len(xs)
+    if n < 4:
+        return schema.nan_f64()
+    let mu = 0.0
+    for v in xs:
+        mu = mu + v
+    mu = mu / float(n)
+    let m2 = 0.0
+    let m4 = 0.0
+    for v in xs:
+        let d = v - mu
+        let d2 = d * d
+        m2 = m2 + d2
+        m4 = m4 + d2 * d2
+    m2 = m2 / float(n)
+    m4 = m4 / float(n)
+    if m2 == 0.0:
+        return 0.0
+    let nf = float(n)
+    return ((nf - 1.0) / ((nf - 2.0) * (nf - 3.0))) * ((nf + 1.0) * (m4 / (m2 * m2)) - 3.0 * (nf - 1.0))
+
+pub fn s_min(s: map):
+    let ord = series_ops.s_argsort(s, true, "last")
+    if len(ord) == 0:
+        return nil
+    let idx = ord[0]
+    if not s["valid"][idx] or schema.is_nan_val(s["data"][idx]):
+        return nil
+    return series.s_iloc(s, idx)
+
+pub fn s_max(s: map):
+    let ord = series_ops.s_argsort(s, false, "last")
+    if len(ord) == 0:
+        return nil
+    let idx = ord[0]
+    if not s["valid"][idx] or schema.is_nan_val(s["data"][idx]):
+        return nil
+    return series.s_iloc(s, idx)
+
+pub fn s_idxmin(s: map):
+    let ord = series_ops.s_argsort(s, true, "last")
+    if len(ord) == 0:
+        return nil
+    let idx = ord[0]
+    if not s["valid"][idx] or schema.is_nan_val(s["data"][idx]):
+        return nil
+    return index.index_at(s["index"], idx)
+
+pub fn s_idxmax(s: map):
+    let ord = series_ops.s_argsort(s, false, "last")
+    if len(ord) == 0:
+        return nil
+    let idx = ord[0]
+    if not s["valid"][idx] or schema.is_nan_val(s["data"][idx]):
+        return nil
+    return index.index_at(s["index"], idx)
+
+pub fn quantile_sorted_floats(xs: list, q: f64, interpolation: str = "linear") -> f64:
+    let n = len(xs)
+    if n == 0:
+        return schema.nan_f64()
+    if q < 0.0 or q > 1.0:
+        raise "lumen_dataframe: quantile q must be in [0, 1], got " + str(q)
+    if n == 1:
+        return xs[0]
+    let pos = q * float(n - 1)
+    let lo = int(math.floor(pos))
+    let hi = lo + 1
+    if hi >= n:
+        return xs[n - 1]
+    let frac = pos - float(lo)
+    if interpolation == "lower":
+        return xs[lo]
+    if interpolation == "higher":
+        if frac == 0.0:
+            return xs[lo]
+        return xs[hi]
+    if interpolation == "midpoint":
+        if frac == 0.0:
+            return xs[lo]
+        return 0.5 * (xs[lo] + xs[hi])
+    if interpolation == "nearest":
+        if frac < 0.5:
+            return xs[lo]
+        if frac > 0.5:
+            return xs[hi]
+        if lo % 2 == 0:
+            return xs[lo]
+        return xs[hi]
+    return xs[lo] + frac * (xs[hi] - xs[lo])
+
+pub fn sorted_valid_floats(s: map) -> list:
+    let xs = s_valid_floats(s)
+    let vs = []
+    let i = 0
+    while i < len(xs):
+        vs.push(true)
+        i = i + 1
+    let ord = series_ops.argsort_raw(xs, vs, true, "last")
+    let out = []
+    for idx in ord:
+        out.push(xs[idx])
+    return out
+
+pub fn s_quantile(s: map, q: f64, interpolation: str = "linear") -> f64:
+    return quantile_sorted_floats(sorted_valid_floats(s), q, interpolation)
+
+pub fn s_median(s: map) -> f64:
+    return s_quantile(s, 0.5, "linear")
+
+pub fn s_mode(s: map) -> list:
+    let raw = series.s_to_list(s)
+    let counts = {}
+    let vals = {}
+    let max_c = 0
+    for v in raw:
+        if schema.is_na_val(v):
+            continue
+        let k = schema.hash_key(v, s["dtype"])
+        let c = 1
+        if counts.has(k):
+            c = counts[k] + 1
+        counts[k] = c
+        vals[k] = v
+        if c > max_c:
+            max_c = c
+    let out = []
+    for k in counts.keys():
+        if counts[k] == max_c:
+            out.push(vals[k])
+    return out
+
+pub fn s_any(s: map) -> bool:
+    let i = 0
+    while i < len(s["data"]):
+        if s["valid"][i] and s["data"][i] == true:
+            return true
+        i = i + 1
+    return false
+
+pub fn s_all(s: map) -> bool:
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i] or s["data"][i] != true:
+            return false
+        i = i + 1
+    return true
+
+pub fn s_describe(s: map) -> map:
+    if schema.is_numeric_dtype(s["dtype"]):
+        return {"count": s_count(s), "mean": s_mean(s), "std": s_std(s), "min": s_min(s), "25%": s_quantile(s, 0.25), "50%": s_median(s), "75%": s_quantile(s, 0.75), "max": s_max(s)}
+    let vc = s_value_counts(s, false, true, false, true)
+    if len(vc["values"]) > 0:
+        return {"count": s_count(s), "unique": series_ops.s_nunique(s, true), "top": vc["values"][0], "freq": vc["counts"][0]}
+    return {"count": s_count(s), "unique": series_ops.s_nunique(s, true), "top": nil, "freq": 0}
+
+pub fn s_value_counts(s: map, normalize: bool = false, sort: bool = true, ascending: bool = false, dropna: bool = true) -> map:
+    let raw = series.s_to_list(s)
+    let counts = {}
+    let vals = {}
+    let keys_ord = []
+    let total = 0
+    for v in raw:
+        if dropna and schema.is_na_val(v):
+            continue
+        let k = schema.hash_key(v, s["dtype"])
+        if counts.has(k):
+            counts[k] = counts[k] + 1
+        else:
+            counts[k] = 1
+            vals[k] = v
+            keys_ord.push(k)
+        total = total + 1
+    let vs = []
+    let cs = []
+    let v_ok = []
+    for k in keys_ord:
+        vs.push(vals[k])
+        cs.push(counts[k])
+        v_ok.push(true)
+    if sort:
+        let ord = series_ops.argsort_raw(cs, v_ok, ascending, "last")
+        let sv = []
+        let sc = []
+        for idx in ord:
+            sv.push(vs[idx])
+            if normalize and total > 0:
+                sc.push(float(cs[idx]) / float(total))
+            else:
+                sc.push(cs[idx])
+        return {"values": sv, "counts": sc}
+    if normalize and total > 0:
+        let nc = []
+        for c in cs:
+            nc.push(float(c) / float(total))
+        return {"values": vs, "counts": nc}
+    return {"values": vs, "counts": cs}
+
+# --- Correlation, Covariance & Cumulative / Shift / Binning ---
+
+pub fn s_cov(a: map, b: map, ddof: i64 = 1) -> f64:
+    let n = len(a["data"])
+    if len(b["data"]) != n:
+        raise "lumen_dataframe: cov length mismatch"
+    let xa = []
+    let xb = []
+    let i = 0
+    while i < n:
+        if a["valid"][i] and b["valid"][i] and not schema.is_nan_val(a["data"][i]) and not schema.is_nan_val(b["data"][i]):
+            xa.push(float(a["data"][i]))
+            xb.push(float(b["data"][i]))
+        i = i + 1
+    let m = len(xa)
+    if m - ddof <= 0:
+        return schema.nan_f64()
+    let ma = 0.0
+    let mb = 0.0
+    i = 0
+    while i < m:
+        ma = ma + xa[i]
+        mb = mb + xb[i]
+        i = i + 1
+    ma = ma / float(m)
+    mb = mb / float(m)
+    let acc = 0.0
+    i = 0
+    while i < m:
+        acc = acc + (xa[i] - ma) * (xb[i] - mb)
+        i = i + 1
+    return acc / float(m - ddof)
+
+pub fn s_corr(a: map, b: map, method: str = "pearson") -> f64:
+    let n = len(a["data"])
+    if len(b["data"]) != n:
+        raise "lumen_dataframe: corr length mismatch"
+    let xa = []
+    let xb = []
+    let i = 0
+    while i < n:
+        if a["valid"][i] and b["valid"][i] and not schema.is_nan_val(a["data"][i]) and not schema.is_nan_val(b["data"][i]):
+            xa.push(float(a["data"][i]))
+            xb.push(float(b["data"][i]))
+        i = i + 1
+    let m = len(xa)
+    if m < 2:
+        return schema.nan_f64()
+    if method == "spearman":
+        let ra = series_ops.s_rank(series.series("a", xa, "f64"), "average")
+        let rb = series_ops.s_rank(series.series("b", xb, "f64"), "average")
+        return s_corr(ra, rb, "pearson")
+    if method == "kendall":
+        let conc = 0
+        let disc = 0
+        let tie_x = 0
+        let tie_y = 0
+        i = 0
+        while i < m:
+            let j = i + 1
+            while j < m:
+                let dx = xa[i] - xa[j]
+                let dy = xb[i] - xb[j]
+                if dx == 0.0 and dy == 0.0:
+                    tie_x = tie_x + 1
+                    tie_y = tie_y + 1
+                else:
+                    if dx == 0.0:
+                        tie_x = tie_x + 1
+                    else:
+                        if dy == 0.0:
+                            tie_y = tie_y + 1
+                        else:
+                            if (dx > 0.0 and dy > 0.0) or (dx < 0.0 and dy < 0.0):
+                                conc = conc + 1
+                            else:
+                                disc = disc + 1
+                j = j + 1
+            i = i + 1
+        let n0 = m * (m - 1) / 2
+        let denom = math.sqrt(float(n0 - tie_x) * float(n0 - tie_y))
+        if denom == 0.0:
+            return schema.nan_f64()
+        return float(conc - disc) / denom
+    let ma = 0.0
+    let mb = 0.0
+    i = 0
+    while i < m:
+        ma = ma + xa[i]
+        mb = mb + xb[i]
+        i = i + 1
+    ma = ma / float(m)
+    mb = mb / float(m)
+    let num = 0.0
+    let va = 0.0
+    let vb = 0.0
+    i = 0
+    while i < m:
+        let da = xa[i] - ma
+        let db = xb[i] - mb
+        num = num + da * db
+        va = va + da * da
+        vb = vb + db * db
+        i = i + 1
+    if va == 0.0 or vb == 0.0:
+        return schema.nan_f64()
+    return num / math.sqrt(va * vb)
+
+pub fn s_autocorr(s: map, lag: i64 = 1) -> f64:
+    let n = len(s["data"])
+    if lag <= 0 or lag >= n:
+        return schema.nan_f64()
+    return s_corr(series.s_slice(s, 0, n - lag), series.s_slice(s, lag, n), "pearson")
+
+pub fn s_cumsum(s: map) -> map:
+    let nd = []
+    let nv = []
+    let acc = 0.0
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i] or schema.is_nan_val(s["data"][i]):
+            nd.push(nil)
+            nv.push(false)
+        else:
+            acc = acc + float(s["data"][i])
+            nd.push(acc)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_cumprod(s: map) -> map:
+    let nd = []
+    let nv = []
+    let acc = 1.0
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i] or schema.is_nan_val(s["data"][i]):
+            nd.push(nil)
+            nv.push(false)
+        else:
+            acc = acc * float(s["data"][i])
+            nd.push(acc)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_cummin(s: map) -> map:
+    let nd = []
+    let nv = []
+    let have = false
+    let cur = 0.0
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i] or schema.is_nan_val(s["data"][i]):
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = float(s["data"][i])
+            if not have or x < cur:
+                cur = x
+                have = true
+            nd.push(cur)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_cummax(s: map) -> map:
+    let nd = []
+    let nv = []
+    let have = false
+    let cur = 0.0
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i] or schema.is_nan_val(s["data"][i]):
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = float(s["data"][i])
+            if not have or x > cur:
+                cur = x
+                have = true
+            nd.push(cur)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_shift(s: map, periods: i64 = 1, fill_val = nil) -> map:
+    let n = len(s["data"])
+    let raw = series.s_to_list(s)
+    let out = []
+    let i = 0
+    while i < n:
+        let src = i - periods
+        if src < 0 or src >= n:
+            out.push(fill_val)
+        else:
+            out.push(raw[src])
+        i = i + 1
+    if fill_val == nil:
+        return series.series(s["name"], out, s["dtype"], s["index"])
+    return series.series(s["name"], out, "", s["index"])
+
+pub fn s_diff(s: map, periods: i64 = 1) -> map:
+    let n = len(s["data"])
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        let prev = i - periods
+        if prev < 0 or prev >= n or not s["valid"][i] or not s["valid"][prev]:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(float(s["data"][i]) - float(s["data"][prev]))
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_pct_change(s: map, periods: i64 = 1) -> map:
+    let n = len(s["data"])
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        let prev = i - periods
+        if prev < 0 or prev >= n or not s["valid"][i] or not s["valid"][prev]:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let p = float(s["data"][prev])
+            let c = float(s["data"][i])
+            if p == 0.0:
+                nd.push(schema.nan_f64())
+            else:
+                nd.push((c - p) / p)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_cut(s: map, bins: list, labels: list = [], right: bool = true) -> map:
+    if len(bins) < 2:
+        raise "lumen_dataframe: cut requires at least 2 bin edges"
+    let n_bins = len(bins) - 1
+    let lbls = series.clone_list(labels)
+    if len(lbls) == 0:
+        let k = 0
+        while k < n_bins:
+            let lo_br = "("
+            let hi_br = "]"
+            if not right:
+                lo_br = "["
+                hi_br = ")"
+            lbls.push(lo_br + str(bins[k]) + ", " + str(bins[k + 1]) + hi_br)
+            k = k + 1
+    if len(lbls) != n_bins:
+        raise "lumen_dataframe: cut labels length must equal len(bins) - 1"
+    let out = []
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i] or schema.is_nan_val(s["data"][i]):
+            out.push(nil)
+        else:
+            let x = float(s["data"][i])
+            let hit_idx = -1
+            let k = 0
+            while k < n_bins:
+                let lo = float(bins[k])
+                let hi = float(bins[k + 1])
+                let ok = (x > lo and x <= hi)
+                if not right:
+                    ok = (x >= lo and x < hi)
+                if ok:
+                    hit_idx = k
+                    break
+                k = k + 1
+            if hit_idx >= 0:
+                out.push(lbls[hit_idx])
+            else:
+                out.push(nil)
+        i = i + 1
+    return series.make_categorical(s["name"], out, lbls, true, s["index"])
+
+pub fn s_qcut(s: map, q: i64, labels: list = []) -> map:
+    if q < 1:
+        raise "lumen_dataframe: qcut q must be >= 1"
+    let xs = sorted_valid_floats(s)
+    if len(xs) == 0:
+        return series.make_categorical(s["name"], [], [], true, s["index"])
+    let edges = []
+    let k = 0
+    while k <= q:
+        edges.push(quantile_sorted_floats(xs, float(k) / float(q), "linear"))
+        k = k + 1
+    edges[0] = edges[0] - 1e-12
+    return s_cut(s, edges, labels, true)

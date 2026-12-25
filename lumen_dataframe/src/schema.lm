@@ -1,0 +1,650 @@
+# Schema, nullable dtypes, scalar parsing, proleptic Gregorian calendar math,
+# total ordering, hash keying, and cell formatting for lumen_dataframe v0.1.0.
+
+import math
+import .calendar
+
+pub const MAX_ROWS = 5000000
+pub const MAX_COLS = 10000
+pub const MAX_CELLS = 20000000
+pub const MAX_FILE_BYTES = 134217728
+pub const MAX_EXPR_DEPTH = 128
+
+pub fn all_dtypes() -> list:
+    return ["i64", "f64", "bool", "str", "datetime", "date", "duration", "categorical", "list", "object"]
+
+pub fn normalize_dtype(dt_raw: str) -> str:
+    let d = dt_raw.trim().lower()
+    if d == "i64" or d == "int" or d == "int64" or d == "i32" or d == "int32" or d == "integer" or d == "long":
+        return "i64"
+    if d == "f64" or d == "float" or d == "float64" or d == "f32" or d == "float32" or d == "double" or d == "real":
+        return "f64"
+    if d == "bool" or d == "boolean":
+        return "bool"
+    if d == "str" or d == "string" or d == "utf8" or d == "text" or d == "large_utf8":
+        return "str"
+    if d == "datetime" or d == "datetime64" or d == "datetime64[ms]" or d == "datetime64[ns]" or d == "datetime64[s]" or d == "timestamp":
+        return "datetime"
+    if d == "date" or d == "date32":
+        return "date"
+    if d == "duration" or d == "timedelta" or d == "timedelta64":
+        return "duration"
+    if d == "categorical" or d == "category" or d == "cat" or d == "enum":
+        return "categorical"
+    if d == "list":
+        return "list"
+    if d == "object" or d == "any":
+        return "object"
+    raise "lumen_dataframe: unsupported dtype '" + dt_raw + "'"
+
+pub fn is_valid_dtype(dt: str) -> bool:
+    for d in all_dtypes():
+        if d == dt:
+            return true
+    return false
+
+pub fn is_numeric_dtype(dt: str) -> bool:
+    return dt == "i64" or dt == "f64"
+
+pub fn is_temporal_dtype(dt: str) -> bool:
+    return dt == "datetime" or dt == "date" or dt == "duration"
+
+pub fn dtype_itemsize(dt: str) -> i64:
+    if dt == "bool":
+        return 1
+    if dt == "date":
+        return 4
+    if dt == "i64" or dt == "f64" or dt == "datetime" or dt == "duration" or dt == "categorical":
+        return 8
+    return 16
+
+pub fn nan_f64() -> f64:
+    return 0.0 / 0.0
+
+pub fn is_nan_val(v) -> bool:
+    if v == nil:
+        return false
+    if type(v) == "f64":
+        return v != v
+    return false
+
+pub fn is_na_val(v) -> bool:
+    if v == nil:
+        return true
+    if type(v) == "f64":
+        return v != v
+    return false
+
+pub fn is_inf_val(v) -> bool:
+    if type(v) != "f64":
+        return false
+    let inf = math.inf()
+    return v == inf or v == -inf
+
+pub fn check_shape_bounds(nrows: i64, ncols: i64):
+    if nrows < 0 or ncols < 0:
+        raise "lumen_dataframe: negative dimensions"
+    if nrows > MAX_ROWS:
+        raise "lumen_dataframe: row count " + str(nrows) + " exceeds MAX_ROWS (" + str(MAX_ROWS) + ")"
+    if ncols > MAX_COLS:
+        raise "lumen_dataframe: column count " + str(ncols) + " exceeds MAX_COLS (" + str(MAX_COLS) + ")"
+    if ncols > 0 and nrows > int(MAX_CELLS / ncols):
+        raise "lumen_dataframe: cell count exceeds MAX_CELLS (" + str(MAX_CELLS) + ")"
+
+pub fn list_eq(a: list, b: list) -> bool:
+    if len(a) != len(b):
+        return false
+    let i = 0
+    while i < len(a):
+        if not val_eq(a[i], b[i]):
+            return false
+        i = i + 1
+    return true
+
+pub fn common_dtype(d1: str, d2: str) -> str:
+    if d1 == d2:
+        return d1
+    if (d1 == "i64" and d2 == "f64") or (d1 == "f64" and d2 == "i64"):
+        return "f64"
+    if (d1 == "bool" and d2 == "i64") or (d1 == "i64" and d2 == "bool"):
+        return "i64"
+    if (d1 == "bool" and d2 == "f64") or (d1 == "f64" and d2 == "bool"):
+        return "f64"
+    if d1 == "categorical" and d2 == "str":
+        return "str"
+    if d1 == "str" and d2 == "categorical":
+        return "str"
+    if d1 == "date" and d2 == "datetime":
+        return "datetime"
+    if d1 == "datetime" and d2 == "date":
+        return "datetime"
+    if d1 == "str" or d2 == "str":
+        return "object"
+    return "object"
+
+pub fn parse_bool_opt(raw: str):
+    let s = raw.trim().lower()
+    if s == "true" or s == "t" or s == "yes" or s == "y":
+        return true
+    if s == "false" or s == "f" or s == "no" or s == "n":
+        return false
+    return nil
+
+pub fn parse_i64_opt(raw: str):
+    let s = raw.trim()
+    if len(s) == 0:
+        return nil
+    let start = 0
+    if s[0] == "+" or s[0] == "-":
+        start = 1
+    if start >= len(s):
+        return nil
+    let body = s[start:len(s)]
+    if not calendar.is_all_digits(body):
+        return nil
+    if len(body) > 18:
+        return nil
+    return calendar.parse_digits_int(s)
+
+pub fn parse_f64_opt(raw: str):
+    let s = raw.trim()
+    if len(s) == 0:
+        return nil
+    let low = s.lower()
+    if low == "nan":
+        return nan_f64()
+    if low == "inf" or low == "+inf" or low == "infinity" or low == "+infinity":
+        return math.inf()
+    if low == "-inf" or low == "-infinity":
+        return -math.inf()
+    # Validate numeric syntax before calling float()
+    let i = 0
+    if s[0] == "+" or s[0] == "-":
+        i = 1
+    let seen_digit = false
+    let seen_dot = false
+    let seen_exp = false
+    while i < len(s):
+        let ch = s[i]
+        if ch >= "0" and ch <= "9":
+            seen_digit = true
+        else:
+            if ch == "." and not seen_dot and not seen_exp:
+                seen_dot = true
+            else:
+                if (ch == "e" or ch == "E") and seen_digit and not seen_exp:
+                    seen_exp = true
+                    seen_digit = false
+                    if i + 1 < len(s) and (s[i + 1] == "+" or s[i + 1] == "-"):
+                        i = i + 1
+                else:
+                    return nil
+        i = i + 1
+    if not seen_digit:
+        return nil
+    return float(s)
+
+pub fn infer_dtype_from_values(vals: list) -> str:
+    let has_bool = false
+    let has_i64 = false
+    let has_f64 = false
+    let has_str = false
+    let has_list = false
+    let has_obj = false
+    for v in vals:
+        if v == nil:
+            continue
+        let t = type(v)
+        if t == "bool":
+            has_bool = true
+        else:
+            if t == "i64":
+                has_i64 = true
+            else:
+                if t == "f64":
+                    has_f64 = true
+                else:
+                    if t == "str":
+                        has_str = true
+                    else:
+                        if t == "list":
+                            has_list = true
+                        else:
+                            has_obj = true
+    let kinds = 0
+    if has_bool:
+        kinds = kinds + 1
+    if has_i64 or has_f64:
+        kinds = kinds + 1
+    if has_str:
+        kinds = kinds + 1
+    if has_list:
+        kinds = kinds + 1
+    if has_obj:
+        kinds = kinds + 1
+    if kinds == 0:
+        return "f64"
+    if kinds == 1:
+        if has_bool:
+            return "bool"
+        if has_f64:
+            return "f64"
+        if has_i64:
+            return "i64"
+        if has_str:
+            return "str"
+        if has_list:
+            return "list"
+        return "object"
+    return "object"
+
+pub fn is_na_token(raw: str, na_values: list) -> bool:
+    for tok in na_values:
+        if raw == tok:
+            return true
+    return false
+
+pub fn infer_column_from_strings(raw_vals: list, na_values: list, parse_dates: bool = false) -> map:
+    let all_null = true
+    let ok_bool = true
+    let ok_i64 = true
+    let ok_f64 = true
+    let ok_date = parse_dates
+    let ok_dt = parse_dates
+    for s in raw_vals:
+        if is_na_token(s, na_values):
+            continue
+        all_null = false
+        if ok_bool and parse_bool_opt(s) == nil:
+            ok_bool = false
+        if ok_i64 and parse_i64_opt(s) == nil:
+            ok_i64 = false
+        if ok_f64 and parse_f64_opt(s) == nil:
+            ok_f64 = false
+        if ok_date:
+            if len(s.trim()) == 10 and calendar.parse_date_str_opt(s) != nil:
+                ok_date = true
+            else:
+                ok_date = false
+        if ok_dt and calendar.parse_datetime_str_opt(s) == nil:
+            ok_dt = false
+        if not ok_bool and not ok_i64 and not ok_f64 and not ok_date and not ok_dt:
+            break
+    let dt = "str"
+    if all_null:
+        dt = "f64"
+    else:
+        if ok_bool:
+            dt = "bool"
+        else:
+            if ok_i64:
+                dt = "i64"
+            else:
+                if ok_f64:
+                    dt = "f64"
+                else:
+                    if ok_date:
+                        dt = "date"
+                    else:
+                        if ok_dt:
+                            dt = "datetime"
+    let data = []
+    let valid = []
+    for s in raw_vals:
+        if is_na_token(s, na_values):
+            data.push(nil)
+            valid.push(false)
+        else:
+            if dt == "bool":
+                data.push(parse_bool_opt(s))
+                valid.push(true)
+            else:
+                if dt == "i64":
+                    data.push(parse_i64_opt(s))
+                    valid.push(true)
+                else:
+                    if dt == "f64":
+                        data.push(parse_f64_opt(s))
+                        valid.push(true)
+                    else:
+                        if dt == "date":
+                            data.push(calendar.parse_date_str_opt(s))
+                            valid.push(true)
+                        else:
+                            if dt == "datetime":
+                                data.push(calendar.parse_datetime_str_opt(s))
+                                valid.push(true)
+                            else:
+                                data.push(s)
+                                valid.push(true)
+    return {"dtype": dt, "data": data, "valid": valid}
+
+pub fn cast_value(v, target_dt: str):
+    if v == nil:
+        return nil
+    let dt = normalize_dtype(target_dt)
+    let t = type(v)
+    if dt == "object" or dt == "list":
+        return v
+    if dt == "str":
+        return str(v)
+    if dt == "bool":
+        if t == "bool":
+            return v
+        if t == "i64":
+            return v != 0
+        if t == "f64":
+            if v != v:
+                return nil
+            return v != 0.0
+        if t == "str":
+            let b = parse_bool_opt(v)
+            if b == nil:
+                raise "lumen_dataframe: cannot cast '" + v + "' to bool"
+            return b
+        raise "lumen_dataframe: cannot cast " + t + " to bool"
+    if dt == "i64":
+        if t == "i64":
+            return v
+        if t == "bool":
+            if v:
+                return 1
+            return 0
+        if t == "f64":
+            if v != v:
+                return nil
+            return int(v)
+        if t == "str":
+            let n = parse_i64_opt(v)
+            if n == nil:
+                let f = parse_f64_opt(v)
+                if f == nil:
+                    raise "lumen_dataframe: cannot cast '" + v + "' to i64"
+                if f != f:
+                    return nil
+                return int(f)
+            return n
+        raise "lumen_dataframe: cannot cast " + t + " to i64"
+    if dt == "f64":
+        if t == "f64":
+            return v
+        if t == "i64":
+            return float(v)
+        if t == "bool":
+            if v:
+                return 1.0
+            return 0.0
+        if t == "str":
+            let f = parse_f64_opt(v)
+            if f == nil:
+                raise "lumen_dataframe: cannot cast '" + v + "' to f64"
+            return f
+        raise "lumen_dataframe: cannot cast " + t + " to f64"
+    if dt == "date":
+        if t == "i64":
+            return v
+        if t == "str":
+            let d = calendar.parse_date_str_opt(v)
+            if d == nil:
+                let dtm = calendar.parse_datetime_str_opt(v)
+                if dtm == nil:
+                    raise "lumen_dataframe: cannot parse date '" + v + "'"
+                return calendar.floor_div_i64(dtm, 86400000)
+            return d
+        raise "lumen_dataframe: cannot cast " + t + " to date"
+    if dt == "datetime":
+        if t == "i64":
+            return v
+        if t == "str":
+            let dtm = calendar.parse_datetime_str_opt(v)
+            if dtm == nil:
+                raise "lumen_dataframe: cannot parse datetime '" + v + "'"
+            return dtm
+        raise "lumen_dataframe: cannot cast " + t + " to datetime"
+    if dt == "duration":
+        if t == "i64":
+            return v
+        if t == "f64":
+            return int(v)
+        raise "lumen_dataframe: cannot cast " + t + " to duration"
+    return str(v)
+
+# --- Equality, Total Ordering & Unambiguous Hash Keying ---
+
+pub fn val_eq(a, b) -> bool:
+    if a == nil and b == nil:
+        return true
+    if a == nil or b == nil:
+        return false
+    let ta = type(a)
+    let tb = type(b)
+    if (ta == "i64" or ta == "f64") and (tb == "i64" or tb == "f64"):
+        let fa = float(a)
+        let fb = float(b)
+        if fa != fa and fb != fb:
+            return true
+        return fa == fb
+    if ta != tb:
+        return false
+    if ta == "list":
+        return list_eq(a, b)
+    if ta == "map":
+        let ka = a.keys()
+        let kb = b.keys()
+        if len(ka) != len(kb):
+            return false
+        for k in ka:
+            if not b.has(k):
+                return false
+            if not val_eq(a[k], b[k]):
+                return false
+        return true
+    return a == b
+
+pub fn val_cmp(a, b) -> i64:
+    if a == nil and b == nil:
+        return 0
+    if a == nil:
+        return -1
+    if b == nil:
+        return 1
+    let ta = type(a)
+    let tb = type(b)
+    if (ta == "i64" or ta == "f64") and (tb == "i64" or tb == "f64"):
+        let fa = float(a)
+        let fb = float(b)
+        let na = fa != fa
+        let nb = fb != fb
+        if na and nb:
+            return 0
+        if na:
+            return 1
+        if nb:
+            return -1
+        if fa < fb:
+            return -1
+        if fa > fb:
+            return 1
+        return 0
+    if ta == "bool" and tb == "bool":
+        if a == b:
+            return 0
+        if not a and b:
+            return -1
+        return 1
+    if ta == "str" and tb == "str":
+        if a < b:
+            return -1
+        if a > b:
+            return 1
+        return 0
+    let sa = str(a)
+    let sb = str(b)
+    if sa < sb:
+        return -1
+    if sa > sb:
+        return 1
+    return 0
+
+pub fn hash_key(v, dt: str) -> str:
+    if v == nil:
+        return "N"
+    let t = type(v)
+    if t == "f64":
+        if v != v:
+            return "D"
+        let x = v
+        if x == 0.0:
+            x = 0.0
+        return "F:" + str(x)
+    if t == "i64":
+        if dt == "f64":
+            let fx = float(v)
+            if fx == 0.0:
+                fx = 0.0
+            return "F:" + str(fx)
+        return "I:" + str(v)
+    if t == "bool":
+        if v:
+            return "B:1"
+        return "B:0"
+    if t == "str":
+        return "S:" + v
+    return "O:" + str(v)
+
+pub fn join_hash_key(v, nulls_equal: bool) -> str:
+    if v == nil:
+        if nulls_equal:
+            return "N"
+        return ""
+    let t = type(v)
+    if t == "i64" or t == "f64":
+        let f = float(v)
+        if f != f:
+            if nulls_equal:
+                return "D"
+            return ""
+        if f == 0.0:
+            f = 0.0
+        return "NUM:" + str(f)
+    if t == "bool":
+        if v:
+            return "B:1"
+        return "B:0"
+    if t == "str":
+        return "S:" + v
+    return "O:" + str(v)
+
+pub fn format_float(x: f64, precision: i64 = 4) -> str:
+    if x != x:
+        return "NaN"
+    let inf = math.inf()
+    if x == inf:
+        return "inf"
+    if x == -inf:
+        return "-inf"
+    if x == 0.0:
+        return "0.0"
+    let neg = x < 0.0
+    let ax = x
+    if neg:
+        ax = -ax
+    if ax >= 1e9 or ax < 1e-4:
+        let s = str(x)
+        return s
+    let mult = 1.0
+    let p = 0
+    while p < precision:
+        mult = mult * 10.0
+        p = p + 1
+    let scaled = int(ax * mult + 0.5)
+    let int_part = int(scaled / int(mult))
+    let frac_part = scaled - int_part * int(mult)
+    let prefix = ""
+    if neg:
+        prefix = "-"
+    if precision <= 0:
+        return prefix + str(int_part)
+    let fs = calendar.pad_int(frac_part, precision)
+    let trim_end = len(fs)
+    while trim_end > 1 and fs[trim_end - 1] == "0":
+        trim_end = trim_end - 1
+    return prefix + str(int_part) + "." + fs[0:trim_end]
+
+pub fn format_cell(v, dt: str, precision: i64 = 4) -> str:
+    if v == nil:
+        return "null"
+    if dt == "f64":
+        return format_float(float(v), precision)
+    if dt == "date":
+        return calendar.format_date_days(int(v))
+    if dt == "datetime":
+        return calendar.format_datetime_ms(int(v))
+    if dt == "duration":
+        return calendar.format_duration_ms(int(v))
+    if dt == "bool":
+        if v:
+            return "true"
+        return "false"
+    return str(v)
+
+pub fn unique_str_list(xs: list) -> list:
+    let seen = {}
+    let out = []
+    for x in xs:
+        if not seen.has(x):
+            seen[x] = true
+            out.push(x)
+    return out
+
+pub fn contains_str(xs: list, target: str) -> bool:
+    for x in xs:
+        if x == target:
+            return true
+    return false
+
+pub fn index_of_str(xs: list, target: str) -> i64:
+    let i = 0
+    while i < len(xs):
+        if xs[i] == target:
+            return i
+        i = i + 1
+    return -1
+
+pub fn str_replace_literal(s: str, old: str, repl: str) -> str:
+    if len(old) == 0:
+        return s
+    let out = ""
+    let i = 0
+    let ol = len(old)
+    let sl = len(s)
+    while i <= sl - ol:
+        if s[i:i + ol] == old:
+            out = out + repl
+            i = i + ol
+        else:
+            out = out + s[i]
+            i = i + 1
+    if i < sl:
+        out = out + s[i:sl]
+    return out
+
+# --- Calendar re-exports ---
+pub fn is_leap_year(y: i64) -> bool = calendar.is_leap_year(y)
+pub fn days_in_month(y: i64, m: i64) -> i64 = calendar.days_in_month(y, m)
+pub fn floor_div_i64(a: i64, b: i64) -> i64 = calendar.floor_div_i64(a, b)
+pub fn floor_mod_i64(a: i64, b: i64) -> i64 = calendar.floor_mod_i64(a, b)
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 = calendar.days_from_civil(y, m, d)
+pub fn civil_from_days(z: i64) -> map = calendar.civil_from_days(z)
+pub fn weekday_mon0_from_days(days: i64) -> i64 = calendar.weekday_mon0_from_days(days)
+pub fn day_of_year(y: i64, m: i64, d: i64) -> i64 = calendar.day_of_year(y, m, d)
+pub fn iso_week_from_days(days: i64) -> map = calendar.iso_week_from_days(days)
+pub fn pad_int(n: i64, width: i64) -> str = calendar.pad_int(n, width)
+pub fn format_date_days(days: i64) -> str = calendar.format_date_days(days)
+pub fn decompose_datetime_ms(ms: i64) -> map = calendar.decompose_datetime_ms(ms)
+pub fn format_datetime_ms(ms: i64) -> str = calendar.format_datetime_ms(ms)
+pub fn format_duration_ms(ms: i64) -> str = calendar.format_duration_ms(ms)
+pub fn is_all_digits(s: str) -> bool = calendar.is_all_digits(s)
+pub fn parse_digits_int(s: str) -> i64 = calendar.parse_digits_int(s)
+pub fn parse_date_str_opt(raw: str) = calendar.parse_date_str_opt(raw)
+pub fn parse_datetime_str_opt(raw: str) = calendar.parse_datetime_str_opt(raw)

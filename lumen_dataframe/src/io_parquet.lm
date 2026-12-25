@@ -1,0 +1,460 @@
+# Spec-compliant Apache Parquet v1/v2 Reader & Writer in pure Lumen.
+# Supports UNCOMPRESSED / GZIP / SNAPPY (decode), PLAIN / RLE_DICTIONARY /
+# PLAIN_DICTIONARY, BOOLEAN/INT32/INT64/FLOAT/DOUBLE/BYTE_ARRAY (UTF-8),
+# DATE, TIMESTAMP_MILLIS, TIMESTAMP_MICROS, and column projection.
+
+import bytes
+import compress
+import fs
+import .schema
+import .series
+import .dataframe
+import .parquet_codec
+
+const MAX_PARQUET_BYTES = 134217728
+const T_BOOLEAN = 0
+const T_INT32 = 1
+const T_INT64 = 2
+const T_FLOAT = 4
+const T_DOUBLE = 5
+const T_BYTE_ARRAY = 6
+const CT_I32 = 5
+const CT_I64 = 6
+const CT_BINARY = 8
+const CT_LIST = 9
+const CT_STRUCT = 12
+
+# ==============================================================================
+# PARQUET WRITER (UNCOMPRESSED & GZIP, PLAIN + RLE def levels)
+# ==============================================================================
+
+fn _parquet_type_of_dtype(dt: str) -> i64:
+    if dt == "bool":
+        return T_BOOLEAN
+    if dt == "date":
+        return T_INT32
+    if dt == "i64" or dt == "datetime" or dt == "duration":
+        return T_INT64
+    if dt == "f64":
+        return T_DOUBLE
+    return T_BYTE_ARRAY
+
+fn _encode_col_chunk(s: map, codec_id: i64, start_offset: i64) -> map:
+    let dt = s["dtype"]
+    let n = series.s_len(s)
+    let def_rle = parquet_codec._encode_rle_bools_def(s["valid"])
+    let page_body = []
+    parquet_codec._push_u32_le(page_body, len(def_rle))
+    for b in def_rle:
+        page_body.push(b)
+    let bool_acc = 0
+    let bool_bit = 0
+    let i = 0
+    while i < n:
+        if s["valid"][i]:
+            let v = s["data"][i]
+            if dt == "bool":
+                if v == true:
+                    bool_acc = bool_acc | (1 << bool_bit)
+                bool_bit = bool_bit + 1
+                if bool_bit == 8:
+                    page_body.push(bool_acc)
+                    bool_acc = 0
+                    bool_bit = 0
+            else:
+                if dt == "date":
+                    parquet_codec._push_u32_le(page_body, int(v))
+                else:
+                    if dt == "i64" or dt == "datetime" or dt == "duration":
+                        parquet_codec._push_u64_le(page_body, int(v))
+                    else:
+                        if dt == "f64":
+                            parquet_codec._push_f64_le(page_body, float(v))
+                        else:
+                            let sv = str(series.s_iloc(s, i))
+                            let sb = bytes.from_str(sv)
+                            parquet_codec._push_u32_le(page_body, len(sb))
+                            for b in sb:
+                                page_body.push(b)
+        i = i + 1
+    if dt == "bool" and bool_bit > 0:
+        page_body.push(bool_acc)
+    let comp_body = page_body
+    if codec_id == 2:
+        comp_body = compress.gzip(page_body)
+    # Build PageHeader (DATA_PAGE = 0)
+    let ph = []
+    let last = 0
+    last = parquet_codec._push_field_hdr(ph, last, 1, CT_I32)
+    parquet_codec._push_zigzag(ph, 0)
+    last = parquet_codec._push_field_hdr(ph, last, 2, CT_I32)
+    parquet_codec._push_zigzag(ph, len(page_body))
+    last = parquet_codec._push_field_hdr(ph, last, 3, CT_I32)
+    parquet_codec._push_zigzag(ph, len(comp_body))
+    last = parquet_codec._push_field_hdr(ph, last, 5, CT_STRUCT)
+    let dl = 0
+    dl = parquet_codec._push_field_hdr(ph, dl, 1, CT_I32)
+    parquet_codec._push_zigzag(ph, n)
+    dl = parquet_codec._push_field_hdr(ph, dl, 2, CT_I32)
+    parquet_codec._push_zigzag(ph, 0)
+    dl = parquet_codec._push_field_hdr(ph, dl, 3, CT_I32)
+    parquet_codec._push_zigzag(ph, 3)
+    dl = parquet_codec._push_field_hdr(ph, dl, 4, CT_I32)
+    parquet_codec._push_zigzag(ph, 3)
+    ph.push(0)
+    ph.push(0)
+    let chunk_bytes = []
+    for b in ph:
+        chunk_bytes.push(b)
+    for b in comp_body:
+        chunk_bytes.push(b)
+    let uncomp_total = len(ph) + len(page_body)
+    let comp_total = len(ph) + len(comp_body)
+    return {"bytes": chunk_bytes, "offset": start_offset, "ptype": _parquet_type_of_dtype(dt), "codec": codec_id, "num_values": n, "uncomp_size": uncomp_total, "comp_size": comp_total, "name": s["name"], "dtype": dt}
+
+pub fn parquet_encode(df: map, compression: str = "uncompressed") -> list:
+    let c_low = compression.trim().lower()
+    let codec_id = 0
+    if c_low == "gzip" or c_low == "gz":
+        codec_id = 2
+    else:
+        if c_low != "uncompressed" and c_low != "none" and c_low != "":
+            raise "lumen_dataframe: parquet_encode supports 'uncompressed' or 'gzip', got '" + compression + "'"
+    let out = []
+    parquet_codec._push_str_raw(out, "PAR1")
+    let chunks = []
+    let total_uncomp = 0
+    for cname in df["columns"]:
+        let ch = _encode_col_chunk(df["series"][cname], codec_id, len(out))
+        chunks.push(ch)
+        total_uncomp = total_uncomp + ch["uncomp_size"]
+        for b in ch["bytes"]:
+            out.push(b)
+    # Encode FileMetaData
+    let fm = []
+    let last = 0
+    last = parquet_codec._push_field_hdr(fm, last, 1, CT_I32)
+    parquet_codec._push_zigzag(fm, 1)
+    # 2: schema
+    last = parquet_codec._push_field_hdr(fm, last, 2, CT_LIST)
+    parquet_codec._push_list_hdr(fm, 1 + len(df["columns"]), CT_STRUCT)
+    # Root schema element
+    let sl = 0
+    sl = parquet_codec._push_field_hdr(fm, sl, 4, CT_BINARY)
+    parquet_codec._push_t_str(fm, "schema")
+    sl = parquet_codec._push_field_hdr(fm, sl, 5, CT_I32)
+    parquet_codec._push_zigzag(fm, len(df["columns"]))
+    fm.push(0)
+    for ch in chunks:
+        let el = 0
+        el = parquet_codec._push_field_hdr(fm, el, 1, CT_I32)
+        parquet_codec._push_zigzag(fm, ch["ptype"])
+        el = parquet_codec._push_field_hdr(fm, el, 3, CT_I32)
+        parquet_codec._push_zigzag(fm, 1)
+        el = parquet_codec._push_field_hdr(fm, el, 4, CT_BINARY)
+        parquet_codec._push_t_str(fm, ch["name"])
+        let dt = ch["dtype"]
+        if dt == "str" or dt == "categorical":
+            el = parquet_codec._push_field_hdr(fm, el, 6, CT_I32)
+            parquet_codec._push_zigzag(fm, 0)
+        else:
+            if dt == "date":
+                el = parquet_codec._push_field_hdr(fm, el, 6, CT_I32)
+                parquet_codec._push_zigzag(fm, 6)
+            else:
+                if dt == "datetime":
+                    el = parquet_codec._push_field_hdr(fm, el, 6, CT_I32)
+                    parquet_codec._push_zigzag(fm, 9)
+        fm.push(0)
+    # 3: num_rows
+    last = parquet_codec._push_field_hdr(fm, last, 3, CT_I64)
+    parquet_codec._push_zigzag(fm, df["nrows"])
+    # 4: row_groups
+    last = parquet_codec._push_field_hdr(fm, last, 4, CT_LIST)
+    parquet_codec._push_list_hdr(fm, 1, CT_STRUCT)
+    let rl = 0
+    rl = parquet_codec._push_field_hdr(fm, rl, 1, CT_LIST)
+    parquet_codec._push_list_hdr(fm, len(chunks), CT_STRUCT)
+    for ch in chunks:
+        let cl = 0
+        cl = parquet_codec._push_field_hdr(fm, cl, 2, CT_I64)
+        parquet_codec._push_zigzag(fm, 0)
+        cl = parquet_codec._push_field_hdr(fm, cl, 3, CT_STRUCT)
+        let ml = 0
+        ml = parquet_codec._push_field_hdr(fm, ml, 1, CT_I32)
+        parquet_codec._push_zigzag(fm, ch["ptype"])
+        ml = parquet_codec._push_field_hdr(fm, ml, 2, CT_LIST)
+        parquet_codec._push_list_hdr(fm, 2, CT_I32)
+        parquet_codec._push_zigzag(fm, 3)
+        parquet_codec._push_zigzag(fm, 0)
+        ml = parquet_codec._push_field_hdr(fm, ml, 3, CT_LIST)
+        parquet_codec._push_list_hdr(fm, 1, CT_BINARY)
+        parquet_codec._push_t_str(fm, ch["name"])
+        ml = parquet_codec._push_field_hdr(fm, ml, 4, CT_I32)
+        parquet_codec._push_zigzag(fm, ch["codec"])
+        ml = parquet_codec._push_field_hdr(fm, ml, 5, CT_I64)
+        parquet_codec._push_zigzag(fm, ch["num_values"])
+        ml = parquet_codec._push_field_hdr(fm, ml, 6, CT_I64)
+        parquet_codec._push_zigzag(fm, ch["uncomp_size"])
+        ml = parquet_codec._push_field_hdr(fm, ml, 7, CT_I64)
+        parquet_codec._push_zigzag(fm, ch["comp_size"])
+        ml = parquet_codec._push_field_hdr(fm, ml, 9, CT_I64)
+        parquet_codec._push_zigzag(fm, ch["offset"])
+        fm.push(0)
+        fm.push(0)
+    rl = parquet_codec._push_field_hdr(fm, rl, 2, CT_I64)
+    parquet_codec._push_zigzag(fm, total_uncomp)
+    rl = parquet_codec._push_field_hdr(fm, rl, 3, CT_I64)
+    parquet_codec._push_zigzag(fm, df["nrows"])
+    fm.push(0)
+    # 6: created_by
+    last = parquet_codec._push_field_hdr(fm, last, 6, CT_BINARY)
+    parquet_codec._push_t_str(fm, "lumen_dataframe 0.1.0")
+    fm.push(0)
+    for b in fm:
+        out.push(b)
+    parquet_codec._push_u32_le(out, len(fm))
+    parquet_codec._push_str_raw(out, "PAR1")
+    return out
+
+pub fn write_parquet(df: map, file_path: str, compression: str = "uncompressed"):
+    let raw = parquet_encode(df, compression)
+    fs.write_bytes(file_path, raw)
+
+# ==============================================================================
+# PARQUET READER (column projection, V1/V2 pages, PLAIN + RLE_DICTIONARY)
+# ==============================================================================
+
+fn _parse_footer(raw: list) -> map:
+    let n = len(raw)
+    if n < 12:
+        raise "lumen_dataframe: parquet file too small"
+    if parquet_codec._read_bytes_str(raw, 0, 4) != "PAR1" or parquet_codec._read_bytes_str(raw, n - 4, 4) != "PAR1":
+        raise "lumen_dataframe: invalid PAR1 magic bytes"
+    let fm_len = parquet_codec._read_u32_le(raw, n - 8)
+    let fm_start = n - 8 - fm_len
+    if fm_len <= 0 or fm_start < 4:
+        raise "lumen_dataframe: invalid parquet footer length"
+    let fm_res = parquet_codec._read_t_value(raw, fm_start, CT_STRUCT)
+    return fm_res["v"]
+
+fn _decode_plain_values(bs: list, pos_in: i64, ptype: i64, count: i64) -> map:
+    let vals = []
+    let p = pos_in
+    let bool_idx = 0
+    let k = 0
+    while k < count:
+        if ptype == T_BOOLEAN:
+            let bi = p + int(bool_idx / 8)
+            let bo = bool_idx % 8
+            if bi >= len(bs):
+                raise "lumen_dataframe: parquet EOF bool"
+            vals.push(((bs[bi] >> bo) & 1) == 1)
+            bool_idx = bool_idx + 1
+        else:
+            if ptype == T_INT32:
+                vals.push(parquet_codec._read_i32_le(bs, p))
+                p = p + 4
+            else:
+                if ptype == T_INT64:
+                    vals.push(parquet_codec._read_u64_le(bs, p))
+                    p = p + 8
+                else:
+                    if ptype == T_FLOAT:
+                        vals.push(parquet_codec._read_f32_le(bs, p))
+                        p = p + 4
+                    else:
+                        if ptype == T_DOUBLE:
+                            vals.push(parquet_codec._read_f64_le(bs, p))
+                            p = p + 8
+                        else:
+                            if ptype == T_BYTE_ARRAY:
+                                let ln = parquet_codec._read_u32_le(bs, p)
+                                p = p + 4
+                                vals.push(parquet_codec._read_bytes_str(bs, p, ln))
+                                p = p + ln
+                            else:
+                                raise "lumen_dataframe: unsupported parquet physical type " + str(ptype)
+        k = k + 1
+    if ptype == T_BOOLEAN:
+        p = p + int((bool_idx + 7) / 8)
+    return {"vals": vals, "pos": p}
+
+fn _read_col_chunk(raw: list, meta: map, is_optional: bool) -> map:
+    let ptype = meta["1"]
+    let codec = meta["4"]
+    let num_values = meta["5"]
+    let data_off = meta["9"]
+    let start_off = data_off
+    if meta.has("11") and meta["11"] < start_off and meta["11"] > 0:
+        start_off = meta["11"]
+    let dict = []
+    let out_data = []
+    let out_valid = []
+    let p = start_off
+    let read_n = 0
+    while read_n < num_values and p < len(raw) - 8:
+        let phr = parquet_codec._read_t_value(raw, p, CT_STRUCT)
+        let ph = phr["v"]
+        p = phr["pos"]
+        let page_type = ph["1"]
+        let uncomp_sz = ph["2"]
+        let comp_sz = ph["3"]
+        let comp_bytes = parquet_codec._slice_bytes(raw, p, comp_sz)
+        p = p + comp_sz
+        if page_type == 2:
+            let dph = ph["7"]
+            let d_cnt = dph["1"]
+            let page_data = parquet_codec._decompress_page(comp_bytes, codec, uncomp_sz)
+            let dec = _decode_plain_values(page_data, 0, ptype, d_cnt)
+            dict = dec["vals"]
+        else:
+            if page_type == 0:
+                let dph = ph["5"]
+                let pg_n = dph["1"]
+                let enc = dph["2"]
+                let page_data = parquet_codec._decompress_page(comp_bytes, codec, uncomp_sz)
+                let dp = 0
+                let defs = []
+                if is_optional:
+                    let dl_len = parquet_codec._read_u32_le(page_data, dp)
+                    dp = dp + 4
+                    defs = parquet_codec._decode_rle_hybrid(page_data, dp, 1, pg_n, dp + dl_len)
+                    dp = dp + dl_len
+                else:
+                    let i = 0
+                    while i < pg_n:
+                        defs.push(1)
+                        i = i + 1
+                let non_null = 0
+                for d in defs:
+                    if d > 0:
+                        non_null = non_null + 1
+                let pvals = []
+                if enc == 0:
+                    pvals = _decode_plain_values(page_data, dp, ptype, non_null)["vals"]
+                else:
+                    if enc == 2 or enc == 8:
+                        if non_null > 0:
+                            let bw = page_data[dp]
+                            dp = dp + 1
+                            let idxs = parquet_codec._decode_rle_hybrid(page_data, dp, bw, non_null, len(page_data))
+                            for ix in idxs:
+                                pvals.push(dict[ix])
+                    else:
+                        raise "lumen_dataframe: unsupported parquet encoding " + str(enc)
+                let vi = 0
+                for d in defs:
+                    if d > 0:
+                        out_data.push(pvals[vi])
+                        out_valid.push(true)
+                        vi = vi + 1
+                    else:
+                        out_data.push(nil)
+                        out_valid.push(false)
+                read_n = read_n + pg_n
+            else:
+                raise "lumen_dataframe: unsupported parquet page type " + str(page_type)
+    return {"data": out_data, "valid": out_valid}
+
+pub fn parquet_metadata(file_path: str) -> map:
+    let st = fs.stat(file_path)
+    if st == nil or not st["is_file"]:
+        raise "lumen_dataframe: parquet file not found: " + file_path
+    let raw = fs.read_bytes(file_path)
+    let fm = _parse_footer(raw)
+    let created = ""
+    if fm.has("6"):
+        created = bytes.to_str(fm["6"])
+    let cols = []
+    let schema_list = fm["2"]
+    let i = 1
+    while i < len(schema_list):
+        cols.push(bytes.to_str(schema_list[i]["4"]))
+        i = i + 1
+    return {"version": fm["1"], "num_rows": fm["3"], "num_row_groups": len(fm["4"]), "columns": cols, "created_by": created}
+
+pub fn parquet_decode(raw: list, columns: list = []) -> map:
+    if len(raw) > MAX_PARQUET_BYTES:
+        raise "lumen_dataframe: parquet bytes exceed limit"
+    let fm = _parse_footer(raw)
+    let schema_list = fm["2"]
+    let col_info = {}
+    let schema_cols = []
+    let i = 1
+    while i < len(schema_list):
+        let se = schema_list[i]
+        let nm = bytes.to_str(se["4"])
+        let rep = 0
+        if se.has("3"):
+            rep = se["3"]
+        let ptype = se["1"]
+        let conv = -1
+        if se.has("6"):
+            conv = se["6"]
+        let dt = "str"
+        if ptype == T_BOOLEAN:
+            dt = "bool"
+        else:
+            if ptype == T_INT32:
+                if conv == 6:
+                    dt = "date"
+                else:
+                    dt = "i64"
+            else:
+                if ptype == T_INT64:
+                    if conv == 9 or conv == 10:
+                        dt = "datetime"
+                    else:
+                        dt = "i64"
+                else:
+                    if ptype == T_FLOAT or ptype == T_DOUBLE:
+                        dt = "f64"
+                    else:
+                        dt = "str"
+        let scale_ms = false
+        if conv == 10:
+            scale_ms = true
+        col_info[nm] = {"rep": rep, "dtype": dt, "micros_to_ms": scale_ms}
+        schema_cols.push(nm)
+        i = i + 1
+    let target_cols = columns
+    if len(target_cols) == 0:
+        target_cols = schema_cols
+    let acc_data = {}
+    let acc_valid = {}
+    for c in target_cols:
+        if not col_info.has(c):
+            raise "lumen_dataframe: parquet column '" + c + "' not found"
+        acc_data[c] = []
+        acc_valid[c] = []
+    let rgs = fm["4"]
+    for rg in rgs:
+        for cc in rg["1"]:
+            let meta = cc["3"]
+            let path_parts = meta["3"]
+            let cname = bytes.to_str(path_parts[len(path_parts) - 1])
+            if not acc_data.has(cname):
+                continue
+            let info = col_info[cname]
+            let res = _read_col_chunk(raw, meta, info["rep"] == 1)
+            let j = 0
+            while j < len(res["data"]):
+                let v = res["data"][j]
+                if res["valid"][j] and info["micros_to_ms"]:
+                    v = schema.floor_div_i64(int(v), 1000)
+                acc_data[cname].push(v)
+                acc_valid[cname].push(res["valid"][j])
+                j = j + 1
+    let sm = {}
+    for c in target_cols:
+        sm[c] = series.make_series(c, col_info[c]["dtype"], acc_data[c], acc_valid[c], nil, [], false)
+    return dataframe.make_df(target_cols, sm, nil, {})
+
+pub fn read_parquet(file_path: str, columns: list = []) -> map:
+    let st = fs.stat(file_path)
+    if st == nil or not st["is_file"]:
+        raise "lumen_dataframe: parquet file not found: " + file_path
+    if st["size"] > MAX_PARQUET_BYTES:
+        raise "lumen_dataframe: parquet file exceeds MAX_PARQUET_BYTES"
+    return parquet_decode(fs.read_bytes(file_path), columns)

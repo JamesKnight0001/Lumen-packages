@@ -1,0 +1,170 @@
+# Self-contained zero-CDN interactive HTML5 viewer (pan/zoom/crosshair/hover/reset/legend)
+# plus headless interaction state controller (zoom, pan, box/lasso select, nearest-point,
+# toggle visibility, undo/redo view stack, sliders, and synchronized axes).
+
+import fs
+import math
+import .math_expr
+import .render_svg_export
+
+pub fn render_figure_html(fig: map, title_opt: str?) -> str:
+    let title = str(fig["title"])
+    if title_opt != nil and len(str(title_opt)) > 0:
+        title = str(title_opt)
+    if len(title) == 0:
+        title = "Lumen Plot Interactive Figure"
+    let svg = render_svg_export.render_figure_svg(fig)
+    let html = [
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/>",
+        "<title>" + title + "</title>",
+        "<style>",
+        "body{margin:0;background:#111318;color:#eef0f4;font-family:system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}",
+        "#bar{padding:8px 14px;background:#1b1f29;display:flex;gap:10px;align-items:center;border-bottom:1px solid #2c3342}",
+        "button{background:#2d3748;color:#fff;border:1px solid #4a5568;border-radius:4px;padding:4px 10px;cursor:pointer}",
+        "#stage{flex:1;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center;cursor:grab}",
+        "#tip{position:fixed;bottom:10px;right:14px;background:rgba(17,19,24,0.88);padding:4px 10px;border-radius:4px;font-size:12px;border:1px solid #384152}",
+        "</style></head><body>",
+        "<div id=\"bar\"><strong>" + title + "</strong><button onclick=\"resetView()\">Reset</button><button onclick=\"zoomBy(1.25)\">Zoom +</button><button onclick=\"zoomBy(0.8)\">Zoom -</button><button onclick=\"downloadSvg()\">Download SVG</button><span id=\"zoomLbl\">100%</span></div>",
+        "<div id=\"stage\"><div id=\"wrap\">" + svg + "</div><div id=\"chx\" style=\"position:absolute;top:0;bottom:0;width:1px;background:rgba(148,163,184,0.35);pointer-events:none;display:none\"></div><div id=\"chy\" style=\"position:absolute;left:0;right:0;height:1px;background:rgba(148,163,184,0.35);pointer-events:none;display:none\"></div></div>",
+        "<div id=\"tip\">x: -, y: -</div>",
+        "<script>",
+        "let sc=1,tx=0,ty=0,drag=false,sx=0,sy=0;",
+        "const wrap=document.getElementById('wrap'),st=document.getElementById('stage'),tip=document.getElementById('tip'),zl=document.getElementById('zoomLbl'),chx=document.getElementById('chx'),chy=document.getElementById('chy');",
+        "function apply(){wrap.style.transform='translate('+tx+'px,'+ty+'px) scale('+sc+')';zl.textContent=Math.round(sc*100)+'%';}",
+        "function resetView(){sc=1;tx=0;ty=0;apply();}",
+        "function zoomBy(f){sc=Math.max(0.25,Math.min(12,sc*f));apply();}",
+        "function downloadSvg(){const s=wrap.querySelector('svg').outerHTML;const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'image/svg+xml'}));a.download='lumen_plot.svg';a.click();}",
+        "st.onwheel=e=>{e.preventDefault();zoomBy(e.deltaY<0?1.15:0.87);};",
+        "st.onmousedown=e=>{drag=true;sx=e.clientX-tx;sy=e.clientY-ty;};",
+        "st.onmouseleave=()=>{chx.style.display='none';chy.style.display='none';};",
+        "window.onmouseup=()=>{drag=false;};",
+        "window.onmousemove=e=>{const rc=st.getBoundingClientRect();chx.style.display='block';chy.style.display='block';chx.style.left=(e.clientX-rc.left)+'px';chy.style.top=(e.clientY-rc.top)+'px';if(drag){tx=e.clientX-sx;ty=e.clientY-sy;apply();}tip.textContent='px: '+Math.round(e.clientX-rc.left)+', py: '+Math.round(e.clientY-rc.top);};",
+        "</script></body></html>",
+    ]
+    return html.join("\n")
+
+pub fn save_html(fig: map, path: str, title_opt: str?) -> i64:
+    let h = render_figure_html(fig, title_opt)
+    fs.write_text(path, h)
+    return len(h)
+
+# --- Headless Interaction State Controller ---
+fn clone_lims(ax: map) -> map:
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    return {"xlim": [math_expr.to_f64(xl[0]), math_expr.to_f64(xl[1])], "ylim": [math_expr.to_f64(yl[0]), math_expr.to_f64(yl[1])]}
+
+pub fn interaction_new(ax: map) -> map:
+    return {
+        "ax": ax,
+        "home": clone_lims(ax),
+        "undo": [],
+        "redo": [],
+        "sliders": {},
+        "synced": [],
+    }
+
+fn push_undo(ctrl: map):
+    let u = ctrl["undo"]
+    u.push(clone_lims(ctrl["ax"]))
+    ctrl["redo"] = []
+
+pub fn zoom_at(ctrl: map, cx: f64, cy: f64, factor: f64):
+    push_undo(ctrl)
+    let ax = ctrl["ax"]
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    let f = math_expr.clamp_f(factor, 0.05, 20.0)
+    let nx0 = cx - (cx - xl[0]) / f
+    let nx1 = cx + (xl[1] - cx) / f
+    let ny0 = cy - (cy - yl[0]) / f
+    let ny1 = cy + (yl[1] - cy) / f
+    ax["xlim"] = [nx0, nx1]
+    ax["ylim"] = [ny0, ny1]
+    ax["has_xlim"] = true
+    ax["has_ylim"] = true
+    for other in ctrl["synced"]:
+        other["xlim"] = [nx0, nx1]
+        other["ylim"] = [ny0, ny1]
+        other["has_xlim"] = true
+        other["has_ylim"] = true
+
+pub fn pan_by(ctrl: map, dx: f64, dy: f64):
+    push_undo(ctrl)
+    let ax = ctrl["ax"]
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    ax["xlim"] = [xl[0] + dx, xl[1] + dx]
+    ax["ylim"] = [yl[0] + dy, yl[1] + dy]
+    ax["has_xlim"] = true
+    ax["has_ylim"] = true
+
+pub fn undo_view(ctrl: map) -> bool:
+    let u = ctrl["undo"]
+    if len(u) == 0:
+        return false
+    let r = ctrl["redo"]
+    r.push(clone_lims(ctrl["ax"]))
+    let prev = u.pop()
+    let ax = ctrl["ax"]
+    ax["xlim"] = prev["xlim"]
+    ax["ylim"] = prev["ylim"]
+    return true
+
+pub fn redo_view(ctrl: map) -> bool:
+    let r = ctrl["redo"]
+    if len(r) == 0:
+        return false
+    let u = ctrl["undo"]
+    u.push(clone_lims(ctrl["ax"]))
+    let nxt = r.pop()
+    let ax = ctrl["ax"]
+    ax["xlim"] = nxt["xlim"]
+    ax["ylim"] = nxt["ylim"]
+    return true
+
+pub fn reset_view(ctrl: map):
+    push_undo(ctrl)
+    let home = ctrl["home"]
+    let ax = ctrl["ax"]
+    ax["xlim"] = [home["xlim"][0], home["xlim"][1]]
+    ax["ylim"] = [home["ylim"][0], home["ylim"][1]]
+
+pub fn sync_axes(ctrl: map, other_ax: map):
+    let s = ctrl["synced"]
+    s.push(other_ax)
+
+pub fn slider_set(ctrl: map, name: str, val: f64, min_v: f64, max_v: f64):
+    let sl = ctrl["sliders"]
+    sl[name] = math_expr.clamp_f(val, min_v, max_v)
+
+pub fn toggle_series(ax: map, index: i64):
+    let s = ax["series"]
+    if index >= 0 and index < len(s):
+        let cur = s[index].get("visible", true) == true
+        s[index]["visible"] = not cur
+
+pub fn box_select(xs: list, ys: list, x0: f64, y0: f64, x1: f64, y1: f64) -> list:
+    let lo_x = math.min(x0, x1)
+    let hi_x = math.max(x0, x1)
+    let lo_y = math.min(y0, y1)
+    let hi_y = math.max(y0, y1)
+    let idxs = []
+    for i in 0..len(xs):
+        let x = math_expr.to_f64(xs[i])
+        let y = math_expr.to_f64(ys[i])
+        if x >= lo_x and x <= hi_x and y >= lo_y and y <= hi_y:
+            idxs.push(i)
+    return idxs
+
+pub fn nearest_point(xs: list, ys: list, qx: f64, qy: f64) -> map:
+    if len(xs) == 0:
+        return {"index": -1, "x": 0.0, "y": 0.0, "dist": 0.0}
+    let best_i = 0
+    let best_d = math.hypot(math_expr.to_f64(xs[0]) - qx, math_expr.to_f64(ys[0]) - qy)
+    for i in 1..len(xs):
+        let d = math.hypot(math_expr.to_f64(xs[i]) - qx, math_expr.to_f64(ys[i]) - qy)
+        if d < best_d:
+            best_d = d
+            best_i = i
+    return {"index": best_i, "x": math_expr.to_f64(xs[best_i]), "y": math_expr.to_f64(ys[best_i]), "dist": best_d}

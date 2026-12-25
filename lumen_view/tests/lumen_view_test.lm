@@ -1,0 +1,88 @@
+import math
+import imgui as ig
+import lumen_image as li
+import lumen_plot as lp
+import lumen_view as lv
+
+@test
+fn test_viewport_fit_zoom_pan_and_coords():
+    let st = lv.view_state_new("Unit Test", "image", false, 1)
+    let r_fit = lv.compute_image_rect(0.0, 0.0, 800.0, 600.0, 400, 200, st)
+    assert(r_fit["scale"] > 1.8 and r_fit["scale"] < 2.0)
+    assert(r_fit["x0"] >= 11.0 and r_fit["x1"] <= 789.0)
+
+    let hit = lv.screen_to_image_px(r_fit, 400, 200, 400.0, 300.0)
+    assert(hit["inside"] == true)
+    assert(hit["px"] == 200 and hit["py"] == 100)
+
+    let miss = lv.screen_to_image_px(r_fit, 400, 200, 2.0, 2.0)
+    assert(miss["inside"] == false)
+
+    let fig = lp.figure_new(400, 300, lp.theme_light())
+    let ax = lp.add_subplot(fig, 1, 1, 1)
+    lp.set_xlim(ax, 0.0, 10.0)
+    lp.set_ylim(ax, -5.0, 5.0)
+    let ar = ax["rect"]
+    let cx = ar[0] + ar[2] * 0.5
+    let cy = ar[1] + ar[3] * 0.5
+    let pr = {"x0": 0.0, "y0": 0.0, "x1": 400.0, "y1": 300.0, "scale": 1.0}
+    let pc = lv.screen_to_plot_coords(pr, fig, cx, cy)
+    assert(pc["inside"] == true)
+    assert(math.abs(pc["x"] - 5.0) < 0.05)
+    assert(math.abs(pc["y"] - 0.0) < 0.05)
+
+@test
+fn test_headless_image_and_plot_viewer_rendering():
+    let img = li.img_gradient_linear(64, 48, [20, 120, 240, 255], [240, 80, 40, 180], true)
+    let v_img = lv.render_viewer_headless(img, {"width": 640, "height": 420, "mouse_pos": [320.0, 220.0], "nearest": true})
+    assert(v_img["mode"] == "image")
+    assert(v_img["draw_data"]["total_vtx"] > 100)
+    let found_tex_img = false
+    for dl in v_img["draw_data"]["cmd_lists"]:
+        for cmd in dl["cmds"]:
+            if cmd["tex_id"] == 1:
+                found_tex_img = true
+    assert(found_tex_img == true)
+    let png_i = ig.to_png(v_img["fb"])
+    assert(len(png_i) > 200)
+
+    let fig = lp.figure_new(240, 160, lp.theme_dark())
+    lp.set_figure_title(fig, "Test Wave")
+    let ax = lp.add_subplot(fig, 1, 1, 1)
+    lp.plot_func(ax, math.sin, -3.14, 3.14, 40, "sin(x)", nil, 2.0)
+    let v_plot = lv.render_viewer_headless(fig, {"width": 640, "height": 420, "mouse_pos": [320.0, 220.0], "item_count": 2})
+    assert(v_plot["mode"] == "plot")
+    assert(v_plot["draw_data"]["total_vtx"] > 100)
+    let found_tex_plot = false
+    for dl in v_plot["draw_data"]["cmd_lists"]:
+        for cmd in dl["cmds"]:
+            if cmd["tex_id"] == 1:
+                found_tex_plot = true
+    assert(found_tex_plot == true)
+    let bmp_p = ig.to_bmp(v_plot["fb"])
+    assert(len(bmp_p) == 640 * 420 * 3 + 54)
+
+@test
+fn test_hostile_and_error_inputs():
+    let caught = 0
+    try:
+        let _x = lv.render_viewer_headless({}, nil)
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = lv.render_viewer_headless({"width": 0, "height": 10, "pixels": []}, nil)
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = lv.render_viewer_headless({"width": 4, "height": 4, "pixels": [0, 1, 2]}, nil)
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = lv.render_viewer_headless({"width": 99999, "height": 10, "pixels": []}, nil)
+    catch _e:
+        caught = caught + 1
+    try:
+        let _x = lv.show_gallery([], nil)
+    catch _e:
+        caught = caught + 1
+    assert(caught == 5)

@@ -1,0 +1,247 @@
+# Proxy support: HTTP, HTTPS, SOCKS4/4a, SOCKS5/5h (RFC 1928 + RFC 1929 auth),
+# environment proxy resolution, no_proxy exclusion rules, HTTP CONNECT tunneling,
+# and health-aware proxy pools.
+
+import bytes
+import net
+import os
+import .url_util
+
+pub fn proxy_parse(raw_url: str) -> map:
+    let u = url_util.url_parse(raw_url)
+    let sc = u["scheme"]
+    if len(sc) == 0:
+        u = url_util.url_parse("http://" + raw_url)
+        sc = u["scheme"]
+    return {
+        "scheme": sc,
+        "host": u["host"],
+        "port": u["port"],
+        "user": u["user"],
+        "password": u["password"],
+        "url": url_util.url_build(u),
+    }
+
+pub fn proxy_basic_auth_header(proxy_cfg: map) -> str:
+    let user = str(proxy_cfg.get("user", ""))
+    if len(user) == 0:
+        return ""
+    let pwd = str(proxy_cfg.get("password", ""))
+    return "Basic " + bytes.b64_encode(bytes.from_str(user + ":" + pwd))
+
+fn env_str(k: str) -> str:
+    let v = os.getenv(k)
+    if v == nil:
+        return ""
+    return str(v).trim()
+
+pub fn proxy_from_env() -> map:
+    let http_p = env_str("HTTP_PROXY")
+    if len(http_p) == 0:
+        http_p = env_str("http_proxy")
+    let https_p = env_str("HTTPS_PROXY")
+    if len(https_p) == 0:
+        https_p = env_str("https_proxy")
+    let all_p = env_str("ALL_PROXY")
+    if len(all_p) == 0:
+        all_p = env_str("all_proxy")
+    let no_p = env_str("NO_PROXY")
+    if len(no_p) == 0:
+        no_p = env_str("no_proxy")
+    return {
+        "http": http_p,
+        "https": https_p,
+        "all": all_p,
+        "no_proxy": no_p,
+    }
+
+pub fn proxy_select(target_url: str, proxies_opt: map?):
+    if proxies_opt == nil:
+        return nil
+    let u = url_util.url_parse(target_url)
+    let no_p = str(proxies_opt.get("no_proxy", ""))
+    if url_util.host_matches_no_proxy(u["host"], no_p):
+        return nil
+    let sc = u["scheme"]
+    let chosen = ""
+    if proxies_opt.has(sc) and len(str(proxies_opt[sc])) > 0:
+        chosen = str(proxies_opt[sc])
+    elif proxies_opt.has("all") and len(str(proxies_opt["all"])) > 0:
+        chosen = str(proxies_opt["all"])
+    if len(chosen) == 0:
+        return nil
+    return proxy_parse(chosen)
+
+fn parse_ipv4_octets(ip: str):
+    let parts = ip.split(".")
+    if len(parts) != 4:
+        return nil
+    let out = []
+    for p in parts:
+        let v = int(p)
+        if v < 0 or v > 255:
+            return nil
+        out.push(v)
+    return out
+
+fn send_raw_bytes(sock: i64, data: list) -> i64:
+    return net.send(sock, bytes.to_str(data))
+
+fn recv_raw_bytes(sock: i64, max_len: i64) -> list:
+    let raw = net.recv(sock, max_len)
+    if raw == nil or len(raw) == 0:
+        return []
+    return bytes.from_str(raw)
+
+# --- SOCKS4 / SOCKS4a wire handshake ---
+pub fn socks4_connect(proxy_cfg: map, dest_host: str, dest_port: i64, timeout_ms: i64) -> i64:
+    let pip = net.resolve(str(proxy_cfg["host"]))
+    if pip == nil:
+        pip = str(proxy_cfg["host"])
+    let sock = net.connect(pip, int(proxy_cfg["port"]))
+    if sock < 0:
+        raise "lumen_requests: failed to connect to SOCKS4 proxy " + str(proxy_cfg["host"])
+    net.set_timeout(sock, timeout_ms)
+    let octets = parse_ipv4_octets(dest_host)
+    let use_4a = octets == nil
+    let pkt = [4, 1, (dest_port >> 8) & 255, dest_port & 255]
+    if use_4a:
+        pkt.push(0)
+        pkt.push(0)
+        pkt.push(0)
+        pkt.push(1)
+    else:
+        for o in octets:
+            pkt.push(o)
+    for b in bytes.from_str(str(proxy_cfg.get("user", ""))):
+        pkt.push(b)
+    pkt.push(0)
+    if use_4a:
+        for b in bytes.from_str(dest_host):
+            pkt.push(b)
+        pkt.push(0)
+    send_raw_bytes(sock, pkt)
+    let rep = recv_raw_bytes(sock, 8)
+    if len(rep) < 2 or rep[1] != 0x5A:
+        net.close(sock)
+        raise "lumen_requests: SOCKS4 CONNECT rejected"
+    return sock
+
+# --- SOCKS5 / SOCKS5h wire handshake (RFC 1928 + RFC 1929 user/pass) ---
+pub fn socks5_build_greeting(has_auth: bool) -> list:
+    if has_auth:
+        return [5, 2, 0, 2]
+    return [5, 1, 0]
+
+pub fn socks5_build_connect_req(dest_host: str, dest_port: i64) -> list:
+    let pkt = [5, 1, 0]
+    let octets = parse_ipv4_octets(dest_host)
+    if octets != nil:
+        pkt.push(1)
+        for o in octets:
+            pkt.push(o)
+    else:
+        let hb = bytes.from_str(dest_host)
+        pkt.push(3)
+        pkt.push(len(hb) & 255)
+        for b in hb:
+            pkt.push(b)
+    pkt.push((dest_port >> 8) & 255)
+    pkt.push(dest_port & 255)
+    return pkt
+
+pub fn socks5_connect(proxy_cfg: map, dest_host: str, dest_port: i64, timeout_ms: i64) -> i64:
+    let pip = net.resolve(str(proxy_cfg["host"]))
+    if pip == nil:
+        pip = str(proxy_cfg["host"])
+    let sock = net.connect(pip, int(proxy_cfg["port"]))
+    if sock < 0:
+        raise "lumen_requests: failed to connect to SOCKS5 proxy " + str(proxy_cfg["host"])
+    net.set_timeout(sock, timeout_ms)
+    let user = str(proxy_cfg.get("user", ""))
+    let pwd = str(proxy_cfg.get("password", ""))
+    let has_auth = len(user) > 0
+    send_raw_bytes(sock, socks5_build_greeting(has_auth))
+    let greet_rep = recv_raw_bytes(sock, 2)
+    if len(greet_rep) < 2 or greet_rep[0] != 5:
+        net.close(sock)
+        raise "lumen_requests: invalid SOCKS5 greeting reply"
+    let method = greet_rep[1]
+    if method == 2:
+        let ub = bytes.from_str(user)
+        let pb = bytes.from_str(pwd)
+        let ap = [1, len(ub) & 255]
+        for b in ub:
+            ap.push(b)
+        ap.push(len(pb) & 255)
+        for b in pb:
+            ap.push(b)
+        send_raw_bytes(sock, ap)
+        let arep = recv_raw_bytes(sock, 2)
+        if len(arep) < 2 or arep[1] != 0:
+            net.close(sock)
+            raise "lumen_requests: SOCKS5 authentication failed"
+    elif method != 0:
+        net.close(sock)
+        raise "lumen_requests: SOCKS5 proxy rejected auth methods"
+    send_raw_bytes(sock, socks5_build_connect_req(dest_host, dest_port))
+    let crep = recv_raw_bytes(sock, 262)
+    if len(crep) < 2 or crep[0] != 5 or crep[1] != 0:
+        net.close(sock)
+        raise "lumen_requests: SOCKS5 CONNECT rejected"
+    return sock
+
+# --- HTTP CONNECT tunnel ---
+pub fn http_proxy_tunnel_connect(proxy_cfg: map, dest_host: str, dest_port: i64, timeout_ms: i64) -> i64:
+    let pip = net.resolve(str(proxy_cfg["host"]))
+    if pip == nil:
+        pip = str(proxy_cfg["host"])
+    let sock = net.connect(pip, int(proxy_cfg["port"]))
+    if sock < 0:
+        raise "lumen_requests: failed to connect to HTTP proxy " + str(proxy_cfg["host"])
+    net.set_timeout(sock, timeout_ms)
+    let target = dest_host + ":" + str(dest_port)
+    let req = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
+    let pa = proxy_basic_auth_header(proxy_cfg)
+    if len(pa) > 0:
+        req = req + "Proxy-Authorization: " + pa + "\r\n"
+    req = req + "\r\n"
+    net.send(sock, req)
+    let resp = net.recv(sock, 4096)
+    if resp == nil or not resp.contains(" 200"):
+        net.close(sock)
+        raise "lumen_requests: HTTP proxy CONNECT rejected"
+    return sock
+
+# --- Health-aware proxy pool ---
+pub fn proxy_pool_new(urls: list) -> map:
+    let nodes = []
+    for u in urls:
+        let p = proxy_parse(str(u))
+        p["healthy"] = true
+        p["failures"] = 0
+        nodes.push(p)
+    return {"nodes": nodes, "cursor": 0}
+
+pub fn proxy_pool_pick(pool: map):
+    let nodes = pool["nodes"]
+    let n = len(nodes)
+    if n == 0:
+        return nil
+    for i in 0..n:
+        let idx = (pool["cursor"] + i) % n
+        if nodes[idx]["healthy"]:
+            pool["cursor"] = (idx + 1) % n
+            return nodes[idx]
+    return nil
+
+pub fn proxy_pool_mark(pool: map, proxy_url: str, ok: bool):
+    for node in pool["nodes"]:
+        if node["url"] == proxy_url:
+            if ok:
+                node["healthy"] = true
+                node["failures"] = 0
+            else:
+                node["failures"] = int(node["failures"]) + 1
+                if int(node["failures"]) >= 3:
+                    node["healthy"] = false

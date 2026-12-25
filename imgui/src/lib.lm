@@ -361,6 +361,8 @@ pub fn DrawListAddRectFilled(dl: map, x0, y0, x1, y1, col: i64, rounding = 0.0, 
 pub fn DrawListAddLine(dl: map, x0, y0, x1, y1, col: i64, thickness = 1.0) = draw.add_line(dl, x0, y0, x1, y1, col, thickness)
 pub fn DrawListAddCircle(dl: map, cx, cy, r, col: i64, segs: i64 = 16, thickness = 1.0) = draw.add_circle(dl, cx, cy, r, col, segs, thickness)
 pub fn DrawListAddCircleFilled(dl: map, cx, cy, r, col: i64, segs: i64 = 16) = draw.add_circle_filled(dl, cx, cy, r, col, segs)
+pub fn DrawListAddImage(dl: map, tex_id: i64, x0, y0, x1, y1, u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0, col: i64 = -1) = draw.add_image(dl, tex_id, x0, y0, x1, y1, u0, v0, u1, v1, col)
+pub fn DrawListAddImageRounded(dl: map, tex_id: i64, x0, y0, x1, y1, u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0, col: i64 = -1, rounding = 0.0, flags: i64 = 0) = draw.add_image_rounded(dl, tex_id, x0, y0, x1, y1, u0, v0, u1, v1, col, rounding, flags)
 pub fn DrawListAddBezierCubic(dl: map, p1: map, p2: map, p3: map, p4: map, col: i64, thickness = 1.0, segs: i64 = 24) = draw.add_bezier_cubic(dl, p1, p2, p3, p4, col, thickness, segs)
 pub fn DrawListAddBezierQuadratic(dl: map, p1: map, p2: map, p3: map, col: i64, thickness = 1.0, segs: i64 = 16) = draw.add_bezier_quadratic(dl, p1, p2, p3, col, thickness, segs)
 pub fn DrawListPathClear(dl: map) = draw.path_clear(dl)

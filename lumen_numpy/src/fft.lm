@@ -1,0 +1,367 @@
+# Full numpy.fft suite: iterative Cooley-Tukey radix-2 + Bluestein Chirp-Z O(n log n)
+# arbitrary-length FFT, returning true complex c128 arrays!
+# Includes fft, ifft, rfft, irfft, hfft, ihfft, fft2, ifft2, rfft2, irfft2,
+# fftshift, ifftshift, fftfreq, rfftfreq, norm modes (backward/ortho/forward),
+# and window functions (hanning, hamming, blackman, bartlett, kaiser).
+
+import math
+import .core
+import .creation
+import .shape_ops
+
+const PI = 3.141592653589793
+
+fn is_pow2(n: i64) -> bool = n > 0 and (n & (n - 1)) == 0
+
+fn next_pow2(n: i64) -> i64:
+    let p = 1
+    while p < n:
+        p = p * 2
+    return p
+
+fn fft_radix2_inplace(re: list, im: list, inverse: bool):
+    let n = len(re)
+    let j = 0
+    for i in 1..n:
+        let bit = n >> 1
+        while (j & bit) != 0:
+            j = j ^ bit
+            bit = bit >> 1
+        j = j ^ bit
+        if i < j:
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+    let size = 2
+    let sign = -1.0
+    if inverse:
+        sign = 1.0
+    while size <= n:
+        let half = size / 2
+        let ang_step = sign * 2.0 * PI / (size * 1.0)
+        let wr_step = math.cos(ang_step)
+        let wi_step = math.sin(ang_step)
+        let start = 0
+        while start < n:
+            let wr = 1.0
+            let wi = 0.0
+            for k in 0..half:
+                let p = start + k
+                let q = p + half
+                let tr = wr * re[q] - wi * im[q]
+                let ti = wr * im[q] + wi * re[q]
+                re[q] = re[p] - tr
+                im[q] = im[p] - ti
+                re[p] = re[p] + tr
+                im[p] = im[p] + ti
+                let nwr = wr * wr_step - wi * wi_step
+                wi = wr * wi_step + wi * wr_step
+                wr = nwr
+            start = start + size
+        size = size * 2
+
+# Bluestein Chirp-Z O(n log n) FFT for arbitrary lengths (including large primes!)
+fn fft_bluestein(re_in: list, im_in: list, inverse: bool) -> map:
+    let n = len(re_in)
+    let m = next_pow2(2 * n + 1)
+    let sign = -1.0
+    if inverse:
+        sign = 1.0
+    let w_re = []
+    let w_im = []
+    for k in 0..n:
+        let ang = sign * PI * (((k * k) % (2 * n)) * 1.0) / (n * 1.0)
+        w_re.push(math.cos(ang))
+        w_im.push(math.sin(ang))
+    let a_re = []
+    let a_im = []
+    let b_re = []
+    let b_im = []
+    for _ in 0..m:
+        a_re.push(0.0)
+        a_im.push(0.0)
+        b_re.push(0.0)
+        b_im.push(0.0)
+    for k in 0..n:
+        let p = creation.c_mul(re_in[k], im_in[k], w_re[k], w_im[k])
+        a_re[k] = p[0]
+        a_im[k] = p[1]
+        b_re[k] = w_re[k]
+        b_im[k] = -w_im[k]
+        if k > 0:
+            b_re[m - k] = w_re[k]
+            b_im[m - k] = -w_im[k]
+    fft_radix2_inplace(a_re, a_im, false)
+    fft_radix2_inplace(b_re, b_im, false)
+    for i in 0..m:
+        let p = creation.c_mul(a_re[i], a_im[i], b_re[i], b_im[i])
+        a_re[i] = p[0]
+        a_im[i] = p[1]
+    fft_radix2_inplace(a_re, a_im, true)
+    let inv_m = 1.0 / (m * 1.0)
+    let out_r = []
+    let out_i = []
+    for k in 0..n:
+        let p = creation.c_mul(a_re[k] * inv_m, a_im[k] * inv_m, w_re[k], w_im[k])
+        out_r.push(p[0])
+        out_i.push(p[1])
+    return {"re": out_r, "im": out_i}
+
+fn fft_scale_factor(n: i64, inverse: bool, norm: str) -> f64:
+    if norm == "ortho":
+        return 1.0 / math.sqrt(n * 1.0)
+    if norm == "forward":
+        if inverse:
+            return 1.0
+        return 1.0 / (n * 1.0)
+    if inverse:
+        return 1.0 / (n * 1.0)
+    return 1.0
+
+fn fft_1d_raw(re_in: list, im_in: list, inverse: bool, norm: str) -> map:
+    let n = len(re_in)
+    if n == 0:
+        return {"re": [], "im": []}
+    if n == 1:
+        return {"re": [float(re_in[0])], "im": [float(im_in[0])]}
+    let re = []
+    let im = []
+    if is_pow2(n):
+        for i in 0..n:
+            re.push(float(re_in[i]))
+            im.push(float(im_in[i]))
+        fft_radix2_inplace(re, im, inverse)
+    else:
+        let b = fft_bluestein(re_in, im_in, inverse)
+        re = b["re"]
+        im = b["im"]
+    let sc = fft_scale_factor(n, inverse, norm)
+    if sc != 1.0:
+        for i in 0..n:
+            re[i] = re[i] * sc
+            im[i] = im[i] * sc
+    return {"re": re, "im": im}
+
+fn pack_c128(re: list, im: list, sh: list) -> map:
+    let out = []
+    for i in 0..len(re):
+        out.push([re[i], im[i]])
+    return core.from_flat(sh, out, "c128")
+
+pub fn fft(a: map, norm: str = "backward") -> map:
+    let f = core.flatten(a)
+    let ar = core.to_flat_real(f)
+    let ai = core.to_flat_imag(f)
+    let res = fft_1d_raw(ar, ai, false, norm)
+    return pack_c128(res["re"], res["im"], [len(ar)])
+
+pub fn ifft(a: map, norm: str = "backward") -> map:
+    let f = core.flatten(a)
+    let ar = core.to_flat_real(f)
+    let ai = core.to_flat_imag(f)
+    let res = fft_1d_raw(ar, ai, true, norm)
+    return pack_c128(res["re"], res["im"], [len(ar)])
+
+pub fn rfft(a: map, norm: str = "backward") -> map:
+    let full = fft(a, norm)
+    let n = core.size(a)
+    return core.slice_axis(full, 0, 0, n / 2 + 1)
+
+pub fn irfft(a: map, n_opt: i64 = 0, norm: str = "backward") -> map:
+    let f = core.flatten(a)
+    let ar = core.to_flat_real(f)
+    let ai = core.to_flat_imag(f)
+    let m = len(ar)
+    let n = n_opt
+    if n <= 0:
+        n = (m - 1) * 2
+    let re = []
+    let im = []
+    for i in 0..n:
+        if i < m:
+            re.push(float(ar[i]))
+            im.push(float(ai[i]))
+        else:
+            let mir = n - i
+            re.push(float(ar[mir]))
+            im.push(-float(ai[mir]))
+    let res = fft_1d_raw(re, im, true, norm)
+    return core.from_flat([n], res["re"], "f64")
+
+pub fn hfft(a: map, n_opt: i64 = 0, norm: str = "backward") -> map:
+    return irfft(core.conj(a), n_opt, norm)
+
+pub fn ihfft(a: map, norm: str = "backward") -> map:
+    return core.conj(rfft(a, norm))
+
+fn fft2_core(a: map, inverse: bool, norm: str) -> map:
+    let sh = a["shape"]
+    if len(sh) != 2:
+        raise "lumen_numpy.fft2: expected 2D array"
+    let rows = int(sh[0])
+    let cols = int(sh[1])
+    let rf = core.to_flat_real(a)
+    let imf = core.to_flat_imag(a)
+    let mid_r = []
+    let mid_i = []
+    for _ in 0..(rows * cols):
+        mid_r.push(0.0)
+        mid_i.push(0.0)
+    for r in 0..rows:
+        let rr = []
+        let ri = []
+        for c in 0..cols:
+            rr.push(float(rf[r * cols + c]))
+            ri.push(float(imf[r * cols + c]))
+        let fr = fft_1d_raw(rr, ri, inverse, norm)
+        for c in 0..cols:
+            mid_r[r * cols + c] = fr["re"][c]
+            mid_i[r * cols + c] = fr["im"][c]
+    let out_r = []
+    let out_i = []
+    for _ in 0..(rows * cols):
+        out_r.push(0.0)
+        out_i.push(0.0)
+    for c in 0..cols:
+        let cr = []
+        let ci = []
+        for r in 0..rows:
+            cr.push(mid_r[r * cols + c])
+            ci.push(mid_i[r * cols + c])
+        let fc = fft_1d_raw(cr, ci, inverse, norm)
+        for r in 0..rows:
+            out_r[r * cols + c] = fc["re"][r]
+            out_i[r * cols + c] = fc["im"][r]
+    return pack_c128(out_r, out_i, [rows, cols])
+
+pub fn fft2(a: map, norm: str = "backward") -> map = fft2_core(a, false, norm)
+pub fn ifft2(a: map, norm: str = "backward") -> map = fft2_core(a, true, norm)
+
+pub fn rfft2(a: map, norm: str = "backward") -> map:
+    let full = fft2_core(a, false, norm)
+    let cols = int(a["shape"][1])
+    return core.slice_axis(full, 1, 0, cols / 2 + 1)
+
+pub fn irfft2(spec: map, cols_opt: i64 = 0, norm: str = "backward") -> map:
+    let rows = int(spec["shape"][0])
+    let m = int(spec["shape"][1])
+    let cols = cols_opt
+    if cols <= 0:
+        cols = (m - 1) * 2
+    let sr = core.to_flat_real(spec)
+    let si = core.to_flat_imag(spec)
+    let full_c = []
+    for r in 0..rows:
+        for c in 0..cols:
+            if c < m:
+                full_c.push([float(sr[r * m + c]), float(si[r * m + c])])
+            else:
+                let mir_r = (rows - r) % rows
+                let mir_c = cols - c
+                full_c.push([float(sr[mir_r * m + mir_c]), -float(si[mir_r * m + mir_c])])
+    return core.real(fft2_core(core.from_flat([rows, cols], full_c, "c128"), true, norm))
+
+pub fn fftfreq(n: i64, d: f64 = 1.0) -> map:
+    if n <= 0 or d == 0.0:
+        raise "lumen_numpy.fftfreq: invalid n or d"
+    let val = 1.0 / ((n * 1.0) * d)
+    let split_i = (n - 1) / 2 + 1
+    let out = []
+    for i in 0..split_i:
+        out.push((i * 1.0) * val)
+    for i in split_i..n:
+        out.push(((i - n) * 1.0) * val)
+    return core.from_flat([n], out, "f64")
+
+pub fn rfftfreq(n: i64, d: f64 = 1.0) -> map:
+    if n <= 0 or d == 0.0:
+        raise "lumen_numpy.rfftfreq: invalid n or d"
+    let val = 1.0 / ((n * 1.0) * d)
+    let m = n / 2 + 1
+    let out = []
+    for i in 0..m:
+        out.push((i * 1.0) * val)
+    return core.from_flat([m], out, "f64")
+
+pub fn fftshift(a: map) -> map:
+    let cur = a
+    for ax in 0..core.ndim(a):
+        cur = shape_ops.roll(cur, int(a["shape"][ax]) / 2, ax)
+    return cur
+
+pub fn ifftshift(a: map) -> map:
+    let cur = a
+    for ax in 0..core.ndim(a):
+        cur = shape_ops.roll(cur, -(int(a["shape"][ax]) / 2), ax)
+    return cur
+
+# --- Window Functions ---
+pub fn hanning(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    for n in 0..m:
+        out.push(0.5 - 0.5 * math.cos(2.0 * PI * (n * 1.0) / ((m - 1) * 1.0)))
+    return core.from_flat([m], out, "f64")
+
+pub fn hamming(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    for n in 0..m:
+        out.push(0.54 - 0.46 * math.cos(2.0 * PI * (n * 1.0) / ((m - 1) * 1.0)))
+    return core.from_flat([m], out, "f64")
+
+pub fn blackman(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    for n in 0..m:
+        let t = 2.0 * PI * (n * 1.0) / ((m - 1) * 1.0)
+        out.push(0.42 - 0.5 * math.cos(t) + 0.08 * math.cos(2.0 * t))
+    return core.from_flat([m], out, "f64")
+
+pub fn bartlett(m: i64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let out = []
+    let half = ((m - 1) * 1.0) * 0.5
+    for n in 0..m:
+        out.push(1.0 - math.abs((n * 1.0 - half) / half))
+    return core.from_flat([m], out, "f64")
+
+fn bessel_i0(x: f64) -> f64:
+    let y = 0.25 * x * x
+    let sum = 1.0
+    let term = 1.0
+    for k in 1..40:
+        term = term * y / ((k * k) * 1.0)
+        sum = sum + term
+        if term < 1.0e-15 * sum:
+            break
+    return sum
+
+pub fn kaiser(m: i64, beta: f64) -> map:
+    if m <= 0:
+        return core.from_flat([0], [], "f64")
+    if m == 1:
+        return core.from_flat([1], [1.0], "f64")
+    let denom = bessel_i0(beta)
+    let out = []
+    let half = ((m - 1) * 1.0) * 0.5
+    for n in 0..m:
+        let r = (n * 1.0 - half) / half
+        let arg = beta * math.sqrt(math.max(0.0, 1.0 - r * r))
+        out.push(bessel_i0(arg) / denom)
+    return core.from_flat([m], out, "f64")

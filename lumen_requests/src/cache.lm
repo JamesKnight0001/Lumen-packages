@@ -1,0 +1,203 @@
+# HTTP caching: memory (LRU/TTL), filesystem, and SQLite backends,
+# Cache-Control parsing, ETag / Last-Modified conditional headers, 304 revalidation, and stats.
+
+import crypto
+import bytes
+import fs
+import json
+import path
+import sqlite
+
+fn cache_key_hash(key: str) -> str:
+    return crypto.sha256(bytes.from_str(key))
+
+pub fn cache_memory_new(max_entries: i64) -> map:
+    let cap = max_entries
+    if cap < 1:
+        cap = 512
+    return {
+        "kind": "memory",
+        "max_entries": cap,
+        "entries": {},
+        "order": [],
+        "hits": 0,
+        "misses": 0,
+    }
+
+pub fn cache_fs_new(dir_path: str) -> map:
+    fs.mkdir_all(dir_path)
+    return {
+        "kind": "fs",
+        "dir": dir_path,
+        "hits": 0,
+        "misses": 0,
+    }
+
+pub fn cache_sqlite_new(db_path: str) -> map:
+    if not sqlite.available():
+        raise "lumen_requests: sqlite stdlib not available"
+    let db = sqlite.open(db_path)
+    sqlite.exec(db, "CREATE TABLE IF NOT EXISTS http_cache (k TEXT PRIMARY KEY, v TEXT NOT NULL, expires_at INTEGER NOT NULL)")
+    return {
+        "kind": "sqlite",
+        "db": db,
+        "hits": 0,
+        "misses": 0,
+    }
+
+pub fn cache_close(store: map):
+    if store["kind"] == "sqlite":
+        sqlite.close(store["db"])
+
+pub fn cache_get(store: map, key: str, now_sec: i64):
+    let kind = store["kind"]
+    if kind == "memory":
+        if not store["entries"].has(key):
+            store["misses"] = store["misses"] + 1
+            return nil
+        let rec = store["entries"][key]
+        let exp = int(rec["expires_at"])
+        if exp > 0 and now_sec > exp:
+            store["entries"].remove(key)
+            store["misses"] = store["misses"] + 1
+            return nil
+        store["hits"] = store["hits"] + 1
+        return rec["val"]
+    if kind == "fs":
+        let fp = path.join(str(store["dir"]), cache_key_hash(key) + ".json")
+        if not fs.is_file(fp):
+            store["misses"] = store["misses"] + 1
+            return nil
+        let rec = json.parse(fs.read_text(fp))
+        if rec == nil:
+            store["misses"] = store["misses"] + 1
+            return nil
+        let exp = int(rec["expires_at"])
+        if exp > 0 and now_sec > exp:
+            fs.remove(fp)
+            store["misses"] = store["misses"] + 1
+            return nil
+        store["hits"] = store["hits"] + 1
+        return rec["val"]
+    if kind == "sqlite":
+        let rows = sqlite.query_params(store["db"], "SELECT v, expires_at FROM http_cache WHERE k = ?", [key])
+        if len(rows) == 0:
+            store["misses"] = store["misses"] + 1
+            return nil
+        let exp = int(rows[0]["expires_at"])
+        if exp > 0 and now_sec > exp:
+            sqlite.exec_params(store["db"], "DELETE FROM http_cache WHERE k = ?", [key])
+            store["misses"] = store["misses"] + 1
+            return nil
+        store["hits"] = store["hits"] + 1
+        return json.parse(str(rows[0]["v"]))
+    return nil
+
+pub fn cache_set(store: map, key: str, val, ttl_sec: i64, now_sec: i64):
+    let exp = 0
+    if ttl_sec > 0:
+        exp = now_sec + ttl_sec
+    let kind = store["kind"]
+    if kind == "memory":
+        if not store["entries"].has(key):
+            while len(store["order"]) >= int(store["max_entries"]):
+                let oldest = store["order"][0]
+                let rest = []
+                for i in 1..len(store["order"]):
+                    rest.push(store["order"][i])
+                store["order"] = rest
+                if store["entries"].has(oldest):
+                    store["entries"].remove(oldest)
+            store["order"].push(key)
+        store["entries"][key] = {"val": val, "expires_at": exp}
+        return
+    if kind == "fs":
+        let fp = path.join(str(store["dir"]), cache_key_hash(key) + ".json")
+        fs.write_text(fp, json.stringify({"val": val, "expires_at": exp}))
+        return
+    if kind == "sqlite":
+        sqlite.exec_params(store["db"], "INSERT OR REPLACE INTO http_cache (k, v, expires_at) VALUES (?, ?, ?)", [key, json.stringify(val), exp])
+
+pub fn cache_delete(store: map, key: str):
+    let kind = store["kind"]
+    if kind == "memory":
+        if store["entries"].has(key):
+            store["entries"].remove(key)
+    elif kind == "fs":
+        let fp = path.join(str(store["dir"]), cache_key_hash(key) + ".json")
+        if fs.is_file(fp):
+            fs.remove(fp)
+    elif kind == "sqlite":
+        sqlite.exec_params(store["db"], "DELETE FROM http_cache WHERE k = ?", [key])
+
+pub fn cache_clear(store: map):
+    let kind = store["kind"]
+    if kind == "memory":
+        store["entries"] = {}
+        store["order"] = []
+    elif kind == "fs":
+        for name in fs.list(str(store["dir"])):
+            if name.ends_with(".json"):
+                fs.remove(path.join(str(store["dir"]), name))
+    elif kind == "sqlite":
+        sqlite.exec(store["db"], "DELETE FROM http_cache")
+
+pub fn cache_stats(store: map) -> map:
+    let total = int(store["hits"]) + int(store["misses"])
+    let rate = 0.0
+    if total > 0:
+        rate = (int(store["hits"]) * 1.0) / (total * 1.0)
+    return {
+        "kind": store["kind"],
+        "hits": store["hits"],
+        "misses": store["misses"],
+        "hit_rate": rate,
+    }
+
+pub fn parse_cache_control(hdr: str) -> map:
+    let out = {
+        "no_store": false,
+        "no_cache": false,
+        "must_revalidate": false,
+        "private": false,
+        "public": false,
+        "max_age": -1,
+    }
+    for raw_part in hdr.split(","):
+        let p = raw_part.trim().lower()
+        if p == "no-store":
+            out["no_store"] = true
+        elif p == "no-cache":
+            out["no_cache"] = true
+        elif p == "must-revalidate":
+            out["must_revalidate"] = true
+        elif p == "private":
+            out["private"] = true
+        elif p == "public":
+            out["public"] = true
+        elif p.starts_with("max-age="):
+            out["max_age"] = int(p[8:len(p)].trim())
+    return out
+
+pub fn cache_conditional_headers(cached_resp: map) -> map:
+    let out = {}
+    let hdrs = cached_resp["headers"]
+    if hdrs.has("etag"):
+        out["if-none-match"] = str(hdrs["etag"])
+    if hdrs.has("last-modified"):
+        out["if-modified-since"] = str(hdrs["last-modified"])
+    return out
+
+pub fn cache_apply_not_modified(cached_resp: map, resp_304: map) -> map:
+    let h = {}
+    for k in cached_resp["headers"].keys():
+        h[k] = cached_resp["headers"][k]
+    for k in resp_304["headers"].keys():
+        h[k] = resp_304["headers"][k]
+    let out = {}
+    for k in cached_resp.keys():
+        out[k] = cached_resp[k]
+    out["headers"] = h
+    out["from_cache"] = true
+    out["revalidated"] = true
+    return out

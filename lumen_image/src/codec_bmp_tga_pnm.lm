@@ -1,0 +1,577 @@
+# Lossless & HDR raster codecs:
+# BMP (24/32-bit), TGA (24/32/8-bit, raw & RLE), PNM (PBM P1/P4, PGM P2/P5, PPM P3/P6, PAM P7),
+# QOI (exact Quite OK Image lossless spec), and Radiance HDR (RGBE RLE).
+
+import bytes
+import math
+import .core
+
+# --- BMP (24-bit & 32-bit uncompressed) ---
+pub fn bmp_encode(img: map) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let img_sz = w * h * 4
+    let out = [66, 77] # "BM"
+    core.push_u32_le(out, 54 + img_sz)
+    core.push_u32_le(out, 0)
+    core.push_u32_le(out, 54)
+    core.push_u32_le(out, 40)
+    core.push_u32_le(out, w)
+    core.push_u32_le(out, h)
+    core.push_u16_le(out, 1)
+    core.push_u16_le(out, 32)
+    core.push_u32_le(out, 0)
+    core.push_u32_le(out, img_sz)
+    core.push_u32_le(out, 2835)
+    core.push_u32_le(out, 2835)
+    core.push_u32_le(out, 0)
+    core.push_u32_le(out, 0)
+    for ry in 0..h:
+        let y = h - 1 - ry
+        for x in 0..w:
+            let o = (y * w + x) * 4
+            out.push(px[o + 2])
+            out.push(px[o + 1])
+            out.push(px[o])
+            out.push(px[o + 3])
+    return out
+
+pub fn bmp_decode(data: list, limits_opt: map?) -> map:
+    if len(data) < 54 or data[0] != 66 or data[1] != 77:
+        raise "lumen_image: invalid BMP header"
+    let offset = core.read_u32_le(data, 10)
+    let w = core.read_u32_le(data, 18)
+    let raw_h = core.read_u32_le(data, 22)
+    let top_down = false
+    let h = raw_h
+    if raw_h > 0x7FFFFFFF:
+        h = 0x100000000 - raw_h
+        top_down = true
+    elif raw_h < 0:
+        h = -raw_h
+        top_down = true
+    core.validate_dims(w, h, limits_opt)
+    let bpp = core.read_u16_le(data, 28)
+    if bpp != 24 and bpp != 32:
+        raise "lumen_image: unsupported BMP bit depth: " + str(bpp)
+    let row_bytes = ((w * bpp + 31) / 32) * 4
+    let px = []
+    for _ in 0..(w * h * 4):
+        px.push(255)
+    for ry in 0..h:
+        let dy = ry
+        if not top_down:
+            dy = h - 1 - ry
+        let ro = offset + ry * row_bytes
+        if ro + w * (bpp / 8) > len(data):
+            raise "lumen_image: truncated BMP pixel data"
+        for x in 0..w:
+            let so = ro + x * (bpp / 8)
+            let doff = (dy * w + x) * 4
+            px[doff] = data[so + 2] & 255
+            px[doff + 1] = data[so + 1] & 255
+            px[doff + 2] = data[so] & 255
+            if bpp == 32:
+                px[doff + 3] = data[so + 3] & 255
+            else:
+                px[doff + 3] = 255
+    let im = core.img_from_rgba(w, h, px)
+    im["format"] = "bmp"
+    return im
+
+# --- TGA (24/32/8-bit, uncompressed & RLE) ---
+pub fn tga_encode(img: map, rle: bool) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let itype = 2
+    if rle:
+        itype = 10
+    let out = [0, 0, itype, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    core.push_u16_le(out, w)
+    core.push_u16_le(out, h)
+    out.push(32)
+    out.push(0x28) # top-down, 8-bit alpha
+    if not rle:
+        for i in 0..(w * h):
+            let o = i * 4
+            out.push(px[o + 2])
+            out.push(px[o + 1])
+            out.push(px[o])
+            out.push(px[o + 3])
+        return out
+    let n = w * h
+    let i = 0
+    while i < n:
+        let o = i * 4
+        let run = 1
+        while run < 128 and i + run < n:
+            let no = (i + run) * 4
+            if px[no] == px[o] and px[no + 1] == px[o + 1] and px[no + 2] == px[o + 2] and px[no + 3] == px[o + 3]:
+                run = run + 1
+            else:
+                break
+        if run > 1:
+            out.push(128 + run - 1)
+            out.push(px[o + 2])
+            out.push(px[o + 1])
+            out.push(px[o])
+            out.push(px[o + 3])
+            i = i + run
+        else:
+            out.push(0)
+            out.push(px[o + 2])
+            out.push(px[o + 1])
+            out.push(px[o])
+            out.push(px[o + 3])
+            i = i + 1
+    return out
+
+pub fn tga_decode(data: list, limits_opt: map?) -> map:
+    if len(data) < 18:
+        raise "lumen_image: truncated TGA header"
+    let id_len = data[0] & 255
+    let itype = data[2] & 255
+    let w = core.read_u16_le(data, 12)
+    let h = core.read_u16_le(data, 14)
+    core.validate_dims(w, h, limits_opt)
+    let bpp = data[16] & 255
+    let desc = data[17] & 255
+    let top_down = (desc & 0x20) != 0
+    let pos = 18 + id_len
+    let n = w * h
+    let px = []
+    for _ in 0..(n * 4):
+        px.push(255)
+    let read_px = 0
+    let is_rle = itype == 10 or itype == 11
+    let bypp = bpp / 8
+    while read_px < n and pos < len(data):
+        let count = 1
+        let repeat = false
+        if is_rle:
+            let hdr = data[pos] & 255
+            pos = pos + 1
+            count = (hdr & 0x7F) + 1
+            repeat = (hdr & 0x80) != 0
+        for ci in 0..count:
+            if read_px >= n:
+                break
+            let cur_pos = pos
+            if cur_pos + bypp > len(data):
+                raise "lumen_image: truncated TGA pixel data"
+            let rx = read_px % w
+            let ry = read_px / w
+            if not top_down:
+                ry = h - 1 - ry
+            let doff = (ry * w + rx) * 4
+            if bypp == 1:
+                let g = data[cur_pos] & 255
+                px[doff] = g
+                px[doff + 1] = g
+                px[doff + 2] = g
+                px[doff + 3] = 255
+            else:
+                px[doff] = data[cur_pos + 2] & 255
+                px[doff + 1] = data[cur_pos + 1] & 255
+                px[doff + 2] = data[cur_pos] & 255
+                if bypp >= 4:
+                    px[doff + 3] = data[cur_pos + 3] & 255
+                else:
+                    px[doff + 3] = 255
+            read_px = read_px + 1
+            if not repeat:
+                pos = pos + bypp
+        if repeat:
+            pos = pos + bypp
+    let im = core.img_from_rgba(w, h, px)
+    im["format"] = "tga"
+    return im
+
+# --- PNM (PBM P1/P4, PGM P2/P5, PPM P3/P6, PAM P7) ---
+fn pnm_next_tok(data: list, state: map) -> str:
+    let n = len(data)
+    let p = int(state["pos"])
+    while p < n:
+        let b = data[p] & 255
+        if b == 35: # '#'
+            while p < n and (data[p] & 255) != 10:
+                p = p + 1
+        elif b == 32 or b == 9 or b == 10 or b == 13:
+            p = p + 1
+        else:
+            break
+    let st = p
+    while p < n:
+        let b = data[p] & 255
+        if b == 32 or b == 9 or b == 10 or b == 13 or b == 35:
+            break
+        p = p + 1
+    state["pos"] = p
+    let tb = []
+    for i in st..p:
+        tb.push(data[i] & 255)
+    return bytes.to_str(tb)
+
+pub fn pnm_encode(img: map, magic: str) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let m = magic.upper()
+    if m == "P7":
+        let hdr = "P7\nWIDTH " + str(w) + "\nHEIGHT " + str(h) + "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+        let out = bytes.from_str(hdr)
+        for b in px:
+            out.push(b & 255)
+        return out
+    if m == "P5":
+        let out = bytes.from_str("P5\n" + str(w) + " " + str(h) + "\n255\n")
+        for i in 0..(w * h):
+            let o = i * 4
+            out.push(core.clamp_u8(0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]))
+        return out
+    if m == "P4":
+        let out = bytes.from_str("P4\n" + str(w) + " " + str(h) + "\n")
+        for y in 0..h:
+            let byte_v = 0
+            let bits = 0
+            for x in 0..w:
+                let o = (y * w + x) * 4
+                let luma = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2]
+                let bit = 0
+                if luma < 128.0:
+                    bit = 1
+                byte_v = (byte_v << 1) | bit
+                bits = bits + 1
+                if bits == 8:
+                    out.push(byte_v)
+                    byte_v = 0
+                    bits = 0
+            if bits > 0:
+                out.push(byte_v << (8 - bits))
+        return out
+    let out = bytes.from_str("P6\n" + str(w) + " " + str(h) + "\n255\n")
+    for i in 0..(w * h):
+        let o = i * 4
+        out.push(px[o] & 255)
+        out.push(px[o + 1] & 255)
+        out.push(px[o + 2] & 255)
+    return out
+
+pub fn pnm_decode(data: list, limits_opt: map?) -> map:
+    let st = {"pos": 0}
+    let magic = pnm_next_tok(data, st)
+    let w = 0
+    let h = 0
+    let depth = 3
+    let maxval = 255
+    if magic == "P7":
+        while true:
+            let k = pnm_next_tok(data, st)
+            if k == "ENDHDR" or len(k) == 0:
+                break
+            let v = pnm_next_tok(data, st)
+            if k == "WIDTH":
+                w = int(v)
+            elif k == "HEIGHT":
+                h = int(v)
+            elif k == "DEPTH":
+                depth = int(v)
+            elif k == "MAXVAL":
+                maxval = int(v)
+    else:
+        w = int(pnm_next_tok(data, st))
+        h = int(pnm_next_tok(data, st))
+        if magic != "P1" and magic != "P4":
+            maxval = int(pnm_next_tok(data, st))
+    core.validate_dims(w, h, limits_opt)
+    let p = int(st["pos"])
+    if p < len(data) and (data[p] == 10 or data[p] == 13 or data[p] == 32 or data[p] == 9):
+        p = p + 1
+    let px = []
+    let n = w * h
+    if magic == "P6":
+        for i in 0..n:
+            let o = p + i * 3
+            px.push(data[o] & 255)
+            px.push(data[o + 1] & 255)
+            px.push(data[o + 2] & 255)
+            px.push(255)
+    elif magic == "P5":
+        for i in 0..n:
+            let g = data[p + i] & 255
+            px.push(g)
+            px.push(g)
+            px.push(g)
+            px.push(255)
+    elif magic == "P7":
+        for i in 0..n:
+            let o = p + i * depth
+            if depth >= 3:
+                px.push(data[o] & 255)
+                px.push(data[o + 1] & 255)
+                px.push(data[o + 2] & 255)
+                if depth >= 4:
+                    px.push(data[o + 3] & 255)
+                else:
+                    px.push(255)
+            else:
+                let g = data[o] & 255
+                px.push(g)
+                px.push(g)
+                px.push(g)
+                px.push(255)
+    elif magic == "P4":
+        let row_b = (w + 7) / 8
+        for y in 0..h:
+            for x in 0..w:
+                let bv = data[p + y * row_b + (x / 8)] & 255
+                let bit = (bv >> (7 - (x % 8))) & 1
+                let v = 255
+                if bit == 1:
+                    v = 0
+                px.push(v)
+                px.push(v)
+                px.push(v)
+                px.push(255)
+    elif magic == "P1" or magic == "P2" or magic == "P3":
+        let scale = 255.0 / (maxval * 1.0)
+        for _ in 0..n:
+            if magic == "P1":
+                let bit = int(pnm_next_tok(data, st))
+                let v = 255
+                if bit == 1:
+                    v = 0
+                px.push(v)
+                px.push(v)
+                px.push(v)
+                px.push(255)
+            elif magic == "P2":
+                let v = core.clamp_u8(int(pnm_next_tok(data, st)) * scale)
+                px.push(v)
+                px.push(v)
+                px.push(v)
+                px.push(255)
+            else:
+                px.push(core.clamp_u8(int(pnm_next_tok(data, st)) * scale))
+                px.push(core.clamp_u8(int(pnm_next_tok(data, st)) * scale))
+                px.push(core.clamp_u8(int(pnm_next_tok(data, st)) * scale))
+                px.push(255)
+    else:
+        raise "lumen_image: unsupported PNM magic: " + magic
+    let im = core.img_from_rgba(w, h, px)
+    im["format"] = "pnm"
+    return im
+
+# --- QOI (Quite OK Image lossless RGBA codec) ---
+pub fn qoi_encode(img: map) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let px = img["pixels"]
+    let out = [113, 111, 105, 102] # "qoif"
+    core.push_u32_be(out, w)
+    core.push_u32_be(out, h)
+    out.push(4)
+    out.push(0)
+    let index = []
+    for _ in 0..256:
+        index.push(0)
+    let pr = 0
+    let pg = 0
+    let pb = 0
+    let pa = 255
+    let run = 0
+    let n = w * h
+    for i in 0..n:
+        let o = i * 4
+        let r = px[o] & 255
+        let g = px[o + 1] & 255
+        let b = px[o + 2] & 255
+        let a = px[o + 3] & 255
+        if r == pr and g == pg and b == pb and a == pa:
+            run = run + 1
+            if run == 62 or i == n - 1:
+                out.push(0xC0 | (run - 1))
+                run = 0
+        else:
+            if run > 0:
+                out.push(0xC0 | (run - 1))
+                run = 0
+            let hidx = ((r * 3 + g * 5 + b * 7 + a * 11) % 64) * 4
+            if index[hidx] == r and index[hidx + 1] == g and index[hidx + 2] == b and index[hidx + 3] == a:
+                out.push(hidx / 4)
+            else:
+                index[hidx] = r
+                index[hidx + 1] = g
+                index[hidx + 2] = b
+                index[hidx + 3] = a
+                if a == pa:
+                    let vr = r - pr
+                    let vg = g - pg
+                    let vb = b - pb
+                    let vg_r = vr - vg
+                    let vg_b = vb - vg
+                    if vr > -3 and vr < 2 and vg > -3 and vg < 2 and vb > -3 and vb < 2:
+                        out.push(0x40 | ((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2))
+                    elif vg_r > -9 and vg_r < 8 and vg > -33 and vg < 32 and vg_b > -9 and vg_b < 8:
+                        out.push(0x80 | (vg + 32))
+                        out.push(((vg_r + 8) << 4) | (vg_b + 8))
+                    else:
+                        out.push(0xFE)
+                        out.push(r)
+                        out.push(g)
+                        out.push(b)
+                else:
+                    out.push(0xFF)
+                    out.push(r)
+                    out.push(g)
+                    out.push(b)
+                    out.push(a)
+            pr = r
+            pg = g
+            pb = b
+            pa = a
+    for eb in [0, 0, 0, 0, 0, 0, 0, 1]:
+        out.push(eb)
+    return out
+
+pub fn qoi_decode(data: list, limits_opt: map?) -> map:
+    if len(data) < 22 or data[0] != 113 or data[1] != 111 or data[2] != 105 or data[3] != 102:
+        raise "lumen_image: invalid QOI header"
+    let w = core.read_u32_be(data, 4)
+    let h = core.read_u32_be(data, 8)
+    core.validate_dims(w, h, limits_opt)
+    let index = []
+    for _ in 0..256:
+        index.push(0)
+    let pr = 0
+    let pg = 0
+    let pb = 0
+    let pa = 255
+    let run = 0
+    let pos = 14
+    let data_end = len(data) - 8
+    let px = []
+    let n = w * h
+    for _ in 0..n:
+        if run > 0:
+            run = run - 1
+        elif pos < data_end:
+            let b1 = data[pos] & 255
+            pos = pos + 1
+            if b1 == 0xFE:
+                pr = data[pos] & 255
+                pg = data[pos + 1] & 255
+                pb = data[pos + 2] & 255
+                pos = pos + 3
+            elif b1 == 0xFF:
+                pr = data[pos] & 255
+                pg = data[pos + 1] & 255
+                pb = data[pos + 2] & 255
+                pa = data[pos + 3] & 255
+                pos = pos + 4
+            elif (b1 & 0xC0) == 0x00:
+                let hi = (b1 & 63) * 4
+                pr = index[hi]
+                pg = index[hi + 1]
+                pb = index[hi + 2]
+                pa = index[hi + 3]
+            elif (b1 & 0xC0) == 0x40:
+                pr = (pr + ((b1 >> 4) & 3) - 2) & 255
+                pg = (pg + ((b1 >> 2) & 3) - 2) & 255
+                pb = (pb + (b1 & 3) - 2) & 255
+            elif (b1 & 0xC0) == 0x80:
+                let b2 = data[pos] & 255
+                pos = pos + 1
+                let vg = (b1 & 63) - 32
+                pr = (pr + vg - 8 + ((b2 >> 4) & 15)) & 255
+                pg = (pg + vg) & 255
+                pb = (pb + vg - 8 + (b2 & 15)) & 255
+            elif (b1 & 0xC0) == 0xC0:
+                run = b1 & 63
+            let hidx = ((pr * 3 + pg * 5 + pb * 7 + pa * 11) % 64) * 4
+            index[hidx] = pr
+            index[hidx + 1] = pg
+            index[hidx + 2] = pb
+            index[hidx + 3] = pa
+        px.push(pr)
+        px.push(pg)
+        px.push(pb)
+        px.push(pa)
+    let im = core.img_from_rgba(w, h, px)
+    im["format"] = "qoi"
+    return im
+
+# --- Radiance HDR (.hdr RGBE) ---
+pub fn hdr_encode(img: map) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = bytes.from_str("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y " + str(h) + " +X " + str(w) + "\n")
+    let px = img["pixels"]
+    let hdr = img["hdr_pixels"]
+    for i in 0..(w * h):
+        let r = 0.0
+        let g = 0.0
+        let b = 0.0
+        if hdr != nil:
+            r = core.to_f64(hdr[i * 3])
+            g = core.to_f64(hdr[i * 3 + 1])
+            b = core.to_f64(hdr[i * 3 + 2])
+        else:
+            r = px[i * 4] / 255.0
+            g = px[i * 4 + 1] / 255.0
+            b = px[i * 4 + 2] / 255.0
+        let v = math.max(r, math.max(g, b))
+        if v < 0.0000001:
+            out.push(0)
+            out.push(0)
+            out.push(0)
+            out.push(0)
+        else:
+            let exp_f = math.floor(math.log2(v)) + 1.0
+            let scale = math.pow(2.0, -exp_f) * 256.0
+            out.push(core.clamp_u8(r * scale))
+            out.push(core.clamp_u8(g * scale))
+            out.push(core.clamp_u8(b * scale))
+            out.push(core.clamp_i(int(exp_f) + 128, 0, 255))
+    return out
+
+pub fn hdr_decode(data: list, limits_opt: map?) -> map:
+    let pos = 0
+    while pos + 1 < len(data):
+        if data[pos] == 10 and data[pos + 1] == 10:
+            pos = pos + 2
+            break
+        pos = pos + 1
+    let dim_start = pos
+    while pos < len(data) and data[pos] != 10:
+        pos = pos + 1
+    let db = []
+    for i in dim_start..pos:
+        db.push(data[i] & 255)
+    pos = pos + 1
+    let parts = bytes.to_str(db).trim().split(" ")
+    if len(parts) < 4:
+        raise "lumen_image: invalid HDR dimensions line"
+    let h = int(parts[1])
+    let w = int(parts[3])
+    core.validate_dims(w, h, limits_opt)
+    let hdr = []
+    for i in 0..(w * h):
+        let o = pos + i * 4
+        if o + 3 >= len(data):
+            raise "lumen_image: truncated HDR pixel data"
+        let e = data[o + 3] & 255
+        if e == 0:
+            hdr.push(0.0)
+            hdr.push(0.0)
+            hdr.push(0.0)
+        else:
+            let sc = math.pow(2.0, (e - 128 - 8) * 1.0)
+            hdr.push((data[o] & 255) * sc)
+            hdr.push((data[o + 1] & 255) * sc)
+            hdr.push((data[o + 2] & 255) * sc)
+    let im = core.img_hdr_new(w, h, hdr)
+    im["format"] = "hdr"
+    return im

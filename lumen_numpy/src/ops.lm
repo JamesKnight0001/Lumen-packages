@@ -1,0 +1,576 @@
+# Elementwise ufuncs (real + complex c128!), broadcasted arithmetic via stdlib tensor.nd_*,
+# comparisons (bool dtype), logical ops, bitwise ops, packbits/unpackbits, and complex helpers.
+
+import math
+import tensor
+import .core
+import .creation
+
+fn bin_fast_shape(a: map, b: map) -> list = core.broadcast_shape(a["shape"], b["shape"])
+
+fn wrap_bin_tensor(t, out_sh: list, dt: str) -> map:
+    return core.make_arr(t, nil, [], out_sh, dt)
+
+fn cast_if_needed(a: map, dt: str):
+    if str(a["dtype"]) == dt and a["t"] != nil:
+        return a["t"]
+    let ca = core.astype(a, dt)
+    return core.to_tensor(ca)
+
+fn binary_complex(a: map, b: map, op: str) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    let dt = core.promote_types(str(a["dtype"]), str(b["dtype"]))
+    if not core.is_complex_dtype(dt):
+        dt = "c128"
+    let n = core.shape_numel(out_sh)
+    if n == 0:
+        return core.zeros(out_sh, dt)
+    let ba = core.broadcast_to(a, out_sh)
+    let bb = core.broadcast_to(b, out_sh)
+    let ar = core.to_flat_real(ba)
+    let ai = core.to_flat_imag(ba)
+    let br = core.to_flat_real(bb)
+    let bi = core.to_flat_imag(bb)
+    let out = []
+    for i in 0..n:
+        let xr = float(ar[i])
+        let xi = float(ai[i])
+        let yr = float(br[i])
+        let yi = float(bi[i])
+        if op == "add":
+            out.push(creation.c_add(xr, xi, yr, yi))
+        elif op == "sub":
+            out.push(creation.c_sub(xr, xi, yr, yi))
+        elif op == "mul":
+            out.push(creation.c_mul(xr, xi, yr, yi))
+        elif op == "div":
+            out.push(creation.c_div(xr, xi, yr, yi))
+        else:
+            out.push(creation.c_pow(xr, xi, yr, yi))
+    return core.from_flat(out_sh, out, dt)
+
+fn binary_native(a: map, b: map, op: str) -> map:
+    if core.is_complex(a) or core.is_complex(b):
+        return binary_complex(a, b, op)
+    let out_sh = bin_fast_shape(a, b)
+    let dt = core.promote_types(str(a["dtype"]), str(b["dtype"]))
+    if op == "div" and (not core.is_float_dtype(dt)):
+        dt = "f64"
+    if core.shape_numel(out_sh) == 0:
+        return core.zeros(out_sh, dt)
+    if core.is_native_real(dt):
+        let ta = cast_if_needed(a, dt)
+        let tb = cast_if_needed(b, dt)
+        if op == "add":
+            return wrap_bin_tensor(tensor.nd_add(ta, tb), out_sh, dt)
+        if op == "sub":
+            return wrap_bin_tensor(tensor.nd_sub(ta, tb), out_sh, dt)
+        if op == "mul":
+            return wrap_bin_tensor(tensor.nd_mul(ta, tb), out_sh, dt)
+        return wrap_bin_tensor(tensor.nd_div(ta, tb), out_sh, dt)
+    let af = core.to_flat_real(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat_real(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        let x = float(af[i])
+        let y = float(bf[i])
+        if op == "add":
+            out.push(x + y)
+        elif op == "sub":
+            out.push(x - y)
+        elif op == "mul":
+            out.push(x * y)
+        else:
+            out.push(x / y)
+    return core.from_flat(out_sh, out, dt)
+
+pub fn add(a: map, b: map) -> map = binary_native(a, b, "add")
+pub fn sub(a: map, b: map) -> map = binary_native(a, b, "sub")
+pub fn mul(a: map, b: map) -> map = binary_native(a, b, "mul")
+pub fn div(a: map, b: map) -> map = binary_native(a, b, "div")
+pub fn true_divide(a: map, b: map) -> map = binary_native(a, b, "div")
+
+pub fn add_scalar(a: map, s: f64) -> map = add(a, core.from_flat([1], [s], "f64"))
+pub fn sub_scalar(a: map, s: f64) -> map = sub(a, core.from_flat([1], [s], "f64"))
+pub fn mul_scalar(a: map, s: f64) -> map = mul(a, core.from_flat([1], [s], "f64"))
+pub fn div_scalar(a: map, s: f64) -> map = div(a, core.from_flat([1], [s], "f64"))
+
+pub fn map_unary(a: map, fn_cb) -> map:
+    let flat = core.to_flat_real(a)
+    let out = []
+    for v in flat:
+        out.push(float(fn_cb(float(v))))
+    return core.from_flat(a["shape"], out, "f64")
+
+fn map_binary_f64(a: map, b: map, fn_cb) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    if core.shape_numel(out_sh) == 0:
+        return core.zeros(out_sh, "f64")
+    let af = core.to_flat_real(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat_real(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        out.push(float(fn_cb(float(af[i]), float(bf[i]))))
+    return core.from_flat(out_sh, out, "f64")
+
+fn map_unary_complex(a: map, op: str) -> map:
+    let ar = core.to_flat_real(a)
+    let ai = core.to_flat_imag(a)
+    let out = []
+    for i in 0..len(ar):
+        let r = float(ar[i])
+        let im = float(ai[i])
+        if op == "neg":
+            out.push([-r, -im])
+        elif op == "sq":
+            out.push(creation.c_mul(r, im, r, im))
+        elif op == "recip":
+            out.push(creation.c_div(1.0, 0.0, r, im))
+        elif op == "exp":
+            out.push(creation.c_exp(r, im))
+        elif op == "log":
+            out.push(creation.c_log(r, im))
+        elif op == "sqrt":
+            out.push(creation.c_sqrt(r, im))
+        elif op == "sin":
+            out.push(creation.c_sin(r, im))
+        elif op == "cos":
+            out.push(creation.c_cos(r, im))
+        elif op == "sinh":
+            out.push(creation.c_sinh(r, im))
+        elif op == "cosh":
+            out.push(creation.c_cosh(r, im))
+        elif op == "tan":
+            let s = creation.c_sin(r, im)
+            let c = creation.c_cos(r, im)
+            out.push(creation.c_div(s[0], s[1], c[0], c[1]))
+        elif op == "tanh":
+            let s = creation.c_sinh(r, im)
+            let c = creation.c_cosh(r, im)
+            out.push(creation.c_div(s[0], s[1], c[0], c[1]))
+    return core.from_flat(a["shape"], out, str(a["dtype"]))
+
+pub fn floor_div(a: map, b: map) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    let af = core.to_flat_real(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat_real(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        out.push(math.floor(float(af[i]) / float(bf[i])))
+    return core.from_flat(out_sh, out, "f64")
+
+pub fn mod_arr(a: map, b: map) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    let af = core.to_flat_real(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat_real(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        let x = float(af[i])
+        let y = float(bf[i])
+        out.push(x - math.floor(x / y) * y)
+    return core.from_flat(out_sh, out, "f64")
+
+pub fn fmod(a: map, b: map) -> map = map_binary_f64(a, b, math.fmod)
+pub fn pow(a: map, b: map) -> map:
+    if core.is_complex(a) or core.is_complex(b):
+        return binary_complex(a, b, "pow")
+    return map_binary_f64(a, b, math.pow)
+
+pub fn pow_scalar(a: map, p: f64) -> map = pow(a, core.from_flat([1], [p], "f64"))
+pub fn maximum(a: map, b: map) -> map = map_binary_f64(a, b, math.max)
+pub fn minimum(a: map, b: map) -> map = map_binary_f64(a, b, math.min)
+pub fn hypot(a: map, b: map) -> map = map_binary_f64(a, b, math.hypot)
+pub fn arctan2(y: map, x: map) -> map = map_binary_f64(y, x, math.atan2)
+pub fn copysign(a: map, b: map) -> map = map_binary_f64(a, b, math.copysign)
+
+fn f_logaddexp(x: f64, y: f64) -> f64:
+    let m = math.max(x, y)
+    return m + math.log(math.exp(x - m) + math.exp(y - m))
+
+fn f_logaddexp2(x: f64, y: f64) -> f64:
+    let m = math.max(x, y)
+    return m + math.log2(math.pow(2.0, x - m) + math.pow(2.0, y - m))
+
+fn f_heaviside(x: f64, h0: f64) -> f64:
+    if x < 0.0:
+        return 0.0
+    if x > 0.0:
+        return 1.0
+    return h0
+
+fn f_fmax(x: f64, y: f64) -> f64:
+    if math.isnan(x):
+        return y
+    if math.isnan(y):
+        return x
+    return math.max(x, y)
+
+fn f_fmin(x: f64, y: f64) -> f64:
+    if math.isnan(x):
+        return y
+    if math.isnan(y):
+        return x
+    return math.min(x, y)
+
+pub fn logaddexp(a: map, b: map) -> map = map_binary_f64(a, b, f_logaddexp)
+pub fn logaddexp2(a: map, b: map) -> map = map_binary_f64(a, b, f_logaddexp2)
+pub fn heaviside(a: map, h0: map) -> map = map_binary_f64(a, h0, f_heaviside)
+pub fn fmax(a: map, b: map) -> map = map_binary_f64(a, b, f_fmax)
+pub fn fmin(a: map, b: map) -> map = map_binary_f64(a, b, f_fmin)
+
+fn u_neg(x: f64) -> f64 = -x
+fn u_sq(x: f64) -> f64 = x * x
+fn u_recip(x: f64) -> f64 = 1.0 / x
+fn u_exp2(x: f64) -> f64 = math.pow(2.0, x)
+fn u_sigmoid(x: f64) -> f64 = 1.0 / (1.0 + math.exp(-x))
+fn u_asinh(x: f64) -> f64 = math.log(x + math.hypot(x, 1.0))
+fn u_acosh(x: f64) -> f64 = math.log(x + math.sqrt(x * x - 1.0))
+fn u_atanh(x: f64) -> f64 = 0.5 * math.log((1.0 + x) / (1.0 - x))
+fn u_sinc(x: f64) -> f64:
+    if x == 0.0:
+        return 1.0
+    let px = 3.141592653589793 * x
+    return math.sin(px) / px
+
+pub fn neg(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "neg")
+    return map_unary(a, u_neg)
+
+pub fn abs(a: map) -> map:
+    if core.is_complex(a):
+        let ar = core.to_flat_real(a)
+        let ai = core.to_flat_imag(a)
+        let out = []
+        for i in 0..len(ar):
+            out.push(math.hypot(float(ar[i]), float(ai[i])))
+        return core.from_flat(a["shape"], out, "f64")
+    return map_unary(a, math.abs)
+
+pub fn angle(a: map, deg: bool = false) -> map:
+    let ar = core.to_flat_real(a)
+    let ai = core.to_flat_imag(a)
+    let out = []
+    for i in 0..len(ar):
+        let ang = math.atan2(float(ai[i]), float(ar[i]))
+        if deg:
+            ang = math.deg(ang)
+        out.push(ang)
+    return core.from_flat(a["shape"], out, "f64")
+
+pub fn exp(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "exp")
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_exp(cast_if_needed(a, "f64")), a["shape"], "f64")
+
+pub fn log(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "log")
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_log(cast_if_needed(a, "f64")), a["shape"], "f64")
+
+pub fn sqrt(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "sqrt")
+    return map_unary(a, math.sqrt)
+
+pub fn square(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "sq")
+    return map_unary(a, u_sq)
+
+pub fn reciprocal(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "recip")
+    return map_unary(a, u_recip)
+
+pub fn sin(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "sin")
+    return map_unary(a, math.sin)
+
+pub fn cos(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "cos")
+    return map_unary(a, math.cos)
+
+pub fn tan(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "tan")
+    return map_unary(a, math.tan)
+
+pub fn sinh(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "sinh")
+    return map_unary(a, math.sinh)
+
+pub fn cosh(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "cosh")
+    return map_unary(a, math.cosh)
+
+pub fn tanh(a: map) -> map:
+    if core.is_complex(a):
+        return map_unary_complex(a, "tanh")
+    return map_unary(a, math.tanh)
+
+pub fn relu(a: map) -> map:
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_relu(cast_if_needed(a, "f64")), a["shape"], "f64")
+
+pub fn softmax(a: map) -> map:
+    if core.size(a) == 0:
+        return core.zeros(a["shape"], "f64")
+    return wrap_bin_tensor(tensor.nd_softmax(cast_if_needed(a, "f64")), a["shape"], "f64")
+
+pub fn sign(a: map) -> map = map_unary(a, math.sign)
+pub fn cbrt(a: map) -> map = map_unary(a, math.cbrt)
+pub fn expm1(a: map) -> map = map_unary(a, math.expm1)
+pub fn exp2(a: map) -> map = map_unary(a, u_exp2)
+pub fn log1p(a: map) -> map = map_unary(a, math.log1p)
+pub fn log2(a: map) -> map = map_unary(a, math.log2)
+pub fn log10(a: map) -> map = map_unary(a, math.log10)
+pub fn arcsin(a: map) -> map = map_unary(a, math.asin)
+pub fn arccos(a: map) -> map = map_unary(a, math.acos)
+pub fn arctan(a: map) -> map = map_unary(a, math.atan)
+pub fn arcsinh(a: map) -> map = map_unary(a, u_asinh)
+pub fn arccosh(a: map) -> map = map_unary(a, u_acosh)
+pub fn arctanh(a: map) -> map = map_unary(a, u_atanh)
+pub fn deg2rad(a: map) -> map = map_unary(a, math.rad)
+pub fn rad2deg(a: map) -> map = map_unary(a, math.deg)
+pub fn sinc(a: map) -> map = map_unary(a, u_sinc)
+pub fn floor(a: map) -> map = map_unary(a, math.floor)
+pub fn ceil(a: map) -> map = map_unary(a, math.ceil)
+pub fn round(a: map) -> map = map_unary(a, math.round)
+pub fn trunc(a: map) -> map = map_unary(a, math.trunc)
+pub fn erf(a: map) -> map = map_unary(a, math.erf)
+pub fn erfc(a: map) -> map = map_unary(a, math.erfc)
+pub fn gamma(a: map) -> map = map_unary(a, math.tgamma)
+pub fn lgamma(a: map) -> map = map_unary(a, math.lgamma)
+pub fn sigmoid(a: map) -> map = map_unary(a, u_sigmoid)
+
+pub fn round_decimals(a: map, decimals: i64) -> map:
+    let scale = math.pow(10.0, decimals * 1.0)
+    let out = []
+    for v in core.to_flat_real(a):
+        out.push(math.round(float(v) * scale) / scale)
+    return core.from_flat(a["shape"], out, "f64")
+
+pub fn unwrap(p: map) -> map:
+    let pf = core.to_flat_real(core.flatten(p))
+    let n = len(pf)
+    if n == 0:
+        return core.zeros([0], "f64")
+    let pi = 3.141592653589793
+    let tau = 2.0 * pi
+    let out = [float(pf[0])]
+    let corr = 0.0
+    for i in 1..n:
+        let d = float(pf[i]) - float(pf[i - 1])
+        let dd = d - math.floor((d + pi) / tau) * tau
+        if dd == -pi and d > 0.0:
+            dd = pi
+        corr = corr + (dd - d)
+        out.push(float(pf[i]) + corr)
+    return core.from_flat([n], out, "f64")
+
+# --- Comparisons, Logical & Predicates (bool dtype) ---
+fn cmp_op(a: map, b: map, kind: str) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    if core.shape_numel(out_sh) == 0:
+        return core.zeros(out_sh, "bool")
+    let ba = core.broadcast_to(a, out_sh)
+    let bb = core.broadcast_to(b, out_sh)
+    let out = []
+    if (core.is_complex(ba) or core.is_complex(bb)) and (kind == "eq" or kind == "ne"):
+        let ar = core.to_flat_real(ba)
+        let ai = core.to_flat_imag(ba)
+        let br = core.to_flat_real(bb)
+        let bi = core.to_flat_imag(bb)
+        for i in 0..len(ar):
+            let eqv = float(ar[i]) == float(br[i]) and float(ai[i]) == float(bi[i])
+            let r = eqv
+            if kind == "ne":
+                r = not eqv
+            if r:
+                out.push(1)
+            else:
+                out.push(0)
+        return core.from_flat(out_sh, out, "bool")
+    let af = core.to_flat_real(ba)
+    let bf = core.to_flat_real(bb)
+    for i in 0..len(af):
+        let x = float(af[i])
+        let y = float(bf[i])
+        let r = false
+        if kind == "eq":
+            r = x == y
+        elif kind == "ne":
+            r = x != y
+        elif kind == "lt":
+            r = x < y
+        elif kind == "le":
+            r = x <= y
+        elif kind == "gt":
+            r = x > y
+        elif kind == "ge":
+            r = x >= y
+        elif kind == "and":
+            r = x != 0.0 and y != 0.0
+        elif kind == "or":
+            r = x != 0.0 or y != 0.0
+        elif kind == "xor":
+            r = (x != 0.0) != (y != 0.0)
+        if r:
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(out_sh, out, "bool")
+
+pub fn eq(a: map, b: map) -> map = cmp_op(a, b, "eq")
+pub fn ne(a: map, b: map) -> map = cmp_op(a, b, "ne")
+pub fn lt(a: map, b: map) -> map = cmp_op(a, b, "lt")
+pub fn le(a: map, b: map) -> map = cmp_op(a, b, "le")
+pub fn gt(a: map, b: map) -> map = cmp_op(a, b, "gt")
+pub fn ge(a: map, b: map) -> map = cmp_op(a, b, "ge")
+pub fn logical_and(a: map, b: map) -> map = cmp_op(a, b, "and")
+pub fn logical_or(a: map, b: map) -> map = cmp_op(a, b, "or")
+pub fn logical_xor(a: map, b: map) -> map = cmp_op(a, b, "xor")
+
+pub fn logical_not(a: map) -> map:
+    let out = []
+    for v in core.to_flat_real(a):
+        if float(v) == 0.0:
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "bool")
+
+pub fn isnan(a: map) -> map:
+    let ar = core.to_flat_real(a)
+    let ai = core.to_flat_imag(a)
+    let out = []
+    for i in 0..len(ar):
+        if math.isnan(float(ar[i])) or math.isnan(float(ai[i])):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "bool")
+
+pub fn isinf(a: map) -> map:
+    let ar = core.to_flat_real(a)
+    let ai = core.to_flat_imag(a)
+    let out = []
+    for i in 0..len(ar):
+        if math.isinf(float(ar[i])) or math.isinf(float(ai[i])):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "bool")
+
+pub fn isfinite(a: map) -> map:
+    let ar = core.to_flat_real(a)
+    let ai = core.to_flat_imag(a)
+    let out = []
+    for i in 0..len(ar):
+        if math.isfinite(float(ar[i])) and math.isfinite(float(ai[i])):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "bool")
+
+pub fn signbit(a: map) -> map:
+    let out = []
+    for v in core.to_flat_real(a):
+        let x = float(v)
+        if x < 0.0 or (x == 0.0 and math.copysign(1.0, x) < 0.0):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(a["shape"], out, "bool")
+
+pub fn nan_to_num(a: map, nan_v: f64 = 0.0, posinf: f64 = 1.0e30, neginf: f64 = -1.0e30) -> map:
+    let out = []
+    for v in core.to_flat_real(a):
+        let x = float(v)
+        if math.isnan(x):
+            out.push(nan_v)
+        elif math.isinf(x):
+            if x > 0.0:
+                out.push(posinf)
+            else:
+                out.push(neginf)
+        else:
+            out.push(x)
+    return core.from_flat(a["shape"], out, "f64")
+
+# --- Bitwise Operations ---
+fn bit_op(a: map, b: map, op: str) -> map:
+    let out_sh = bin_fast_shape(a, b)
+    let dt = core.promote_types(str(a["dtype"]), str(b["dtype"]))
+    let af = core.to_flat_real(core.broadcast_to(a, out_sh))
+    let bf = core.to_flat_real(core.broadcast_to(b, out_sh))
+    let out = []
+    for i in 0..len(af):
+        let x = int(af[i])
+        let y = int(bf[i])
+        if op == "and":
+            out.push(x & y)
+        elif op == "or":
+            out.push(x | y)
+        elif op == "xor":
+            out.push(x ^ y)
+        elif op == "shl":
+            out.push(x << y)
+        else:
+            out.push(x >> y)
+    return core.from_flat(out_sh, out, dt)
+
+pub fn bitwise_and(a: map, b: map) -> map = bit_op(a, b, "and")
+pub fn bitwise_or(a: map, b: map) -> map = bit_op(a, b, "or")
+pub fn bitwise_xor(a: map, b: map) -> map = bit_op(a, b, "xor")
+pub fn left_shift(a: map, b: map) -> map = bit_op(a, b, "shl")
+pub fn right_shift(a: map, b: map) -> map = bit_op(a, b, "shr")
+
+pub fn bitwise_not(a: map) -> map:
+    let dt = str(a["dtype"])
+    let out = []
+    for v in core.to_flat_real(a):
+        if dt == "bool":
+            if int(v) == 0:
+                out.push(1)
+            else:
+                out.push(0)
+        else:
+            out.push(-int(v) - 1)
+    return core.from_flat(a["shape"], out, dt)
+
+pub fn packbits(a: map) -> map:
+    let flat = core.to_flat_real(core.flatten(a))
+    let n = len(flat)
+    let out = []
+    let i = 0
+    while i < n:
+        let byte_v = 0
+        for bit in 0..8:
+            byte_v = byte_v << 1
+            if i + bit < n and float(flat[i + bit]) != 0.0:
+                byte_v = byte_v | 1
+        out.push(byte_v)
+        i = i + 8
+    return core.from_flat([len(out)], out, "u8")
+
+pub fn unpackbits(a: map) -> map:
+    let flat = core.to_flat_real(core.flatten(a))
+    let out = []
+    for v in flat:
+        let b = int(v) & 255
+        let s = 7
+        while s >= 0:
+            out.push((b >> s) & 1)
+            s = s - 1
+    return core.from_flat([len(out)], out, "u8")

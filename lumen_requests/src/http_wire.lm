@@ -1,0 +1,145 @@
+# Low-level HTTP/1.1 wire helpers: limits, retry defaults, hex/chunked decoding,
+# charset detection, gzip/deflate/zstd decompression with bomb guard, and multipart builder.
+
+import bytes
+import compress
+import decimal
+import uuid
+
+pub fn default_limits() -> map:
+    return {
+        "max_header_bytes": 65536,
+        "max_response_bytes": 33554432,
+        "max_decompressed_bytes": 67108864,
+        "max_redirects": 10,
+    }
+
+pub fn default_retry_policy() -> map:
+    return {
+        "max_retries": 2,
+        "backoff_ms": 100,
+        "max_backoff_ms": 2000,
+        "retry_statuses": [429, 502, 503, 504],
+        "retry_methods": ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"],
+    }
+
+pub fn req_to_f64(val) -> f64:
+    let t = type(val)
+    if t == "f64":
+        return val
+    if t == "i64":
+        return val * 1.0
+    return decimal.to_float(str(val))
+
+fn parse_hex_int(s: str) -> i64:
+    let digits = "0123456789abcdef"
+    let v = 0
+    let ls = s.trim().lower()
+    for i in 0..len(ls):
+        let d = digits.find(ls[i:i + 1])
+        if d < 0:
+            raise "lumen_requests: invalid chunk size hex: " + s
+        v = v * 16 + d
+    return v
+
+pub fn decode_chunked_body(raw_body: str, max_bytes: i64) -> str:
+    let pos = 0
+    let n = len(raw_body)
+    let total = 0
+    let out = ""
+    while pos < n:
+        let crlf = raw_body[pos:n].find("\r\n")
+        if crlf < 0:
+            break
+        let sz_line = raw_body[pos:pos + crlf]
+        let semi = sz_line.find(";")
+        if semi >= 0:
+            sz_line = sz_line[0:semi]
+        if len(sz_line.trim()) == 0:
+            break
+        let sz = parse_hex_int(sz_line)
+        pos = pos + crlf + 2
+        if sz == 0:
+            break
+        total = total + sz
+        if total > max_bytes:
+            raise "lumen_requests: chunked response exceeds max_response_bytes"
+        if pos + sz > n:
+            raise "lumen_requests: truncated chunked response"
+        out = out + raw_body[pos:pos + sz]
+        pos = pos + sz + 2
+    return out
+
+pub fn detect_charset(content_type: str, body: str) -> str:
+    let ct = content_type.lower()
+    let ci = ct.find("charset=")
+    if ci >= 0:
+        let rest = ct[ci + 8:len(ct)].trim()
+        let semi = rest.find(";")
+        if semi >= 0:
+            rest = rest[0:semi].trim()
+        return rest.replace("\"", "").replace("'", "").trim().lower()
+    let head = body
+    if len(head) > 1024:
+        head = body[0:1024]
+    let hl = head.lower()
+    let mc = hl.find("charset=")
+    if mc >= 0:
+        let r = hl[mc + 8:len(hl)].trim()
+        if r.starts_with("\"") or r.starts_with("'"):
+            r = r[1:len(r)]
+        let cs = ""
+        for i in 0..len(r):
+            let ch = r[i:i + 1]
+            if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") or ch == "-" or ch == "_":
+                cs = cs + ch
+            else:
+                break
+        if len(cs) > 0:
+            return cs
+    return "utf-8"
+
+pub fn decompress_body(raw_bytes: list, encoding: str, max_out: i64) -> list:
+    let enc = encoding.trim().lower()
+    if len(enc) == 0 or enc == "identity":
+        return raw_bytes
+    let out = raw_bytes
+    if enc == "gzip":
+        out = compress.gunzip(raw_bytes)
+    elif enc == "deflate":
+        out = compress.inflate(raw_bytes)
+    elif enc == "zstd":
+        out = compress.zstd_decompress(raw_bytes)
+    elif enc == "br":
+        raise "lumen_requests: brotli decompression not available in Lumen 0.90.0 stdlib"
+    if len(out) > max_out:
+        raise "lumen_requests: decompressed response exceeds max_decompressed_bytes"
+    return out
+
+pub fn build_multipart(fields: map?, files: list?) -> map:
+    let boundary = "----LumenReq" + uuid.v4().replace("-", "")
+    let body = ""
+    if fields != nil:
+        for k in fields.keys():
+            body = body + "--" + boundary + "\r\n"
+            body = body + "Content-Disposition: form-data; name=\"" + str(k) + "\"\r\n\r\n"
+            body = body + str(fields[k]) + "\r\n"
+    if files != nil:
+        for f in files:
+            let fld = str(f.get("field", "file"))
+            let fname = str(f.get("filename", "upload.bin"))
+            let ct = str(f.get("content_type", "application/octet-stream"))
+            let content = ""
+            if f.has("content"):
+                content = str(f["content"])
+            elif f.has("bytes"):
+                content = bytes.to_str(f["bytes"])
+            body = body + "--" + boundary + "\r\n"
+            body = body + "Content-Disposition: form-data; name=\"" + fld + "\"; filename=\"" + fname + "\"\r\n"
+            body = body + "Content-Type: " + ct + "\r\n\r\n"
+            body = body + content + "\r\n"
+    body = body + "--" + boundary + "--\r\n"
+    return {
+        "content_type": "multipart/form-data; boundary=" + boundary,
+        "body": body,
+    }

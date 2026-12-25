@@ -1,0 +1,533 @@
+# Text & database I/O (CSV/TSV, JSON/NDJSON, json_normalize, SQLite, MsgPack)
+# for lumen_dataframe v0.1.0.
+
+import fs
+import json
+import encoding
+import sqlite
+import bytes
+import .schema
+import .index
+import .series
+import .series_ops
+import .series_stats
+import .dataframe
+import .df_ops
+
+# ==============================================================================
+# CSV / TSV (RFC 4180 state machine parser + writer)
+# ==============================================================================
+
+pub fn parse_csv_rows(text_in: str, sep: str = ",", quotechar: str = "\"", comment: str = "", skip_blank_lines: bool = true) -> list:
+    let text = text_in
+    # Strip UTF-8 BOM (EF BB BF)
+    if len(text) >= 3 and ord(text[0]) == 239 and ord(text[1]) == 187 and ord(text[2]) == 191:
+        text = text[3:len(text)]
+    if len(sep) == 0:
+        raise "lumen_dataframe: CSV separator cannot be empty"
+    let sep_ch = sep[0]
+    let q_ch = ""
+    if len(quotechar) > 0:
+        q_ch = quotechar[0]
+    let c_ch = ""
+    if len(comment) > 0:
+        c_ch = comment[0]
+    let rows = []
+    let row = []
+    let field = ""
+    let in_quotes = false
+    let at_field_start = true
+    let i = 0
+    let n = len(text)
+    while i < n:
+        let ch = text[i]
+        if in_quotes:
+            if q_ch != "" and ch == q_ch:
+                if i + 1 < n and text[i + 1] == q_ch:
+                    field = field + q_ch
+                    i = i + 2
+                    continue
+                in_quotes = false
+                i = i + 1
+                continue
+            field = field + ch
+            i = i + 1
+            continue
+        if at_field_start and len(row) == 0 and c_ch != "" and ch == c_ch:
+            while i < n and text[i] != "\n" and text[i] != "\r":
+                i = i + 1
+            if i < n and text[i] == "\r" and i + 1 < n and text[i + 1] == "\n":
+                i = i + 2
+            else:
+                if i < n:
+                    i = i + 1
+            continue
+        if at_field_start and q_ch != "" and ch == q_ch:
+            in_quotes = true
+            at_field_start = false
+            i = i + 1
+            continue
+        if ch == sep_ch:
+            row.push(field)
+            field = ""
+            at_field_start = true
+            i = i + 1
+            continue
+        if ch == "\r" or ch == "\n":
+            row.push(field)
+            field = ""
+            at_field_start = true
+            if ch == "\r" and i + 1 < n and text[i + 1] == "\n":
+                i = i + 2
+            else:
+                i = i + 1
+            if skip_blank_lines and len(row) == 1 and row[0] == "":
+                row = []
+                continue
+            rows.push(row)
+            row = []
+            continue
+        field = field + ch
+        at_field_start = false
+        i = i + 1
+    if in_quotes:
+        raise "lumen_dataframe: unterminated quoted field in CSV"
+    if not at_field_start or len(row) > 0:
+        row.push(field)
+        if not (skip_blank_lines and len(row) == 1 and row[0] == ""):
+            rows.push(row)
+    return rows
+
+fn _dedup_col_names(names: list) -> list:
+    let seen = {}
+    let out = []
+    for raw in names:
+        let nm = raw.trim()
+        if nm == "":
+            nm = "unnamed"
+        if not seen.has(nm):
+            seen[nm] = 1
+            out.push(nm)
+        else:
+            let idx = seen[nm]
+            let cand = nm + "." + str(idx)
+            while seen.has(cand):
+                idx = idx + 1
+                cand = nm + "." + str(idx)
+            seen[nm] = idx + 1
+            seen[cand] = 1
+            out.push(cand)
+    return out
+
+pub fn read_csv(text: str, sep: str = ",", has_header: bool = true, names: list = [], usecols: list = [], skiprows: i64 = 0, nrows: i64 = -1, na_values: list = ["", "NA", "N/A", "null", "NULL", "None", "nan", "NaN"], dtypes_map: map = {}, parse_dates: bool = false, comment: str = "", quotechar: str = "\"") -> map:
+    let all_rows = parse_csv_rows(text, sep, quotechar, comment, true)
+    if skiprows > 0:
+        all_rows = series.slice_list(all_rows, skiprows, len(all_rows))
+    if len(all_rows) == 0:
+        if len(names) > 0:
+            return dataframe.empty_df(names)
+        return dataframe.empty_df([])
+    let cols = []
+    let data_start = 0
+    if has_header:
+        cols = _dedup_col_names(all_rows[0])
+        data_start = 1
+    else:
+        if len(names) > 0:
+            cols = _dedup_col_names(names)
+        else:
+            let k = 0
+            while k < len(all_rows[0]):
+                cols.push("col_" + str(k))
+                k = k + 1
+    let data_rows = series.slice_list(all_rows, data_start, len(all_rows))
+    if nrows >= 0 and nrows < len(data_rows):
+        data_rows = series.slice_list(data_rows, 0, nrows)
+    let ncols = len(cols)
+    let keep_idx = []
+    let keep_names = []
+    let ci = 0
+    while ci < ncols:
+        if len(usecols) == 0 or schema.contains_str(usecols, cols[ci]):
+            keep_idx.push(ci)
+            keep_names.push(cols[ci])
+        ci = ci + 1
+    let sm = {}
+    let k = 0
+    while k < len(keep_idx):
+        let col_i = keep_idx[k]
+        let cname = keep_names[k]
+        let raw_col = []
+        for r in data_rows:
+            if col_i < len(r):
+                raw_col.push(r[col_i])
+            else:
+                raw_col.push("")
+        if dtypes_map.has(cname):
+            let dt = schema.normalize_dtype(dtypes_map[cname])
+            let vals = []
+            for rv in raw_col:
+                if schema.is_na_token(rv, na_values):
+                    vals.push(nil)
+                else:
+                    vals.push(schema.cast_value(rv, dt))
+            sm[cname] = series.series(cname, vals, dt, nil)
+        else:
+            let inf = schema.infer_column_from_strings(raw_col, na_values, parse_dates)
+            sm[cname] = series.make_series(cname, inf["dtype"], inf["data"], inf["valid"], nil, [], false)
+        k = k + 1
+    return dataframe.make_df(keep_names, sm, nil, {})
+
+pub fn read_csv_file(file_path: str, sep: str = ",", has_header: bool = true, usecols: list = [], skiprows: i64 = 0, nrows: i64 = -1, parse_dates: bool = false, dtypes_map: map = {}) -> map:
+    let st = fs.stat(file_path)
+    if st == nil or not st["is_file"]:
+        raise "lumen_dataframe: CSV file not found: " + file_path
+    if st["size"] > schema.MAX_FILE_BYTES:
+        raise "lumen_dataframe: CSV file exceeds MAX_FILE_BYTES"
+    let text = fs.read_text(file_path)
+    return read_csv(text, sep, has_header, [], usecols, skiprows, nrows, ["", "NA", "N/A", "null", "NULL", "None", "nan", "NaN"], dtypes_map, parse_dates, "", "\"")
+
+pub fn read_csv_glob(pattern: str, sep: str = ",", source_col: str = "") -> map:
+    let paths = fs.glob(pattern)
+    if len(paths) == 0:
+        raise "lumen_dataframe: no CSV files matched pattern: " + pattern
+    let frames = []
+    for p in paths:
+        let f = read_csv_file(p, sep)
+        if source_col != "":
+            f = dataframe.with_column(f, source_col, p, "str")
+        frames.push(f)
+    # Concatenate vertically
+    let cols = []
+    let seen = {}
+    for f in frames:
+        for c in f["columns"]:
+            if not seen.has(c):
+                seen[c] = true
+                cols.push(c)
+    let sm = {}
+    for c in cols:
+        let vals = []
+        let dt = ""
+        for f in frames:
+            if dataframe.has_col(f, c):
+                let s = f["series"][c]
+                if dt == "":
+                    dt = s["dtype"]
+                else:
+                    dt = schema.common_dtype(dt, s["dtype"])
+                for v in series.s_to_list(s):
+                    vals.push(v)
+            else:
+                let i = 0
+                while i < f["nrows"]:
+                    vals.push(nil)
+                    i = i + 1
+        sm[c] = series.series(c, vals, dt, nil)
+    return dataframe.make_df(cols, sm, nil, {})
+
+fn _csv_escape(cell: str, sep: str, quotechar: str, quote_all: bool) -> str:
+    let need = quote_all or cell.contains(sep) or cell.contains(quotechar) or cell.contains("\n") or cell.contains("\r")
+    if not need:
+        return cell
+    return quotechar + cell.replace(quotechar, quotechar + quotechar) + quotechar
+
+pub fn to_csv(df: map, sep: str = ",", include_header: bool = true, include_index: bool = false, na_rep: str = "", quote_all: bool = false, line_terminator: str = "\n") -> str:
+    let lines = []
+    let cols = df["columns"]
+    if include_header:
+        let hdr = []
+        if include_index:
+            let nm = index.index_name(df["index"])
+            hdr.push(_csv_escape(nm, sep, "\"", quote_all))
+        for c in cols:
+            hdr.push(_csv_escape(c, sep, "\"", quote_all))
+        lines.push(sep.join(hdr))
+    let n = df["nrows"]
+    let i = 0
+    while i < n:
+        let row = []
+        if include_index:
+            row.push(_csv_escape(str(index.index_at(df["index"], i)), sep, "\"", quote_all))
+        for c in cols:
+            let s = df["series"][c]
+            let txt = na_rep
+            if s["valid"][i]:
+                let v = series.s_iloc(s, i)
+                if s["dtype"] == "f64":
+                    txt = str(v)
+                else:
+                    if s["dtype"] == "date" or s["dtype"] == "datetime" or s["dtype"] == "duration" or s["dtype"] == "bool":
+                        txt = schema.format_cell(v, s["dtype"], 8)
+                    else:
+                        txt = str(v)
+            row.push(_csv_escape(txt, sep, "\"", quote_all))
+        lines.push(sep.join(row))
+        i = i + 1
+    return line_terminator.join(lines) + line_terminator
+
+pub fn write_csv(df: map, file_path: str, sep: str = ",", include_index: bool = false, na_rep: str = ""):
+    fs.write_text(file_path, to_csv(df, sep, true, include_index, na_rep, false, "\n"))
+
+# ==============================================================================
+# JSON / NDJSON / json_normalize
+# ==============================================================================
+
+pub fn read_json(raw: str, orient: str = "records", lines: bool = false) -> map:
+    if lines:
+        let recs = []
+        for line in raw.split("\n"):
+            let tr = line.trim()
+            if tr == "":
+                continue
+            let pr = json.parse_result(tr)
+            if not pr["ok"]:
+                raise "lumen_dataframe: invalid NDJSON line: " + pr["error"]
+            if type(pr["value"]) != "map":
+                raise "lumen_dataframe: NDJSON line must be a JSON object"
+            recs.push(pr["value"])
+        return dataframe.from_records(recs)
+    let pr = json.parse_result(raw)
+    if not pr["ok"]:
+        raise "lumen_dataframe: invalid JSON: " + pr["error"]
+    let val = pr["value"]
+    if orient == "records":
+        if type(val) != "list":
+            raise "lumen_dataframe: JSON orient='records' expects array"
+        return dataframe.from_records(val)
+    if orient == "columns":
+        if type(val) != "map":
+            raise "lumen_dataframe: JSON orient='columns' expects object"
+        return dataframe.from_columns(val)
+    if orient == "split":
+        if type(val) != "map" or not val.has("columns") or not val.has("data"):
+            raise "lumen_dataframe: JSON orient='split' requires columns and data"
+        let df = dataframe.from_rows(val["data"], val["columns"], {})
+        if val.has("index"):
+            let idx = index.index_from_list(val["index"], "")
+            return dataframe.make_df(df["columns"], df["series"], idx, {})
+        return df
+    if orient == "index":
+        if type(val) != "map":
+            raise "lumen_dataframe: JSON orient='index' expects object"
+        let idx_keys = val.keys()
+        let recs = []
+        for k in idx_keys:
+            recs.push(val[k])
+        let df = dataframe.from_records(recs)
+        return dataframe.make_df(df["columns"], df["series"], index.index_from_list(idx_keys, ""), {})
+    raise "lumen_dataframe: unsupported JSON orient '" + orient + "'"
+
+pub fn read_json_file(file_path: str, orient: str = "records", lines: bool = false) -> map:
+    let st = fs.stat(file_path)
+    if st == nil or not st["is_file"]:
+        raise "lumen_dataframe: JSON file not found: " + file_path
+    if st["size"] > schema.MAX_FILE_BYTES:
+        raise "lumen_dataframe: JSON file exceeds MAX_FILE_BYTES"
+    return read_json(fs.read_text(file_path), orient, lines)
+
+pub fn to_json(df: map, orient: str = "records", lines: bool = false, indent: i64 = 0) -> str:
+    if lines:
+        let recs = df_ops.to_records(df)
+        let out = []
+        for rec in recs:
+            out.push(json.stringify(rec))
+        return "\n".join(out) + "\n"
+    let obj = df_ops.to_dict(df, orient)
+    if indent > 0:
+        return json.pretty(obj, indent)
+    return json.stringify(obj)
+
+pub fn write_json(df: map, file_path: str, orient: str = "records", lines: bool = false, indent: i64 = 0):
+    fs.write_text(file_path, to_json(df, orient, lines, indent))
+
+fn _flatten_obj(obj: map, prefix: str, sep: str, max_depth: i64, depth: i64, out: map):
+    for k in obj.keys():
+        let full = k
+        if prefix != "":
+            full = prefix + sep + k
+        let v = obj[k]
+        if type(v) == "map" and (max_depth < 0 or depth < max_depth):
+            _flatten_obj(v, full, sep, max_depth, depth + 1, out)
+        else:
+            out[full] = v
+
+pub fn json_normalize(records: list, sep: str = ".", max_depth: i64 = -1) -> map:
+    let flat_recs = []
+    for rec in records:
+        if type(rec) != "map":
+            raise "lumen_dataframe: json_normalize expects list of maps"
+        let flat = {}
+        _flatten_obj(rec, "", sep, max_depth, 0, flat)
+        flat_recs.push(flat)
+    return dataframe.from_records(flat_recs)
+
+# ==============================================================================
+# SQLITE (via stdlib sqlite; parameterized + identifier quoting + transactions)
+# ==============================================================================
+
+fn _quote_ident(name: str) -> str:
+    return "\"" + name.replace("\"", "\"\"") + "\""
+
+fn _sqlite_type(dt: str) -> str:
+    if dt == "i64" or dt == "bool" or dt == "date" or dt == "datetime" or dt == "duration":
+        return "INTEGER"
+    if dt == "f64":
+        return "REAL"
+    return "TEXT"
+
+pub fn read_sql_query(db_or_path, sql: str, params: list = []) -> map:
+    let owned = false
+    let db = db_or_path
+    if type(db_or_path) == "str":
+        if not sqlite.available():
+            raise "lumen_dataframe: SQLite is not available on this host"
+        db = sqlite.open(db_or_path)
+        if db < 0:
+            raise "lumen_dataframe: failed to open SQLite DB: " + db_or_path
+        owned = true
+    let rows = sqlite.query_params(db, sql, params)
+    if owned:
+        sqlite.close(db)
+    return dataframe.from_records(rows)
+
+pub fn read_sql_table(db_or_path, table_name: str) -> map:
+    return read_sql_query(db_or_path, "SELECT * FROM " + _quote_ident(table_name), [])
+
+pub fn to_sql(df: map, db_or_path, table_name: str, if_exists: str = "fail", chunksize: i64 = 500):
+    let owned = false
+    let db = db_or_path
+    if type(db_or_path) == "str":
+        if not sqlite.available():
+            raise "lumen_dataframe: SQLite is not available on this host"
+        db = sqlite.open(db_or_path)
+        if db < 0:
+            raise "lumen_dataframe: failed to open SQLite DB: " + db_or_path
+        owned = true
+    let qtab = _quote_ident(table_name)
+    let exists_rows = sqlite.query_params(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table_name])
+    let exists = len(exists_rows) > 0
+    if exists and if_exists == "fail":
+        if owned:
+            sqlite.close(db)
+        raise "lumen_dataframe: SQLite table '" + table_name + "' already exists"
+    if exists and if_exists == "replace":
+        if not sqlite.exec(db, "DROP TABLE " + qtab):
+            let err = sqlite.error(db)
+            if owned:
+                sqlite.close(db)
+            raise "lumen_dataframe: DROP TABLE failed: " + err
+        exists = false
+    let cols = df["columns"]
+    if not exists:
+        let col_defs = []
+        for c in cols:
+            col_defs.push(_quote_ident(c) + " " + _sqlite_type(df["series"][c]["dtype"]))
+        let ddl = "CREATE TABLE " + qtab + " (" + ", ".join(col_defs) + ")"
+        if not sqlite.exec(db, ddl):
+            let err = sqlite.error(db)
+            if owned:
+                sqlite.close(db)
+            raise "lumen_dataframe: CREATE TABLE failed: " + err
+    if df["nrows"] > 0 and len(cols) > 0:
+        let qcols = []
+        let phs = []
+        for c in cols:
+            qcols.push(_quote_ident(c))
+            phs.push("?")
+        let ins_sql = "INSERT INTO " + qtab + " (" + ", ".join(qcols) + ") VALUES (" + ", ".join(phs) + ")"
+        if not sqlite.exec(db, "BEGIN"):
+            if owned:
+                sqlite.close(db)
+            raise "lumen_dataframe: BEGIN failed"
+        let i = 0
+        while i < df["nrows"]:
+            let params = []
+            for c in cols:
+                let s = df["series"][c]
+                if not s["valid"][i]:
+                    params.push(nil)
+                else:
+                    let v = series.s_iloc(s, i)
+                    if s["dtype"] == "list" or s["dtype"] == "object":
+                        params.push(json.stringify(v))
+                    else:
+                        params.push(v)
+            if not sqlite.exec_params(db, ins_sql, params):
+                let err = sqlite.error(db)
+                sqlite.exec(db, "ROLLBACK")
+                if owned:
+                    sqlite.close(db)
+                raise "lumen_dataframe: INSERT failed: " + err
+            i = i + 1
+        sqlite.exec(db, "COMMIT")
+    if owned:
+        sqlite.close(db)
+
+pub fn to_sql_script(df: map, table_name: str) -> str:
+    let qtab = _quote_ident(table_name)
+    let cols = df["columns"]
+    let col_defs = []
+    for c in cols:
+        col_defs.push(_quote_ident(c) + " " + _sqlite_type(df["series"][c]["dtype"]))
+    let lines = ["CREATE TABLE " + qtab + " (" + ", ".join(col_defs) + ");"]
+    let qcols = []
+    for c in cols:
+        qcols.push(_quote_ident(c))
+    let col_list = ", ".join(qcols)
+    let i = 0
+    while i < df["nrows"]:
+        let vals = []
+        for c in cols:
+            let s = df["series"][c]
+            if not s["valid"][i]:
+                vals.push("NULL")
+            else:
+                let v = series.s_iloc(s, i)
+                if s["dtype"] == "i64" or s["dtype"] == "f64" or s["dtype"] == "date" or s["dtype"] == "datetime" or s["dtype"] == "duration":
+                    vals.push(str(v))
+                else:
+                    if s["dtype"] == "bool":
+                        if v:
+                            vals.push("1")
+                        else:
+                            vals.push("0")
+                    else:
+                        vals.push("'" + str(v).replace("'", "''") + "'")
+        lines.push("INSERT INTO " + qtab + " (" + col_list + ") VALUES (" + ", ".join(vals) + ");")
+        i = i + 1
+    return "\n".join(lines) + "\n"
+
+# ==============================================================================
+# MSGPACK (lossless fast columnar binary snapshot via stdlib encoding)
+# ==============================================================================
+
+pub fn to_msgpack(df: map) -> list:
+    let cols = []
+    for c in df["columns"]:
+        let s = df["series"][c]
+        cols.push({"name": c, "dtype": s["dtype"], "data": series.s_to_list(s), "valid": s["valid"], "categories": s["categories"], "ordered": s["ordered"]})
+    let payload = {"format": "lumen_dataframe_v1", "columns": cols, "index": index.index_to_list(df["index"]), "index_name": index.index_name(df["index"])}
+    return encoding.msgpack_encode(payload)
+
+pub fn read_msgpack(raw_bytes: list) -> map:
+    let payload = encoding.msgpack_decode(raw_bytes)
+    if type(payload) != "map" or not payload.has("columns"):
+        raise "lumen_dataframe: invalid msgpack dataframe payload"
+    let cols = []
+    let sm = {}
+    for entry in payload["columns"]:
+        let nm = entry["name"]
+        let dt = entry["dtype"]
+        cols.push(nm)
+        if dt == "categorical":
+            sm[nm] = series.make_categorical(nm, entry["data"], entry["categories"], entry["ordered"], nil)
+        else:
+            sm[nm] = series.make_series(nm, dt, entry["data"], entry["valid"], nil, [], false)
+    if payload.has("index"):
+        let inm = ""
+        if payload.has("index_name"):
+            inm = payload["index_name"]
+        let idx = index.index_from_list(payload["index"], inm)
+        return dataframe.make_df(cols, sm, idx, {})
+    return dataframe.make_df(cols, sm, nil, {})

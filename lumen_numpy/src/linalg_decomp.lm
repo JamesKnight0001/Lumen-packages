@@ -1,0 +1,481 @@
+# General real eig/eigvals (Hessenberg-QR + complex inverse iteration), one-sided Jacobi SVD,
+# pinv, lstsq, matrix_rank, cond, matrix_exp, tensorsolve, and tensorinv.
+
+import math
+import .core
+import .creation
+import .linalg
+
+# General real eigenvalues via Hessenberg reduction + shifted QR iteration (returns c128!)
+fn hessenberg_inplace(h: list, n: i64):
+    for k in 0..(n - 2):
+        let norm_x = 0.0
+        for i in (k + 1)..n:
+            norm_x = norm_x + h[i * n + k] * h[i * n + k]
+        norm_x = math.sqrt(norm_x)
+        if norm_x < 1.0e-15:
+            continue
+        let sz = n - (k + 1)
+        let v = []
+        for i in 0..sz:
+            v.push(h[(k + 1 + i) * n + k])
+        let sgn = 1.0
+        if v[0] < 0.0:
+            sgn = -1.0
+        v[0] = v[0] + sgn * norm_x
+        let vv = 0.0
+        for x in v:
+            vv = vv + x * x
+        if vv < 1.0e-30:
+            continue
+        let beta = 2.0 / vv
+        for j in k..n:
+            let dv = 0.0
+            for i in 0..sz:
+                dv = dv + v[i] * h[(k + 1 + i) * n + j]
+            for i in 0..sz:
+                h[(k + 1 + i) * n + j] = h[(k + 1 + i) * n + j] - beta * v[i] * dv
+        for i in 0..n:
+            let dv = 0.0
+            for j in 0..sz:
+                dv = dv + h[i * n + (k + 1 + j)] * v[j]
+            for j in 0..sz:
+                h[i * n + (k + 1 + j)] = h[i * n + (k + 1 + j)] - beta * dv * v[j]
+
+pub fn eigvals(a: map) -> map:
+    let mat = linalg.mat_2d(a, "eigvals")
+    let n = linalg.ensure_square(mat, "eigvals")
+    if n == 0:
+        return core.zeros([0], "c128")
+    if n == 1:
+        return core.from_flat([1], [[float(mat["d"][0]), 0.0]], "c128")
+    let h = []
+    for v in mat["d"]:
+        h.push(float(v))
+    if n > 2:
+        hessenberg_inplace(h, n)
+    let evals = []
+    let m = n
+    let iter_cnt = 0
+    let max_iters = 120 * n
+    while m > 0 and iter_cnt < max_iters:
+        if m == 1:
+            evals.push([h[0], 0.0])
+            m = 0
+            break
+        let sub_idx = (m - 1) * n + (m - 2)
+        let tol = 1.0e-12 * (math.abs(h[(m - 2) * n + (m - 2)]) + math.abs(h[(m - 1) * n + (m - 1)]) + 1.0e-15)
+        if math.abs(h[sub_idx]) <= tol:
+            evals.push([h[(m - 1) * n + (m - 1)], 0.0])
+            m = m - 1
+            iter_cnt = 0
+            continue
+        if m == 2:
+            let a00 = h[0]
+            let a01 = h[1]
+            let a10 = h[n]
+            let a11 = h[n + 1]
+            let tr = 0.5 * (a00 + a11)
+            let disc = 0.25 * (a00 - a11) * (a00 - a11) + a01 * a10
+            if disc >= 0.0:
+                let sd = math.sqrt(disc)
+                evals.push([tr + sd, 0.0])
+                evals.push([tr - sd, 0.0])
+            else:
+                let sd = math.sqrt(-disc)
+                evals.push([tr, sd])
+                evals.push([tr, -sd])
+            m = 0
+            break
+        let sub2 = (m - 2) * n + (m - 3)
+        let tol2 = 1.0e-12 * (math.abs(h[(m - 3) * n + (m - 3)]) + math.abs(h[(m - 2) * n + (m - 2)]) + 1.0e-15)
+        if math.abs(h[sub2]) <= tol2:
+            let a00 = h[(m - 2) * n + (m - 2)]
+            let a01 = h[(m - 2) * n + (m - 1)]
+            let a10 = h[(m - 1) * n + (m - 2)]
+            let a11 = h[(m - 1) * n + (m - 1)]
+            let tr = 0.5 * (a00 + a11)
+            let disc = 0.25 * (a00 - a11) * (a00 - a11) + a01 * a10
+            if disc >= 0.0:
+                let sd = math.sqrt(disc)
+                evals.push([tr + sd, 0.0])
+                evals.push([tr - sd, 0.0])
+            else:
+                let sd = math.sqrt(-disc)
+                evals.push([tr, sd])
+                evals.push([tr, -sd])
+            m = m - 2
+            iter_cnt = 0
+            continue
+        # Wilkinson shift (with exceptional shift every 10 iters to break cycles)
+        let mu = h[(m - 1) * n + (m - 1)]
+        if iter_cnt % 10 == 9:
+            mu = mu + 0.75 * math.abs(h[(m - 1) * n + (m - 2)])
+        let cs = []
+        let sns = []
+        for i in 0..m:
+            h[i * n + i] = h[i * n + i] - mu
+        for k in 0..(m - 1):
+            let x = h[k * n + k]
+            let y = h[(k + 1) * n + k]
+            let r = math.hypot(x, y)
+            let c = 1.0
+            let sn = 0.0
+            if r > 1.0e-30:
+                c = x / r
+                sn = y / r
+            cs.push(c)
+            sns.push(sn)
+            for j in k..m:
+                let t1 = c * h[k * n + j] + sn * h[(k + 1) * n + j]
+                let t2 = -sn * h[k * n + j] + c * h[(k + 1) * n + j]
+                h[k * n + j] = t1
+                h[(k + 1) * n + j] = t2
+        for k in 0..(m - 1):
+            let c = cs[k]
+            let sn = sns[k]
+            for i in 0..m:
+                let t1 = h[i * n + k] * c + h[i * n + (k + 1)] * sn
+                let t2 = -h[i * n + k] * sn + h[i * n + (k + 1)] * c
+                h[i * n + k] = t1
+                h[i * n + (k + 1)] = t2
+        for i in 0..m:
+            h[i * n + i] = h[i * n + i] + mu
+        iter_cnt = iter_cnt + 1
+    return core.from_flat([len(evals)], evals, "c128")
+
+fn solve_complex_vec(a_d: list, n: i64, lam_r: f64, lam_i: f64) -> list:
+    # Shifted complex Gaussian elimination to find null eigenvector for (A - lam*I)v = 0
+    let mat_r = []
+    let mat_i = []
+    for i in 0..n:
+        for j in 0..n:
+            let rv = float(a_d[i * n + j])
+            let iv = 0.0
+            if i == j:
+                rv = rv - lam_r
+                iv = -lam_i
+            mat_r.push(rv)
+            mat_i.push(iv)
+    let rhs_r = []
+    let rhs_i = []
+    for i in 0..n:
+        rhs_r.push(1.0 + 0.13 * (i * 1.0))
+        rhs_i.push(0.07 * (i * 1.0))
+    for k in 0..n:
+        let piv = k
+        let pmax = math.hypot(mat_r[k * n + k], mat_i[k * n + k])
+        for r in (k + 1)..n:
+            let av = math.hypot(mat_r[r * n + k], mat_i[r * n + k])
+            if av > pmax:
+                pmax = av
+                piv = r
+        if piv != k:
+            for c in k..n:
+                let tr = mat_r[k * n + c]
+                let ti = mat_i[k * n + c]
+                mat_r[k * n + c] = mat_r[piv * n + c]
+                mat_i[k * n + c] = mat_i[piv * n + c]
+                mat_r[piv * n + c] = tr
+                mat_i[piv * n + c] = ti
+            let rr = rhs_r[k]
+            let ri = rhs_i[k]
+            rhs_r[k] = rhs_r[piv]
+            rhs_i[k] = rhs_i[piv]
+            rhs_r[piv] = rr
+            rhs_i[piv] = ri
+        let dr = mat_r[k * n + k]
+        let di = mat_i[k * n + k]
+        if math.hypot(dr, di) < 1.0e-12:
+            dr = 1.0e-12
+            di = 0.0
+            mat_r[k * n + k] = dr
+        for r in (k + 1)..n:
+            let f = creation.c_div(mat_r[r * n + k], mat_i[r * n + k], dr, di)
+            for c in k..n:
+                let p = creation.c_mul(f[0], f[1], mat_r[k * n + c], mat_i[k * n + c])
+                mat_r[r * n + c] = mat_r[r * n + c] - p[0]
+                mat_i[r * n + c] = mat_i[r * n + c] - p[1]
+            let pr = creation.c_mul(f[0], f[1], rhs_r[k], rhs_i[k])
+            rhs_r[r] = rhs_r[r] - pr[0]
+            rhs_i[r] = rhs_i[r] - pr[1]
+    let xr = []
+    let xi = []
+    for _ in 0..n:
+        xr.push(0.0)
+        xi.push(0.0)
+    let i = n - 1
+    while i >= 0:
+        let sr = rhs_r[i]
+        let si = rhs_i[i]
+        for j in (i + 1)..n:
+            let p = creation.c_mul(mat_r[i * n + j], mat_i[i * n + j], xr[j], xi[j])
+            sr = sr - p[0]
+            si = si - p[1]
+        let dv = creation.c_div(sr, si, mat_r[i * n + i], mat_i[i * n + i])
+        xr[i] = dv[0]
+        xi[i] = dv[1]
+        i = i - 1
+    let nrm = 0.0
+    for k in 0..n:
+        nrm = nrm + xr[k] * xr[k] + xi[k] * xi[k]
+    nrm = math.sqrt(nrm)
+    let out = []
+    for k in 0..n:
+        if nrm > 1.0e-30:
+            out.push([xr[k] / nrm, xi[k] / nrm])
+        else:
+            out.push([0.0, 0.0])
+    return out
+
+pub fn eig(a: map) -> map:
+    let mat = linalg.mat_2d(a, "eig")
+    let n = linalg.ensure_square(mat, "eig")
+    let evals_arr = eigvals(a)
+    let evs = core.to_flat(evals_arr)
+    let vecs = []
+    for _ in 0..(n * n):
+        vecs.push([0.0, 0.0])
+    for j in 0..n:
+        let v = solve_complex_vec(mat["d"], n, float(evs[j][0]), float(evs[j][1]))
+        for i in 0..n:
+            vecs[i * n + j] = v[i]
+    return {"values": evals_arr, "vectors": core.from_flat([n, n], vecs, "c128")}
+
+# One-sided Jacobi SVD (accurate for tall/square/wide & ill-conditioned/rank-deficient matrices!)
+pub fn svd(a: map, full_matrices: bool = false) -> map:
+    let mat = linalg.mat_2d(a, "svd")
+    let m = int(mat["m"])
+    let n = int(mat["n"])
+    if m < n:
+        let res = svd(core.T(a), full_matrices)
+        return {"U": core.T(res["Vt"]), "S": res["S"], "Vt": core.T(res["U"])}
+    let w = []
+    for v in mat["d"]:
+        w.push(float(v))
+    let v = []
+    for i in 0..n:
+        for j in 0..n:
+            if i == j:
+                v.push(1.0)
+            else:
+                v.push(0.0)
+    for _ in 0..60:
+        let converged = true
+        for p in 0..(n - 1):
+            for q in (p + 1)..n:
+                let alpha = 0.0
+                let beta = 0.0
+                let gamma = 0.0
+                for i in 0..m:
+                    let wp = w[i * n + p]
+                    let wq = w[i * n + q]
+                    alpha = alpha + wp * wp
+                    beta = beta + wq * wq
+                    gamma = gamma + wp * wq
+                if math.abs(gamma) <= 1.0e-14 * math.sqrt(alpha * beta + 1.0e-30):
+                    continue
+                converged = false
+                let zeta = (beta - alpha) / (2.0 * gamma)
+                let sgn = 1.0
+                if zeta < 0.0:
+                    sgn = -1.0
+                let t = sgn / (math.abs(zeta) + math.sqrt(1.0 + zeta * zeta))
+                let c = 1.0 / math.sqrt(1.0 + t * t)
+                let sn = c * t
+                for i in 0..m:
+                    let wp = w[i * n + p]
+                    let wq = w[i * n + q]
+                    w[i * n + p] = c * wp - sn * wq
+                    w[i * n + q] = sn * wp + c * wq
+                for i in 0..n:
+                    let vp = v[i * n + p]
+                    let vq = v[i * n + q]
+                    v[i * n + p] = c * vp - sn * vq
+                    v[i * n + q] = sn * vp + c * vq
+        if converged:
+            break
+    let norms = []
+    let order = []
+    for j in 0..n:
+        let s = 0.0
+        for i in 0..m:
+            s = s + w[i * n + j] * w[i * n + j]
+        norms.push(math.sqrt(s))
+        order.push(j)
+    for i in 0..n:
+        for j in (i + 1)..n:
+            if norms[order[j]] > norms[order[i]]:
+                let tmp = order[i]
+                order[i] = order[j]
+                order[j] = tmp
+    let sing = []
+    let u = []
+    let vt = []
+    for _ in 0..(m * n):
+        u.push(0.0)
+    for _ in 0..(n * n):
+        vt.push(0.0)
+    for c in 0..n:
+        let col = order[c]
+        let sv = norms[col]
+        sing.push(sv)
+        for j in 0..n:
+            vt[c * n + j] = v[j * n + col]
+        if sv > 1.0e-14:
+            for i in 0..m:
+                u[i * n + c] = w[i * n + col] / sv
+    let u_arr = core.from_flat([m, n], u, "f64")
+    if full_matrices and m > n:
+        let q_ext = linalg.qr(u_arr, "complete")["Q"]
+        return {"U": q_ext, "S": core.from_flat([n], sing, "f64"), "Vt": core.from_flat([n, n], vt, "f64")}
+    return {"U": u_arr, "S": core.from_flat([n], sing, "f64"), "Vt": core.from_flat([n, n], vt, "f64")}
+
+pub fn svdvals(a: map) -> map = svd(a, false)["S"]
+
+pub fn pinv(a: map, rcond: f64 = 1.0e-15) -> map:
+    let res = svd(a, false)
+    let s = core.to_flat_real(res["S"])
+    let smax = 0.0
+    for sv in s:
+        if float(sv) > smax:
+            smax = float(sv)
+    let tol = rcond * smax
+    let sinv = []
+    for sv in s:
+        if float(sv) > tol:
+            sinv.push(1.0 / float(sv))
+        else:
+            sinv.push(0.0)
+    return linalg.matmul(linalg.matmul(core.T(res["Vt"]), creation.diag(core.from_flat([len(sinv)], sinv, "f64"), 0)), core.T(res["U"]))
+
+pub fn lstsq(a: map, b: map, rcond: f64 = 1.0e-12) -> map:
+    let p = pinv(a, rcond)
+    let x = linalg.dot(p, core.flatten(b))
+    let resid = core.to_flat_real(linalg.dot(a, x))
+    let bf = core.to_flat_real(core.flatten(b))
+    let rsum = 0.0
+    for i in 0..len(bf):
+        let d = resid[i] - float(bf[i])
+        rsum = rsum + d * d
+    return {"x": x, "residuals": rsum, "rank": matrix_rank(a, rcond)}
+
+pub fn matrix_rank(a: map, tol: f64 = 1.0e-10) -> i64:
+    let s = core.to_flat_real(svdvals(a))
+    let rank = 0
+    for sv in s:
+        if float(sv) > tol:
+            rank = rank + 1
+    return rank
+
+pub fn cond(a: map) -> f64:
+    let s = core.to_flat_real(svdvals(a))
+    let smin = float(s[len(s) - 1])
+    if smin <= 1.0e-15:
+        return math.inf()
+    return float(s[0]) / smin
+
+pub fn matrix_power(a: map, n: i64) -> map:
+    let mat = linalg.mat_2d(a, "matrix_power")
+    let dim = linalg.ensure_square(mat, "matrix_power")
+    if n == 0:
+        return creation.eye(dim, dim, 0, "f64")
+    let base = core.astype(a, "f64")
+    let exp = n
+    if exp < 0:
+        base = linalg.inv(base)
+        exp = -exp
+    let result = creation.eye(dim, dim, 0, "f64")
+    while exp > 0:
+        if (exp % 2) == 1:
+            result = linalg.matmul(result, base)
+        exp = exp / 2
+        if exp > 0:
+            base = linalg.matmul(base, base)
+    return result
+
+# Scaling-and-squaring Taylor/PadÃƒÂ© matrix exponential
+pub fn matrix_exp(a: map) -> map:
+    let mat = linalg.mat_2d(a, "matrix_exp")
+    let n = linalg.ensure_square(mat, "matrix_exp")
+    let nrm = linalg.norm_basic(a, "1")
+    let s = 0
+    while nrm > 0.5:
+        nrm = nrm * 0.5
+        s = s + 1
+    let scale = math.pow(2.0, s * 1.0)
+    let af = []
+    for v in mat["d"]:
+        af.push(float(v) / scale)
+    let a_s = core.from_flat([n, n], af, "f64")
+    let res = creation.eye(n, n, 0, "f64")
+    let term = creation.eye(n, n, 0, "f64")
+    for k in 1..19:
+        term = linalg.matmul(term, a_s)
+        let tf = core.to_flat_real(term)
+        let rf = core.to_flat_real(res)
+        let nxt_t = []
+        let nxt_r = []
+        let inv_k = 1.0 / (k * 1.0)
+        for i in 0..len(tf):
+            let v = float(tf[i]) * inv_k
+            nxt_t.push(v)
+            nxt_r.push(float(rf[i]) + v)
+        term = core.from_flat([n, n], nxt_t, "f64")
+        res = core.from_flat([n, n], nxt_r, "f64")
+    for _ in 0..s:
+        res = linalg.matmul(res, res)
+    return res
+
+pub fn tensorsolve(a: map, b: map) -> map:
+    let nb = core.ndim(b)
+    let sa = a["shape"]
+    let na = len(sa)
+    let split_ax = na - nb
+    if split_ax <= 0:
+        raise "lumen_numpy.linalg.tensorsolve: incompatible tensor ranks"
+    let m = 1
+    for i in 0..nb:
+        m = m * int(sa[i])
+    let n = 1
+    for i in nb..na:
+        n = n * int(sa[i])
+    let out_sh = []
+    for i in nb..na:
+        out_sh.push(int(sa[i]))
+    let a2 = core.reshape(a, [m, n])
+    let b1 = core.flatten(b)
+    return core.reshape(linalg.solve(a2, b1), out_sh)
+
+pub fn tensorinv(a: map, ind: i64 = 2) -> map:
+    let sa = a["shape"]
+    let m = 1
+    for i in 0..ind:
+        m = m * int(sa[i])
+    let n = 1
+    for i in ind..len(sa):
+        n = n * int(sa[i])
+    if m != n:
+        raise "lumen_numpy.linalg.tensorinv: product of first ind dims must match remaining dims"
+    let out_sh = []
+    for i in ind..len(sa):
+        out_sh.push(int(sa[i]))
+    for i in 0..ind:
+        out_sh.push(int(sa[i]))
+    return core.reshape(linalg.inv(core.reshape(a, [m, n])), out_sh)
+
+pub fn norm(a: map, ord: str = "2") -> f64:
+    if core.size(a) == 0:
+        return 0.0
+    if ord == "nuc":
+        let s = core.to_flat_real(svdvals(a))
+        let acc = 0.0
+        for sv in s:
+            acc = acc + float(sv)
+        return acc
+    if ord == "2" and core.ndim(a) == 2:
+        return float(core.to_flat_real(svdvals(a))[0])
+    if ord == "-2" and core.ndim(a) == 2:
+        let s = core.to_flat_real(svdvals(a))
+        return float(s[len(s) - 1])
+    return linalg.norm_basic(a, ord)

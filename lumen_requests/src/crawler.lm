@@ -1,0 +1,348 @@
+# RFC 9309 robots.txt parser & compliant, resumable web crawler with:
+# priority queue, depth/page/domain/regex scoping, URL & SHA-256 content dedup,
+# change detection, per-domain delays, adaptive 429/503 backoff, sitemap seeding,
+# custom extraction/item pipelines, and JSON state persistence.
+
+import bytes
+import crypto
+import fs
+import json
+import regex
+import time
+import .url_util
+import .http_client
+import .html_parser
+import .xml_doc
+import .extract
+
+pub fn robots_parse(raw: str) -> map:
+    let groups = []
+    let sitemaps = []
+    let cur_agents = []
+    let cur_rules = []
+    let cur_delay = 0.0
+    for raw_line in raw.replace("\r\n", "\n").split("\n"):
+        let line = raw_line
+        let hash_i = line.find("#")
+        if hash_i >= 0:
+            line = line[0:hash_i]
+        line = line.trim()
+        if len(line) == 0:
+            continue
+        let col = line.find(":")
+        if col <= 0:
+            continue
+        let key = line[0:col].trim().lower()
+        let val = line[col + 1:len(line)].trim()
+        if key == "user-agent":
+            if len(cur_rules) > 0 or cur_delay > 0.0:
+                groups.push({"agents": cur_agents, "rules": cur_rules, "crawl_delay": cur_delay})
+                cur_agents = []
+                cur_rules = []
+                cur_delay = 0.0
+            cur_agents.push(val.lower())
+        elif key == "disallow":
+            if len(val) > 0:
+                cur_rules.push({"allow": false, "pattern": val})
+        elif key == "allow":
+            if len(val) > 0:
+                cur_rules.push({"allow": true, "pattern": val})
+        elif key == "crawl-delay":
+            cur_delay = http_client.req_to_f64(val)
+        elif key == "sitemap":
+            sitemaps.push(val)
+    if len(cur_agents) > 0:
+        groups.push({"agents": cur_agents, "rules": cur_rules, "crawl_delay": cur_delay})
+    return {"groups": groups, "sitemaps": sitemaps}
+
+fn robots_pat_matches(pattern: str, target_path: str) -> bool:
+    let pat = pattern
+    let anchor_end = pat.ends_with("$")
+    if anchor_end:
+        pat = pat[0:len(pat) - 1]
+    if not pat.contains("*"):
+        if anchor_end:
+            return target_path == pat
+        return target_path.starts_with(pat)
+    let rx = "^"
+    for i in 0..len(pat):
+        let ch = pat[i:i + 1]
+        if ch == "*":
+            rx = rx + ".*"
+        elif ch == "." or ch == "?" or ch == "+" or ch == "(" or ch == ")" or ch == "[" or ch == "]" or ch == "^" or ch == "$" or ch == "\\":
+            rx = rx + "\\" + ch
+        else:
+            rx = rx + ch
+    if anchor_end:
+        rx = rx + "$"
+    return regex.is_match(rx, target_path)
+
+fn find_robots_group(robots: map, user_agent: str):
+    let ua = user_agent.lower()
+    let best = nil
+    let best_len = -1
+    let star_grp = nil
+    for g in robots["groups"]:
+        for ag in g["agents"]:
+            if ag == "*" and star_grp == nil:
+                star_grp = g
+            elif ua.contains(ag) and len(ag) > best_len:
+                best = g
+                best_len = len(ag)
+    if best != nil:
+        return best
+    return star_grp
+
+pub fn robots_allowed(robots: map, user_agent: str, req_url: str) -> bool:
+    let g = find_robots_group(robots, user_agent)
+    if g == nil:
+        return true
+    let u = url_util.url_parse(req_url)
+    let target = u["target"]
+    let best_allow = true
+    let best_len = -1
+    for r in g["rules"]:
+        let pat = str(r["pattern"])
+        if robots_pat_matches(pat, target):
+            let pl = len(pat)
+            if pl > best_len or (pl == best_len and r["allow"]):
+                best_len = pl
+                best_allow = r["allow"]
+    return best_allow
+
+pub fn robots_crawl_delay(robots: map, user_agent: str) -> f64:
+    let g = find_robots_group(robots, user_agent)
+    if g == nil:
+        return 0.0
+    return http_client.req_to_f64(g["crawl_delay"])
+
+pub fn robots_sitemaps(robots: map) -> list:
+    return robots["sitemaps"]
+
+# --- Web Crawler ---
+pub fn crawler_new(sess: map, opts: map?) -> map:
+    let max_depth = 2
+    let max_pages = 100
+    let delay_ms = 0
+    let respect_robots = true
+    let allowed_domains = []
+    let excluded_domains = []
+    let include_patterns = []
+    let exclude_patterns = []
+    let extractor_fn = nil
+    let pipeline_fn = nil
+    if opts != nil:
+        if opts.has("max_depth"):
+            max_depth = int(opts["max_depth"])
+        if opts.has("max_pages"):
+            max_pages = int(opts["max_pages"])
+        if opts.has("delay_ms"):
+            delay_ms = int(opts["delay_ms"])
+        if opts.has("respect_robots"):
+            respect_robots = opts["respect_robots"]
+        if opts.has("allowed_domains"):
+            allowed_domains = opts["allowed_domains"]
+        if opts.has("excluded_domains"):
+            excluded_domains = opts["excluded_domains"]
+        if opts.has("include_patterns"):
+            include_patterns = opts["include_patterns"]
+        if opts.has("exclude_patterns"):
+            exclude_patterns = opts["exclude_patterns"]
+        if opts.has("extractor"):
+            extractor_fn = opts["extractor"]
+        if opts.has("pipeline"):
+            pipeline_fn = opts["pipeline"]
+    return {
+        "session": sess,
+        "max_depth": max_depth,
+        "max_pages": max_pages,
+        "delay_ms": delay_ms,
+        "respect_robots": respect_robots,
+        "allowed_domains": allowed_domains,
+        "excluded_domains": excluded_domains,
+        "include_patterns": include_patterns,
+        "exclude_patterns": exclude_patterns,
+        "extractor": extractor_fn,
+        "pipeline": pipeline_fn,
+        "queue": [],
+        "visited": {},
+        "content_hashes": {},
+        "robots_cache": {},
+        "domain_last_ms": {},
+        "domain_delay_ms": {},
+        "results": [],
+        "running": false,
+        "stats": {"fetched": 0, "skipped_robots": 0, "duplicates": 0, "errors": 0, "changed": 0},
+    }
+
+fn url_in_scope(crawler: map, raw_url: str) -> bool:
+    let u = url_util.url_parse(raw_url)
+    if u["scheme"] != "http" and u["scheme"] != "https":
+        return false
+    let host = str(u["host"])
+    if len(crawler["allowed_domains"]) > 0:
+        let ok = false
+        for d in crawler["allowed_domains"]:
+            let dl = str(d).lower()
+            if host == dl or host.ends_with("." + dl):
+                ok = true
+        if not ok:
+            return false
+    for d in crawler["excluded_domains"]:
+        let dl = str(d).lower()
+        if host == dl or host.ends_with("." + dl):
+            return false
+    if len(crawler["include_patterns"]) > 0:
+        let matched = false
+        for pat in crawler["include_patterns"]:
+            if regex.is_match(str(pat), raw_url):
+                matched = true
+        if not matched:
+            return false
+    for pat in crawler["exclude_patterns"]:
+        if regex.is_match(str(pat), raw_url):
+            return false
+    return true
+
+pub fn crawler_enqueue(crawler: map, raw_url: str, depth: i64, priority: i64):
+    let norm = url_util.url_normalize(raw_url)
+    if crawler["visited"].has(norm):
+        return
+    if not url_in_scope(crawler, norm):
+        return
+    crawler["visited"][norm] = true
+    crawler["queue"].push({"url": norm, "depth": depth, "priority": priority})
+
+fn pop_highest_priority(q: list) -> map:
+    let best_i = 0
+    let best_p = int(q[0]["priority"])
+    for i in 1..len(q):
+        if int(q[i]["priority"]) > best_p:
+            best_p = int(q[i]["priority"])
+            best_i = i
+    let picked = q[best_i]
+    let next_q = []
+    for i in 0..len(q):
+        if i != best_i:
+            next_q.push(q[i])
+    return {"item": picked, "rest": next_q}
+
+fn fetch_robots_for(crawler: map, req_url: str) -> map:
+    let u = url_util.url_parse(req_url)
+    let origin = u["scheme"] + "://" + u["host"]
+    if u["port"] != url_util.default_port(u["scheme"]):
+        origin = origin + ":" + str(u["port"])
+    if crawler["robots_cache"].has(origin):
+        return crawler["robots_cache"][origin]
+    let empty_r = {"groups": [], "sitemaps": []}
+    try:
+        let r = http_client.session_get(crawler["session"], origin + "/robots.txt", {"no_cache": false})
+        if r["status"] == 200:
+            let parsed = robots_parse(r["body"])
+            crawler["robots_cache"][origin] = parsed
+            return parsed
+    catch e:
+        let _ = e
+    crawler["robots_cache"][origin] = empty_r
+    return empty_r
+
+pub fn crawler_seed_sitemap(crawler: map, sitemap_url: str) -> i64:
+    let r = http_client.session_get(crawler["session"], sitemap_url, nil)
+    if r["status"] != 200:
+        return 0
+    let sm = xml_doc.parse_sitemap(r["body"])
+    let added = 0
+    for u in sm["urls"]:
+        crawler_enqueue(crawler, str(u["loc"]), 0, 1)
+        added = added + 1
+    return added
+
+pub fn crawler_stop(crawler: map):
+    crawler["running"] = false
+
+pub fn crawler_run(crawler: map) -> list:
+    crawler["running"] = true
+    let ua = str(crawler["session"]["headers"].get("user-agent", "*"))
+    while crawler["running"] and len(crawler["queue"]) > 0 and int(crawler["stats"]["fetched"]) < int(crawler["max_pages"]):
+        let popped = pop_highest_priority(crawler["queue"])
+        let job = popped["item"]
+        crawler["queue"] = popped["rest"]
+        let cur_url = str(job["url"])
+        let depth = int(job["depth"])
+
+        if crawler["respect_robots"]:
+            let rb = fetch_robots_for(crawler, cur_url)
+            if not robots_allowed(rb, ua, cur_url):
+                crawler["stats"]["skipped_robots"] = crawler["stats"]["skipped_robots"] + 1
+                continue
+
+        # Per-domain politeness delay
+        let host = str(url_util.url_parse(cur_url)["host"])
+        let wait_ms = int(crawler["domain_delay_ms"].get(host, crawler["delay_ms"]))
+        if wait_ms > 0 and crawler["domain_last_ms"].has(host):
+            let elapsed = time.now() - int(crawler["domain_last_ms"][host])
+            if elapsed < wait_ms:
+                time.sleep(wait_ms - elapsed)
+        crawler["domain_last_ms"][host] = time.now()
+
+        let resp = {}
+        let ok = false
+        try:
+            resp = http_client.session_get(crawler["session"], cur_url, nil)
+            ok = true
+        catch e:
+            crawler["stats"]["errors"] = crawler["stats"]["errors"] + 1
+        if not ok:
+            continue
+
+        let st = int(resp["status"])
+        if st == 429 or st == 503:
+            let prev_d = int(crawler["domain_delay_ms"].get(host, 200))
+            crawler["domain_delay_ms"][host] = prev_d * 2
+            continue
+
+        crawler["stats"]["fetched"] = crawler["stats"]["fetched"] + 1
+        let body = str(resp["body"])
+        let hash = crypto.sha256(bytes.from_str(body))
+        if crawler["content_hashes"].has(hash):
+            crawler["stats"]["duplicates"] = crawler["stats"]["duplicates"] + 1
+            continue
+        crawler["content_hashes"][hash] = cur_url
+        crawler["stats"]["changed"] = crawler["stats"]["changed"] + 1
+
+        let ct = str(resp["headers"].get("content-type", "")).lower()
+        let item = {"url": cur_url, "status": st, "depth": depth, "hash": hash, "title": "", "data": nil}
+        if ct.contains("html") or body.trim().lower().starts_with("<!doctype") or body.trim().lower().starts_with("<html"):
+            let doc = html_parser.html_parse(body)
+            let meta = extract.extract_metadata(doc, cur_url)
+            item["title"] = meta["title"]
+            if crawler["extractor"] != nil:
+                item["data"] = crawler["extractor"](doc, resp)
+            if depth < int(crawler["max_depth"]):
+                for lnk in extract.extract_links(doc, cur_url):
+                    crawler_enqueue(crawler, str(lnk["href"]), depth + 1, 0)
+        if crawler["pipeline"] != nil:
+            item = crawler["pipeline"](item)
+        if item != nil:
+            crawler["results"].push(item)
+
+    crawler["running"] = false
+    return crawler["results"]
+
+pub fn crawler_save_state(crawler: map, file_path: str):
+    let state = {
+        "queue": crawler["queue"],
+        "visited": crawler["visited"],
+        "content_hashes": crawler["content_hashes"],
+        "stats": crawler["stats"],
+    }
+    fs.write_text(file_path, json.stringify(state))
+
+pub fn crawler_load_state(crawler: map, file_path: str):
+    if not fs.is_file(file_path):
+        raise "lumen_requests: crawl state file not found: " + file_path
+    let st = json.parse(fs.read_text(file_path))
+    crawler["queue"] = st["queue"]
+    crawler["visited"] = st["visited"]
+    crawler["content_hashes"] = st["content_hashes"]
+    crawler["stats"] = st["stats"]

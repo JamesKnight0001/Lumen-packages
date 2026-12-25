@@ -1,0 +1,45 @@
+# 16 Box-drawing presets modeled after Rich's box.py for lumen_terminal v0.1.0.
+
+pub fn make_box(tl: str, tm: str, tr: str, th: str, hl: str, hs: str, hr: str, hh: str, ml: str, ms: str, mr: str, mh: str, bl: str, bm: str, br: str, bh: str, rl: str, rs: str, rr: str) -> map:
+    return {
+        "tl": tl, "tm": tm, "tr": tr, "th": th,
+        "hl": hl, "hs": hs, "hr": hr, "hh": hh,
+        "ml": ml, "ms": ms, "mr": mr, "mh": mh,
+        "bl": bl, "bm": bm, "br": br, "bh": bh,
+        "rl": rl, "rs": rs, "rr": rr,
+    }
+
+pub fn box_get(name: str) -> map:
+    let n = name.trim().lower()
+    if n == "rounded":
+        return make_box("╭", "┬", "╮", "─", "├", "┼", "┤", "─", "├", "┼", "┤", "─", "╰", "┴", "╯", "─", "│", "│", "│")
+    if n == "heavy":
+        return make_box("┏", "┳", "┓", "━", "┣", "╋", "┫", "━", "┣", "╋", "┫", "━", "┗", "┻", "┛", "━", "┃", "┃", "┃")
+    if n == "heavy_head":
+        return make_box("┏", "┳", "┓", "━", "┡", "╇", "┩", "━", "├", "┼", "┤", "─", "└", "┴", "┘", "─", "│", "│", "│")
+    if n == "double":
+        return make_box("╔", "╦", "╗", "═", "╠", "╬", "╣", "═", "╠", "╬", "╣", "═", "╚", "╩", "╝", "═", "║", "║", "║")
+    if n == "double_edge":
+        return make_box("╔", "╤", "╗", "═", "╠", "╪", "╣", "═", "╟", "┼", "╢", "─", "╚", "╧", "╝", "═", "║", "│", "║")
+    if n == "minimal":
+        return make_box(" ", "╷", " ", " ", " ", "┼", " ", "─", " ", "┼", " ", "─", " ", "╵", " ", " ", " ", "│", " ")
+    if n == "minimal_heavy_head":
+        return make_box(" ", "╷", " ", " ", " ", "╇", " ", "━", " ", "┼", " ", "─", " ", "╵", " ", " ", " ", "│", " ")
+    if n == "minimal_double_head":
+        return make_box(" ", "╷", " ", " ", " ", "╪", " ", "═", " ", "┼", " ", "─", " ", "╵", " ", " ", " ", "│", " ")
+    if n == "simple":
+        return make_box(" ", " ", " ", " ", " ", "─", " ", "─", " ", "─", " ", "─", " ", " ", " ", " ", " ", " ", " ")
+    if n == "simple_head":
+        return make_box(" ", " ", " ", " ", " ", "─", " ", "─", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ")
+    if n == "horizontals":
+        return make_box("─", "─", "─", "─", "─", "─", "─", "─", "─", "─", "─", "─", "─", "─", "─", "─", " ", " ", " ")
+    if n == "ascii":
+        return make_box("+", "+", "+", "-", "+", "+", "+", "-", "+", "+", "+", "-", "+", "+", "+", "-", "|", "|", "|")
+    if n == "ascii2":
+        return make_box("+", "+", "+", "-", "+", "+", "+", "=", "+", "+", "+", "-", "+", "+", "+", "-", "|", "|", "|")
+    if n == "markdown":
+        return make_box("", "", "", "", "|", "|", "|", "-", "", "", "", "", "", "", "", "", "|", "|", "|")
+    if n == "none":
+        return make_box("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", " ", "")
+    # Default: square
+    return make_box("┌", "┬", "┐", "─", "├", "┼", "┤", "─", "├", "┼", "┤", "─", "└", "┴", "┘", "─", "│", "│", "│")

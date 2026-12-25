@@ -1,0 +1,429 @@
+# Textual-style double-buffered Screen cell canvas, minimal ANSI delta renderer,
+# dock/split layout, interactive widgets (header, footer, static, button, input,
+# list, tabs, checkbox, modal), and deterministic event loop for lumen_terminal v0.1.0.
+
+import time
+import .color
+import .style
+import .cells
+import .box
+import .console
+
+# ==============================================================================
+# DOUBLE-BUFFERED SCREEN CELL CANVAS & DELTA ANSI DIFF
+# ==============================================================================
+
+pub fn screen_new(width: i64, height: i64, bg_hex: str = "#1a1b26", fg_hex: str = "#c0caf5") -> map:
+    let chs = []
+    let fgs = []
+    let bgs = []
+    let bolds = []
+    let total = width * height
+    let i = 0
+    while i < total:
+        chs.push(" ")
+        fgs.push(fg_hex)
+        bgs.push(bg_hex)
+        bolds.push(false)
+        i = i + 1
+    return {"width": width, "height": height, "bg": bg_hex, "fg": fg_hex, "ch": chs, "fg_c": fgs, "bg_c": bgs, "bold": bolds}
+
+pub fn screen_put(scr: map, x: i64, y: i64, ch: str, fg_hex: str = "", bg_hex: str = "", is_bold: bool = false):
+    let w = scr["width"]
+    let h = scr["height"]
+    if x < 0 or y < 0 or x >= w or y >= h:
+        return
+    let idx = y * w + x
+    scr["ch"][idx] = ch
+    if fg_hex != "":
+        scr["fg_c"][idx] = fg_hex
+    if bg_hex != "":
+        scr["bg_c"][idx] = bg_hex
+    scr["bold"][idx] = is_bold
+
+pub fn screen_fill(scr: map, x: i64, y: i64, rw: i64, rh: i64, ch: str, fg_hex: str, bg_hex: str, is_bold: bool = false):
+    let ry = y
+    while ry < y + rh:
+        let rx = x
+        while rx < x + rw:
+            screen_put(scr, rx, ry, ch, fg_hex, bg_hex, is_bold)
+            rx = rx + 1
+        ry = ry + 1
+
+pub fn screen_write(scr: map, x: i64, y: i64, text: str, fg_hex: str = "", bg_hex: str = "", is_bold: bool = false, max_w: i64 = 0):
+    let toks = cells.tokenize_ansi(cells.strip_ansi(text))
+    let cx = x
+    let limit = scr["width"]
+    if max_w > 0 and x + max_w < limit:
+        limit = x + max_w
+    for tk in toks:
+        if cx >= limit:
+            return
+        if not tk["is_esc"]:
+            screen_put(scr, cx, y, tk["text"], fg_hex, bg_hex, is_bold)
+            cx = cx + tk["width"]
+
+pub fn screen_draw_box(scr: map, x: i64, y: i64, rw: i64, rh: i64, box_name: str, fg_hex: str, bg_hex: str, title: str = "", title_fg: str = ""):
+    if rw < 2 or rh < 2:
+        return
+    let bx = box.box_get(box_name)
+    screen_fill(scr, x, y, rw, rh, " ", fg_hex, bg_hex, false)
+    screen_put(scr, x, y, bx["tl"], fg_hex, bg_hex, false)
+    screen_put(scr, x + rw - 1, y, bx["tr"], fg_hex, bg_hex, false)
+    screen_put(scr, x, y + rh - 1, bx["bl"], fg_hex, bg_hex, false)
+    screen_put(scr, x + rw - 1, y + rh - 1, bx["br"], fg_hex, bg_hex, false)
+    let rx = x + 1
+    while rx < x + rw - 1:
+        screen_put(scr, rx, y, bx["th"], fg_hex, bg_hex, false)
+        screen_put(scr, rx, y + rh - 1, bx["bh"], fg_hex, bg_hex, false)
+        rx = rx + 1
+    let ry = y + 1
+    while ry < y + rh - 1:
+        screen_put(scr, x, ry, bx["rl"], fg_hex, bg_hex, false)
+        screen_put(scr, x + rw - 1, ry, bx["rr"], fg_hex, bg_hex, false)
+        ry = ry + 1
+    if title != "" and rw > 4:
+        let tf = title_fg
+        if tf == "":
+            tf = fg_hex
+        screen_write(scr, x + 2, y, " " + title + " ", tf, bg_hex, true, rw - 4)
+
+pub fn screen_to_plain(scr: map) -> str:
+    let w = scr["width"]
+    let h = scr["height"]
+    let lines = []
+    let y = 0
+    while y < h:
+        let row = ""
+        let x = 0
+        while x < w:
+            row = row + scr["ch"][y * w + x]
+            x = x + 1
+        lines.push(row)
+        y = y + 1
+    return "\n".join(lines)
+
+pub fn screen_diff_ansi(prev: map, next: map, color_sys: str = "truecolor") -> str:
+    let w = next["width"]
+    let h = next["height"]
+    let same_dims = prev["width"] == w and prev["height"] == h
+    let out = []
+    let last_fg = ""
+    let last_bg = ""
+    let last_b = false
+    let cur_y = -1
+    let cur_x = -1
+    let y = 0
+    while y < h:
+        let x = 0
+        while x < w:
+            let idx = y * w + x
+            let ch = next["ch"][idx]
+            let fg = next["fg_c"][idx]
+            let bg = next["bg_c"][idx]
+            let bd = next["bold"][idx]
+            let changed = not same_dims
+            if not changed:
+                if prev["ch"][idx] != ch or prev["fg_c"][idx] != fg or prev["bg_c"][idx] != bg or prev["bold"][idx] != bd:
+                    changed = true
+            if changed:
+                if y != cur_y or x != cur_x:
+                    out.push(console.cursor_move(y + 1, x + 1))
+                if color_sys != "none" and (fg != last_fg or bg != last_bg or bd != last_b):
+                    let st = style.style_null()
+                    st["fg"] = color.parse_color(fg)
+                    st["bg"] = color.parse_color(bg)
+                    st["bold"] = bd
+                    out.push(style.esc() + "[0;" + style.style_to_sgr_codes(st, color_sys) + "m")
+                    last_fg = fg
+                    last_bg = bg
+                    last_b = bd
+                out.push(ch)
+                cur_y = y
+                cur_x = x + 1
+            x = x + 1
+        y = y + 1
+    if len(out) > 0 and color_sys != "none":
+        out.push(style.esc() + "[0m")
+    return "".join(out)
+
+# ==============================================================================
+# TEXTUAL-STYLE INTERACTIVE WIDGETS & APP SHELL
+# ==============================================================================
+
+pub fn w_header(title: str, subtitle: str = "") -> map:
+    return {"kind": "header", "title": title, "subtitle": subtitle}
+
+pub fn w_footer(bindings: list) -> map:
+    # bindings: [["Tab", "Focus"], ["↑/↓", "Select"], ["Enter", "Run"], ["q", "Quit"]]
+    return {"kind": "footer", "bindings": bindings}
+
+pub fn w_tabs(labels: list, active: i64 = 0) -> map:
+    return {"kind": "tabs", "labels": labels, "active": active}
+
+pub fn w_input(label: str, value: str = "", placeholder: str = "") -> map:
+    return {"kind": "input", "label": label, "value": value, "placeholder": placeholder, "cursor": len(value)}
+
+pub fn w_button(label: str, id: str = "") -> map:
+    return {"kind": "button", "label": label, "id": id, "pressed_count": 0}
+
+pub fn w_checkbox(label: str, checked: bool = false) -> map:
+    return {"kind": "checkbox", "label": label, "checked": checked}
+
+pub fn w_list(title: str, items: list, selected: i64 = 0) -> map:
+    return {"kind": "list", "title": title, "items": items, "selected": selected, "scroll": 0}
+
+pub fn w_static(title: str, text: str) -> map:
+    return {"kind": "static", "title": title, "text": text}
+
+pub fn w_modal(title: str, message: str, open: bool = false) -> map:
+    return {"kind": "modal", "title": title, "message": message, "open": open}
+
+pub fn render_widget(scr: map, w_def: map, x: i64, y: i64, rw: i64, rh: i64, focused: bool, theme: map):
+    let k = w_def["kind"]
+    let border_c = theme["border"]
+    if focused:
+        border_c = theme["accent"]
+    if k == "header":
+        screen_fill(scr, x, y, rw, 1, " ", theme["fg"], theme["surface"], true)
+        screen_write(scr, x + 2, y, w_def["title"], theme["accent"], theme["surface"], true, rw - 4)
+        if w_def["subtitle"] != "":
+            let sub_x = x + rw - cells.cell_len(w_def["subtitle"]) - 2
+            screen_write(scr, sub_x, y, w_def["subtitle"], theme["muted"], theme["surface"], false, rw)
+        return
+    if k == "footer":
+        screen_fill(scr, x, y, rw, 1, " ", theme["fg"], theme["surface"], false)
+        let cx = x + 1
+        for b in w_def["bindings"]:
+            let key_s = " " + b[0] + " "
+            screen_write(scr, cx, y, key_s, "#0f172a", theme["accent"], true, rw)
+            cx = cx + cells.cell_len(key_s)
+            let desc_s = " " + b[1] + "  "
+            screen_write(scr, cx, y, desc_s, theme["fg"], theme["surface"], false, rw)
+            cx = cx + cells.cell_len(desc_s)
+        return
+    if k == "tabs":
+        screen_fill(scr, x, y, rw, 1, "─", theme["border"], theme["bg"], false)
+        let cx = x + 2
+        let i = 0
+        for lbl in w_def["labels"]:
+            let txt = "  " + lbl + "  "
+            if i == w_def["active"]:
+                screen_write(scr, cx, y, txt, "#0f172a", theme["accent"], true, rw)
+            else:
+                screen_write(scr, cx, y, txt, theme["muted"], theme["bg"], false, rw)
+            cx = cx + cells.cell_len(txt) + 1
+            i = i + 1
+        return
+    if k == "button":
+        let bg = theme["surface"]
+        let fg = theme["fg"]
+        if focused:
+            bg = theme["accent"]
+            fg = "#0f172a"
+        let lbl = "  " + w_def["label"] + "  "
+        screen_write(scr, x, y, lbl, fg, bg, true, rw)
+        return
+    if k == "checkbox":
+        let box_s = "[ ]"
+        let fg = theme["fg"]
+        if w_def["checked"]:
+            box_s = "[x]"
+            fg = "#34d399"
+        let bg = theme["bg"]
+        if focused:
+            bg = theme["surface"]
+        screen_write(scr, x, y, box_s + " " + w_def["label"], fg, bg, focused, rw)
+        return
+    if k == "input":
+        screen_draw_box(scr, x, y, rw, 3, "rounded", border_c, theme["bg"], w_def["label"], theme["accent"])
+        let txt = w_def["value"]
+        let tfg = theme["fg"]
+        if txt == "" and not focused:
+            txt = w_def["placeholder"]
+            tfg = theme["muted"]
+        if focused:
+            txt = txt + "▏"
+        screen_write(scr, x + 2, y + 1, txt, tfg, theme["bg"], false, rw - 4)
+        return
+    if k == "list":
+        screen_draw_box(scr, x, y, rw, rh, "rounded", border_c, theme["bg"], w_def["title"], theme["accent"])
+        let vis_h = rh - 2
+        if vis_h < 1:
+            return
+        let sel = w_def["selected"]
+        let sc = w_def["scroll"]
+        if sel < sc:
+            sc = sel
+        if sel >= sc + vis_h:
+            sc = sel - vis_h + 1
+        w_def["scroll"] = sc
+        let r = 0
+        while r < vis_h and sc + r < len(w_def["items"]):
+            let item = w_def["items"][sc + r]
+            let is_sel = (sc + r) == sel
+            if is_sel:
+                let sbg = theme["surface"]
+                if focused:
+                    sbg = theme["accent"]
+                let sfg = theme["fg"]
+                if focused:
+                    sfg = "#0f172a"
+                screen_fill(scr, x + 1, y + 1 + r, rw - 2, 1, " ", sfg, sbg, true)
+                screen_write(scr, x + 2, y + 1 + r, "▸ " + item, sfg, sbg, true, rw - 4)
+            else:
+                screen_write(scr, x + 2, y + 1 + r, "  " + item, theme["fg"], theme["bg"], false, rw - 4)
+            r = r + 1
+        return
+    if k == "static":
+        screen_draw_box(scr, x, y, rw, rh, "rounded", border_c, theme["bg"], w_def["title"], theme["accent"])
+        let lns = w_def["text"].split("\n")
+        let r = 0
+        while r < rh - 2 and r < len(lns):
+            screen_write(scr, x + 2, y + 1 + r, lns[r], theme["fg"], theme["bg"], false, rw - 4)
+            r = r + 1
+        return
+    if k == "modal" and w_def["open"]:
+        let mw = int(rw * 0.6)
+        if mw < 26:
+            mw = 26
+        if mw > rw - 2:
+            mw = rw - 2
+        let mh = 7
+        let mx = x + int((rw - mw) / 2)
+        let my = y + int((rh - mh) / 2)
+        # Drop shadow
+        screen_fill(scr, mx + 2, my + 1, mw, mh, " ", "#000000", "#090b10", false)
+        screen_draw_box(scr, mx, my, mw, mh, "heavy", theme["accent2"], theme["surface"], w_def["title"], theme["accent2"])
+        screen_write(scr, mx + 2, my + 2, w_def["message"], theme["fg"], theme["surface"], false, mw - 4)
+        screen_write(scr, mx + int(mw / 2) - 5, my + 4, "  OK [Esc]  ", "#0f172a", theme["accent2"], true, 14)
+
+pub fn handle_widget_key(w_def: map, key: str) -> str:
+    let k = w_def["kind"]
+    if k == "list":
+        let n = len(w_def["items"])
+        if key == "down" and w_def["selected"] < n - 1:
+            w_def["selected"] = w_def["selected"] + 1
+            return "changed"
+        if key == "up" and w_def["selected"] > 0:
+            w_def["selected"] = w_def["selected"] - 1
+            return "changed"
+        if key == "enter":
+            return "submit"
+    if k == "tabs":
+        let n = len(w_def["labels"])
+        if key == "right" and w_def["active"] < n - 1:
+            w_def["active"] = w_def["active"] + 1
+            return "changed"
+        if key == "left" and w_def["active"] > 0:
+            w_def["active"] = w_def["active"] - 1
+            return "changed"
+    if k == "checkbox":
+        if key == " " or key == "enter":
+            w_def["checked"] = not w_def["checked"]
+            return "changed"
+    if k == "button":
+        if key == "enter" or key == " ":
+            w_def["pressed_count"] = w_def["pressed_count"] + 1
+            return "pressed"
+    if k == "input":
+        if key == "backspace":
+            let v = w_def["value"]
+            if len(v) > 0:
+                w_def["value"] = v[0:len(v) - 1]
+                w_def["cursor"] = len(w_def["value"])
+            return "changed"
+        if len(key) == 1 and ord(key) >= 32 and ord(key) < 127:
+            w_def["value"] = w_def["value"] + key
+            w_def["cursor"] = len(w_def["value"])
+            return "changed"
+        if key == "enter":
+            return "submit"
+    if k == "modal" and w_def["open"]:
+        if key == "esc" or key == "enter":
+            w_def["open"] = false
+            return "closed"
+    return "none"
+
+# --- Deterministic App Shell (headless testable + live Windows cffi runner) ---
+
+pub fn app_new(title: str, width: i64 = 80, height: i64 = 24, theme_name: str = "tokyo_night") -> map:
+    let theme = style.theme_get(theme_name)
+    return {
+        "title": title,
+        "width": width,
+        "height": height,
+        "theme": theme,
+        "focus": 0,
+        "running": true,
+        "widgets": [],
+        "prev_screen": screen_new(0, 0, theme["bg"], theme["fg"]),
+    }
+
+pub fn app_add(app: map, w_def: map, x: i64, y: i64, rw: i64, rh: i64, focusable: bool = true):
+    app["widgets"].push({"def": w_def, "x": x, "y": y, "w": rw, "h": rh, "focusable": focusable})
+
+pub fn app_render_screen(app: map) -> map:
+    let theme = app["theme"]
+    let scr = screen_new(app["width"], app["height"], theme["bg"], theme["fg"])
+    let i = 0
+    for node in app["widgets"]:
+        render_widget(scr, node["def"], node["x"], node["y"], node["w"], node["h"], i == app["focus"] and node["focusable"], theme)
+        i = i + 1
+    return scr
+
+pub fn app_step(app: map, key: str) -> str:
+    if key == "ctrl_c":
+        app["running"] = false
+        return "quit"
+    if key == "tab":
+        let n = len(app["widgets"])
+        if n > 0:
+            let tries = 0
+            let next_f = (app["focus"] + 1) % n
+            while tries < n and not app["widgets"][next_f]["focusable"]:
+                next_f = (next_f + 1) % n
+                tries = tries + 1
+            app["focus"] = next_f
+        return "focus"
+    let fi = app["focus"]
+    if fi >= 0 and fi < len(app["widgets"]):
+        return handle_widget_key(app["widgets"][fi]["def"], key)
+    return "none"
+
+pub fn app_run_live(app: map, max_frames: i64 = 0, color_sys: str = "truecolor"):
+    let drv = console.win_console_open()
+    console.win_enable_vt(drv)
+    console.win_set_raw_input(drv, true)
+    let sz = console.win_term_size(drv)
+    if sz["live"]:
+        app["width"] = sz["width"]
+        app["height"] = sz["height"]
+    io.print(console.alt_screen_enter() + console.cursor_hide() + console.clear_screen())
+    io.flush_stdout()
+    let frames = 0
+    while app["running"]:
+        let scr = app_render_screen(app)
+        let delta = screen_diff_ansi(app["prev_screen"], scr, color_sys)
+        if delta != "":
+            io.print(delta)
+            io.flush_stdout()
+        app["prev_screen"] = scr
+        frames = frames + 1
+        if max_frames > 0 and frames >= max_frames:
+            break
+        let ev = console.win_poll_event(drv)
+        if ev["kind"] == "resize":
+            app["width"] = ev["width"]
+            app["height"] = ev["height"]
+            app["prev_screen"] = screen_new(0, 0, app["theme"]["bg"], app["theme"]["fg"])
+        else:
+            if ev["kind"] == "key":
+                if ev["key"] == "q":
+                    app["running"] = false
+                else:
+                    let _ = app_step(app, ev["key"])
+        time.sleep(16)
+    io.print(console.cursor_show() + console.alt_screen_exit())
+    io.flush_stdout()
+    console.win_console_close(drv)

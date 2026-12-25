@@ -1,0 +1,101 @@
+import fs
+import math
+import lumen_plot as lp
+
+@test
+fn test_raster_svg_eps_pgf_pdf_html_exports():
+    let fig = lp.figure_new(320, 220, lp.theme_light())
+    lp.set_figure_title(fig, "f(x) = \\sin(x) + \\frac{1}{2}")
+    let ax = lp.add_subplot(fig, 1, 1, 1)
+    lp.plot_func(ax, math.sin, -3.14, 3.14, 50, "sin(x)", nil, 2.0)
+    lp.set_xlabel(ax, "x (\\pi)")
+    lp.set_ylabel(ax, "y")
+
+    let png = lp.to_png_bytes(fig)
+    assert(len(png) > 200 and png[0] == 137 and png[1] == 80)
+
+    let bmp = lp.to_bmp_bytes(fig)
+    assert(len(bmp) > 200 and bmp[0] == 66 and bmp[1] == 77)
+
+    let svg = lp.render_figure_svg(fig)
+    assert(svg.contains("<svg") and svg.contains("<polyline") and svg.contains("</svg>"))
+
+    let eps = lp.render_figure_eps(fig)
+    assert(eps.starts_with("%!PS-Adobe-3.0 EPSF-3.0") and eps.contains("%%EOF"))
+
+    let pgf = lp.render_figure_pgf(fig)
+    assert(pgf.contains("\\begin{tikzpicture}") and pgf.contains("\\end{tikzpicture}"))
+
+    let pdf = lp.render_figure_pdf(fig)
+    assert(len(pdf) > 500 and pdf[0] == 37 and pdf[1] == 80)
+
+    let html = lp.render_figure_html(fig, "Interactive Demo")
+    assert(html.contains("<!DOCTYPE html>") and html.contains("<svg") and html.contains("resetView"))
+
+    let uni = lp.math_to_unicode("\\frac{\\pi}{2} + x^2")
+    assert(uni.contains("x^2") and len(uni) > 6)
+
+@test
+fn test_3d_raster_and_svg_plus_phase_and_complex():
+    # 3D surface
+    let f3 = lp.figure_new(240, 180, lp.theme_light())
+    let a3 = lp.add_subplot_3d(f3, 1, 1, 1)
+    fn surf(x: f64, y: f64) -> f64:
+        return math.sin(x) * math.cos(y)
+    lp.plot_surface(a3, surf, -3.0, 3.0, -3.0, 3.0, 10, 10, "viridis", true)
+    lp.set_colorbar(a3, "viridis", -1.0, 1.0, "z", "general", false)
+    assert(len(lp.to_png_bytes(f3)) > 400)
+    assert(lp.render_figure_svg(f3).contains("<polygon"))
+
+    # ODE phase portrait
+    let fp = lp.figure_new(240, 180, lp.theme_desmos())
+    let ap = lp.add_subplot(fp, 1, 1, 1)
+    fn vdp(x: f64, y: f64) -> list:
+        return [y + x * (1.0 - x * x - y * y), -x + y * (1.0 - x * x - y * y)]
+    lp.plot_phase_portrait(ap, vdp, [-2.0, 2.0, -2.0, 2.0], 8, [[0.3, 0.0], [1.8, 1.2]])
+    assert(len(lp.to_png_bytes(fp)) > 400)
+
+    # Complex domain coloring
+    let fc = lp.figure_new(240, 180, lp.theme_publication())
+    let ac = lp.add_subplot(fc, 1, 1, 1)
+    fn c_sq(z: list) -> list:
+        return lp.c_mul(z, z)
+    let dom = lp.complex_domain_grid(c_sq, -2.0, 2.0, -2.0, 2.0, 32, 32, true)
+    lp.plot_complex_domain(ac, dom, true)
+    assert(len(lp.to_png_bytes(fc)) > 400)
+
+@test
+fn test_realtime_stream_animation_and_backend_registry():
+    let st = lp.stream_new(5)
+    for i in 0..8:
+        lp.stream_push(st, i * 1.0, math.sin(i * 0.5))
+    let stats = lp.stream_stats(st)
+    assert(stats["count"] == 5 and stats["total_pushed"] == 8 and stats["dropped"] == 3)
+
+    assert(math.abs(lp.ease_smoothstep(0.5) - 0.5) < 0.001)
+    assert(math.abs(lp.ease_in_out(1.0) - 1.0) < 0.001)
+
+    fn make_frame(t: f64, idx: i64) -> map:
+        let _ = idx
+        let fg = lp.figure_new(120, 90, lp.theme_dark())
+        let ax = lp.add_subplot(fg, 1, 1, 1)
+        fn wave(x: f64) -> f64:
+            return math.sin(x + t * 6.28)
+        lp.plot_func(ax, wave, 0.0, 6.28, 30, "", [56, 189, 248, 255], 1.5)
+        return fg
+    let frames = lp.anim_render_frames(3, 10, make_frame)
+    assert(len(frames) == 3)
+
+    let tmp_dir = fs.temp_dir() + "/lumen_plot_test"
+    fs.mkdir_all(tmp_dir)
+    let gif_sz = lp.anim_save_gif(frames, tmp_dir + "/wave.gif", 0)
+    let apng_sz = lp.anim_save_apng(frames, tmp_dir + "/wave.png", 0)
+    let seq_n = lp.anim_save_sequence(frames, tmp_dir + "/seq", "f")
+    assert(gif_sz > 100 and apng_sz > 100 and seq_n == 3)
+    fs.remove_all(tmp_dir)
+
+    let reg = lp.backend_registry_new()
+    fn dummy_backend(fig: map) -> str:
+        return str(fig["width"])
+    lp.register_backend(reg, "custom", dummy_backend)
+    assert(reg["backends"].has("custom"))

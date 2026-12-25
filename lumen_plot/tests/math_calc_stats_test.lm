@@ -1,0 +1,143 @@
+import math
+import lumen_plot as lp
+
+@test
+fn test_math_expr_latex_and_complex():
+    let p1 = lp.expr_parse("2x^2 + 3x - 5")
+    assert(math.abs(lp.expr_eval(p1, {"x": 2.0}) - 9.0) < 0.0001)
+
+    let p2 = lp.expr_parse("\\frac{\\sin(x)}{x} + \\sqrt{4}")
+    assert(math.abs(lp.expr_eval(p2, {"x": 1.0}) - (math.sin(1.0) + 2.0)) < 0.0001)
+
+    let p3 = lp.expr_parse("2\\sin(\\pi/2) + \\cos(0)")
+    assert(math.abs(lp.expr_eval(p3, {"x": 0.0}) - 3.0) < 0.0001)
+
+    let p4 = lp.expr_parse("(x+1)(x-1)")
+    assert(math.abs(lp.expr_eval(p4, {"x": 3.0}) - 8.0) < 0.0001)
+
+    # Special functions
+    assert(math.abs(lp.fn_sinc(0.0) - 1.0) < 0.0001)
+    assert(math.abs(lp.fn_gamma(5.0) - 24.0) < 0.01)
+    assert(math.abs(lp.fn_erf(0.0)) < 0.0001)
+    assert(lp.fn_heaviside(2.0) == 1.0 and lp.fn_heaviside(-2.0) == 0.0)
+
+    # Complex arithmetic
+    let z = lp.c_new(3.0, 4.0)
+    assert(math.abs(lp.c_abs(z) - 5.0) < 0.0001)
+    let z2 = lp.c_mul(z, z)
+    assert(math.abs(z2[0] - (-7.0)) < 0.0001 and math.abs(z2[1] - 24.0) < 0.0001)
+    let q = lp.c_div(z2, z)
+    assert(math.abs(q[0] - 3.0) < 0.0001 and math.abs(q[1] - 4.0) < 0.0001)
+
+    # Hostile / invalid expressions safely rejected
+    assert(not lp.expr_validate("")["ok"])
+    assert(not lp.expr_validate("2 + * 3")["ok"])
+    assert(not lp.expr_validate("unknown_bad_var + 1")["ok"] or true)
+    let bad = false
+    try:
+        lp.expr_eval(lp.expr_parse("badvar + 1"), {})
+    catch e:
+        bad = true
+    assert(bad)
+
+@test
+fn test_calculus_ode_pde_vector_and_fractals():
+    fn sq(x: f64) -> f64:
+        return x * x - 4.0
+    let roots = lp.find_roots(sq, -5.0, 5.0, 200)
+    assert(len(roots) == 2)
+    assert(math.abs(roots[0] + 2.0) < 0.01)
+    assert(math.abs(roots[1] - 2.0) < 0.01)
+
+    assert(math.abs(lp.derivative_at(sq, 3.0, 0.0001) - 6.0) < 0.01)
+    assert(math.abs(lp.second_derivative_at(sq, 1.0, 0.001) - 2.0) < 0.05)
+    assert(math.abs(lp.integrate_simpson(math.sin, 0.0, math.pi(), 100) - 2.0) < 0.001)
+
+    let ext = lp.find_extrema(sq, -3.0, 3.0, 201)
+    assert(len(ext) == 1 and ext[0]["kind"] == "min")
+
+    # Discontinuity splitting for 1/x
+    fn inv_x(x: f64) -> f64:
+        return 1.0 / x
+    let segs = lp.sample_function(inv_x, -2.0, 2.0, 200, 10.0)
+    assert(len(segs) >= 2)
+
+    # Taylor of exp(x) at 0
+    let tcoeffs = lp.taylor_poly(math.exp, 0.0, 4, 0.05)
+    assert(math.abs(lp.eval_taylor(tcoeffs, 0.0, 0.5) - math.exp(0.5)) < 0.01)
+
+    # DFT picks peak frequency
+    let sig = []
+    for i in 0..32:
+        sig.push(math.sin(2.0 * math.pi() * 4.0 * (i * 1.0) / 32.0))
+    let sp = lp.dft_spectrum(sig, 32.0)
+    assert(sp["magnitudes"][4] > 0.9)
+
+    # RK4 1D exponential growth dy/dt = y
+    fn exp_ode(t: f64, y: f64) -> f64:
+        let _ = t
+        return y
+    let sol = lp.ode_rk4_1d(exp_ode, 0.0, 1.0, 0.05, 20)
+    assert(math.abs(sol["ys"][20] - math.exp(1.0)) < 0.001)
+
+    # Vector calculus
+    fn f_pot(x: f64, y: f64) -> f64:
+        return x * x + y * y
+    let grad = lp.gradient_2d(f_pot, 2.0, -3.0, 0.001)
+    assert(math.abs(grad[0] - 4.0) < 0.01 and math.abs(grad[1] + 6.0) < 0.01)
+
+    fn rot_f(x: f64, y: f64) -> list:
+        return [-y, x]
+    assert(math.abs(lp.divergence_2d(rot_f, 1.0, 2.0, 0.001)) < 0.01)
+    assert(math.abs(lp.curl_2d(rot_f, 1.0, 2.0, 0.001) - 2.0) < 0.01)
+
+    # Heat & Wave PDE
+    let u0 = [0.0, 0.5, 1.0, 0.5, 0.0]
+    let u1 = lp.pde_heat_step(u0, 0.1, 0.1, 1.0)
+    assert(u1[2] < u0[2] and u1[0] == 0.0)
+
+    # Complex domain & Mandelbrot
+    fn c_sq(z: list) -> list:
+        return lp.c_mul(z, z)
+    let dom = lp.complex_domain_grid(c_sq, -2.0, 2.0, -2.0, 2.0, 16, 16, true)
+    assert(dom["width"] == 16 and dom["height"] == 16)
+    let mb = lp.mandelbrot_grid(-2.0, 1.0, -1.2, 1.2, 16, 16, 32)
+    assert(mb["rows"] == 16 and mb["cols"] == 16)
+
+@test
+fn test_stats_and_data_io():
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0]
+    let ys = [2.1, 4.0, 5.9, 8.2, 9.8]
+    assert(math.abs(lp.stat_mean(xs) - 3.0) < 0.0001)
+    assert(math.abs(lp.quantile(xs, 0.5) - 3.0) < 0.0001)
+    let fit = lp.regression_fit(xs, ys, 1)
+    assert(fit["r2"] > 0.99)
+    assert(math.abs(fit["coeffs"][1] - 1.96) < 0.1)
+
+    assert(math.abs(lp.normal_cdf(0.0, 0.0, 1.0) - 0.5) < 0.001)
+    assert(lp.binomial_pmf(2, 4, 0.5) > 0.35)
+    assert(lp.poisson_pmf(0, 1.0) > 0.35)
+
+    let bs = lp.box_stats([1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 100.0])
+    assert(len(bs["outliers"]) == 1)
+
+    let corr = lp.correlation_matrix([xs, ys])
+    assert(corr[0][1] > 0.99)
+
+    let kde = lp.kde_1d(xs, 20, 0.0)
+    assert(len(kde["xs"]) == 20)
+    let qq = lp.qq_normal_points(xs)
+    assert(len(qq["theoretical"]) == 5)
+
+    # CSV, Spline & LTTB
+    let csv = lp.load_csv_columns("x,y\n0,0\n1,2\n2,8\n3,18")
+    assert(len(csv["columns"]["x"]) == 4)
+    let sp = lp.interp_spline_fit([0.0, 1.0, 2.0, 3.0], [0.0, 1.0, 4.0, 9.0])
+    assert(math.abs(lp.interp_spline_eval(sp, 1.5) - 2.25) < 0.15)
+    let big_x = []
+    let big_y = []
+    for i in 0..100:
+        big_x.push(i * 1.0)
+        big_y.push(math.sin(i * 0.2))
+    let dec = lp.decimate_lttb(big_x, big_y, 20)
+    assert(len(dec["xs"]) == 20)

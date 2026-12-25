@@ -1,0 +1,325 @@
+# Statistical distributions, descriptive statistics, box/violin summaries,
+# covariance/correlation matrices, polynomial regression with confidence bands,
+# Gaussian KDE, histogram binning, hexbin aggregation, and Q-Q / P-P helpers.
+
+import math
+import .math_expr
+
+pub fn stat_mean(xs: list) -> f64:
+    if len(xs) == 0:
+        return 0.0
+    let s = 0.0
+    for v in xs:
+        s = s + math_expr.to_f64(v)
+    return s / (len(xs) * 1.0)
+
+pub fn stat_variance(xs: list) -> f64:
+    let n = len(xs)
+    if n < 2:
+        return 0.0
+    let mu = stat_mean(xs)
+    let s = 0.0
+    for v in xs:
+        let d = math_expr.to_f64(v) - mu
+        s = s + d * d
+    return s / ((n - 1) * 1.0)
+
+pub fn stat_stdev(xs: list) -> f64:
+    return math.sqrt(stat_variance(xs))
+
+fn sort_f64(vals: list) -> list:
+    let out = []
+    for v in vals:
+        out.push(math_expr.to_f64(v))
+    for i in 1..len(out):
+        let key = out[i]
+        let j = i - 1
+        while j >= 0 and out[j] > key:
+            out[j + 1] = out[j]
+            j = j - 1
+        out[j + 1] = key
+    return out
+
+pub fn quantile(xs: list, q: f64) -> f64:
+    let s = sort_f64(xs)
+    let n = len(s)
+    if n == 0:
+        return 0.0
+    let pos = math_expr.clamp_f(q, 0.0, 1.0) * ((n - 1) * 1.0)
+    let i0 = int(math.floor(pos))
+    let i1 = math_expr.clamp_i(i0 + 1, 0, n - 1)
+    let f = pos - (i0 * 1.0)
+    return s[i0] + f * (s[i1] - s[i0])
+
+pub fn box_stats(xs: list) -> map:
+    let s = sort_f64(xs)
+    let q1 = quantile(s, 0.25)
+    let med = quantile(s, 0.5)
+    let q3 = quantile(s, 0.75)
+    let iqr = q3 - q1
+    let lo_fence = q1 - 1.5 * iqr
+    let hi_fence = q3 + 1.5 * iqr
+    let w_lo = q1
+    let w_hi = q3
+    let outliers = []
+    for v in s:
+        if v < lo_fence or v > hi_fence:
+            outliers.push(v)
+        else:
+            if v < w_lo:
+                w_lo = v
+            if v > w_hi:
+                w_hi = v
+    return {"q1": q1, "median": med, "q3": q3, "whisker_lo": w_lo, "whisker_hi": w_hi, "outliers": outliers}
+
+# --- Probability Distributions ---
+pub fn normal_pdf(x: f64, mu: f64, sigma: f64) -> f64:
+    let s = math.max(sigma, 0.000001)
+    let z = (x - mu) / s
+    return (1.0 / (s * math.sqrt(2.0 * math.pi()))) * math.exp(-0.5 * z * z)
+
+pub fn normal_cdf(x: f64, mu: f64, sigma: f64) -> f64:
+    let s = math.max(sigma, 0.000001)
+    return 0.5 * (1.0 + math_expr.fn_erf((x - mu) / (s * math.sqrt(2.0))))
+
+pub fn exponential_pdf(x: f64, rate: f64) -> f64:
+    if x < 0.0:
+        return 0.0
+    return rate * math.exp(-rate * x)
+
+pub fn exponential_cdf(x: f64, rate: f64) -> f64:
+    if x < 0.0:
+        return 0.0
+    return 1.0 - math.exp(-rate * x)
+
+pub fn student_t_pdf(x: f64, df: f64) -> f64:
+    let c = math_expr.fn_gamma((df + 1.0) * 0.5) / (math.sqrt(df * math.pi()) * math_expr.fn_gamma(df * 0.5))
+    return c * math.pow(1.0 + (x * x) / df, -(df + 1.0) * 0.5)
+
+pub fn chi2_pdf(x: f64, k: f64) -> f64:
+    if x <= 0.0:
+        return 0.0
+    let kh = k * 0.5
+    return (math.pow(x, kh - 1.0) * math.exp(-x * 0.5)) / (math.pow(2.0, kh) * math_expr.fn_gamma(kh))
+
+pub fn binomial_pmf(k: i64, n: i64, p: f64) -> f64:
+    if k < 0 or k > n:
+        return 0.0
+    let c = 1.0
+    for i in 1..(k + 1):
+        c = c * ((n - i + 1) * 1.0) / (i * 1.0)
+    return c * math.pow(p, k * 1.0) * math.pow(1.0 - p, (n - k) * 1.0)
+
+pub fn poisson_pmf(k: i64, lam: f64) -> f64:
+    if k < 0:
+        return 0.0
+    let fact = 1.0
+    for i in 1..(k + 1):
+        fact = fact * (i * 1.0)
+    return (math.pow(lam, k * 1.0) * math.exp(-lam)) / fact
+
+# --- Covariance & Correlation Matrices ---
+pub fn covariance_matrix(cols: list) -> list:
+    let m = len(cols)
+    let means = []
+    for c in cols:
+        means.push(stat_mean(c))
+    let mat = []
+    for i in 0..m:
+        let row = []
+        let ci = cols[i]
+        let n = len(ci)
+        for j in 0..m:
+            let cj = cols[j]
+            let s = 0.0
+            for k in 0..n:
+                s = s + (math_expr.to_f64(ci[k]) - means[i]) * (math_expr.to_f64(cj[k]) - means[j])
+            row.push(s / math.max((n - 1) * 1.0, 1.0))
+        mat.push(row)
+    return mat
+
+pub fn correlation_matrix(cols: list) -> list:
+    let cov = covariance_matrix(cols)
+    let m = len(cov)
+    let sds = []
+    for i in 0..m:
+        sds.push(math.sqrt(math.max(cov[i][i], 0.0)))
+    let mat = []
+    for i in 0..m:
+        let row = []
+        for j in 0..m:
+            let d = sds[i] * sds[j]
+            if d < 0.000000001:
+                row.push(0.0)
+            else:
+                row.push(cov[i][j] / d)
+        mat.push(row)
+    return mat
+
+# --- Gaussian Elimination & Polynomial Regression ---
+fn solve_linear(a_in: list, b_in: list) -> list:
+    let n = len(b_in)
+    let a = []
+    let b = []
+    for i in 0..n:
+        let r = []
+        for v in a_in[i]:
+            r.push(math_expr.to_f64(v))
+        a.push(r)
+        b.push(math_expr.to_f64(b_in[i]))
+    for col in 0..n:
+        let pivot = col
+        for r in (col + 1)..n:
+            if math.abs(a[r][col]) > math.abs(a[pivot][col]):
+                pivot = r
+        let tmp = a[col]
+        a[col] = a[pivot]
+        a[pivot] = tmp
+        let tb = b[col]
+        b[col] = b[pivot]
+        b[pivot] = tb
+        let diag = a[col][col]
+        if math.abs(diag) < 0.000000000001:
+            diag = 0.000000000001
+        for r in (col + 1)..n:
+            let f = a[r][col] / diag
+            for c in col..n:
+                a[r][c] = a[r][c] - f * a[col][c]
+            b[r] = b[r] - f * b[col]
+    let x = []
+    for _ in 0..n:
+        x.push(0.0)
+    let i = n - 1
+    while i >= 0:
+        let s = b[i]
+        for c in (i + 1)..n:
+            s = s - a[i][c] * x[c]
+        let diag = a[i][i]
+        if math.abs(diag) < 0.000000000001:
+            diag = 0.000000000001
+        x[i] = s / diag
+        i = i - 1
+    return x
+
+pub fn polyfit(xs: list, ys: list, degree: i64) -> list:
+    let deg = math_expr.clamp_i(degree, 1, 8)
+    let m = deg + 1
+    let n = len(xs)
+    let ata = []
+    let atb = []
+    for r in 0..m:
+        let row = []
+        for c in 0..m:
+            let s = 0.0
+            for i in 0..n:
+                s = s + math.pow(math_expr.to_f64(xs[i]), (r + c) * 1.0)
+            row.push(s)
+        ata.push(row)
+        let sb = 0.0
+        for i in 0..n:
+            sb = sb + math.pow(math_expr.to_f64(xs[i]), r * 1.0) * math_expr.to_f64(ys[i])
+        atb.push(sb)
+    return solve_linear(ata, atb)
+
+pub fn polyval(coeffs: list, x: f64) -> f64:
+    let acc = 0.0
+    let p = 1.0
+    for c in coeffs:
+        acc = acc + math_expr.to_f64(c) * p
+        p = p * x
+    return acc
+
+pub fn regression_fit(xs: list, ys: list, degree: i64) -> map:
+    let coeffs = polyfit(xs, ys, degree)
+    let y_mu = stat_mean(ys)
+    let ss_tot = 0.0
+    let ss_res = 0.0
+    let residuals = []
+    for i in 0..len(xs):
+        let yv = math_expr.to_f64(ys[i])
+        let yp = polyval(coeffs, math_expr.to_f64(xs[i]))
+        let err = yv - yp
+        residuals.push(err)
+        ss_res = ss_res + err * err
+        let dt = yv - y_mu
+        ss_tot = ss_tot + dt * dt
+    let r2 = 1.0
+    if ss_tot > 0.000000001:
+        r2 = 1.0 - ss_res / ss_tot
+    let se = math.sqrt(ss_res / math.max((len(xs) - len(coeffs)) * 1.0, 1.0))
+    return {"coeffs": coeffs, "r2": r2, "stderr": se, "residuals": residuals}
+
+# --- Histogram, KDE & Q-Q ---
+pub fn histogram_bins(vals: list, n_bins: i64, density: bool) -> map:
+    let nb = math_expr.clamp_i(n_bins, 2, 128)
+    let s = sort_f64(vals)
+    if len(s) == 0:
+        return {"edges": [], "counts": []}
+    let lo = s[0]
+    let hi = s[len(s) - 1]
+    if math.abs(hi - lo) < 0.000000001:
+        lo = lo - 0.5
+        hi = hi + 0.5
+    let bw = (hi - lo) / (nb * 1.0)
+    let edges = []
+    let counts = []
+    for i in 0..(nb + 1):
+        edges.push(lo + (i * 1.0) * bw)
+    for _ in 0..nb:
+        counts.push(0.0)
+    for v in s:
+        let idx = int(math.floor((v - lo) / bw))
+        idx = math_expr.clamp_i(idx, 0, nb - 1)
+        counts[idx] = counts[idx] + 1.0
+    if density:
+        let total = len(s) * 1.0 * bw
+        for i in 0..nb:
+            counts[i] = counts[i] / total
+    return {"edges": edges, "counts": counts}
+
+pub fn kde_1d(vals: list, grid_n: i64, bw_opt: f64) -> map:
+    let s = sort_f64(vals)
+    let n = len(s)
+    if n < 2:
+        return {"xs": [], "ys": []}
+    let sd = math.max(stat_stdev(s), 0.001)
+    let bw = bw_opt
+    if bw <= 0.0:
+        # Silverman's rule of thumb
+        bw = 1.06 * sd * math.pow(n * 1.0, -0.2)
+    let lo = s[0] - 2.5 * bw
+    let hi = s[n - 1] + 2.5 * bw
+    let xs = []
+    let ys = []
+    let norm = 1.0 / (n * 1.0 * bw * math.sqrt(2.0 * math.pi()))
+    for i in 0..grid_n:
+        let x = lo + ((i * 1.0) / math.max((grid_n - 1) * 1.0, 1.0)) * (hi - lo)
+        let sum = 0.0
+        for v in s:
+            let z = (x - v) / bw
+            sum = sum + math.exp(-0.5 * z * z)
+        xs.push(x)
+        ys.push(sum * norm)
+    return {"xs": xs, "ys": ys}
+
+pub fn qq_normal_points(vals: list) -> map:
+    let s = sort_f64(vals)
+    let n = len(s)
+    let mu = stat_mean(s)
+    let sd = math.max(stat_stdev(s), 0.0001)
+    let theo = []
+    let emp = []
+    for i in 0..n:
+        let p = ((i * 1.0) + 0.5) / (n * 1.0)
+        # Rational approx for inverse normal CDF (Beasley-Springer-Moro style simple bisection)
+        let a = -4.0
+        let b = 4.0
+        for _ in 0..24:
+            let m = 0.5 * (a + b)
+            if normal_cdf(m, 0.0, 1.0) < p:
+                a = m
+            else:
+                b = m
+        theo.push(0.5 * (a + b))
+        emp.push((s[i] - mu) / sd)
+    return {"theoretical": theo, "sample": emp}

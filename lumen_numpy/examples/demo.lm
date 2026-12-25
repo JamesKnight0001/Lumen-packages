@@ -1,0 +1,19 @@
+import lumen_numpy as np
+
+fn main():
+    let m = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [2.0, 3.0, 4.0]])
+    let ev = np.eigvals(m)
+    let x7 = np.array([1.0, -2.0, 3.5, 0.0, 4.0, -1.5, 2.25])
+    let sp = np.fft(x7, "ortho")
+    let raw = np.npy_encode(sp)
+    let back = np.npy_decode(raw)
+    let rng = np.rng_new(42)
+    let p_big = np.rng_poisson(rng, 50.0, [50])
+    let r = np.roots(np.array([1.0, 0.0, 1.0]))
+
+    print("lumen_numpy v0.2.0 demo OK")
+    print("  eigvals:      " + str(np.to_list(ev)))
+    print("  fft7 ortho 0: " + str(np.get(sp, [0])))
+    print("  npy c128 B:   " + str(len(raw)) + " ok=" + str(np.allclose(back, sp, 0.0, 0.0)))
+    print("  roots(x^2+1): " + str(np.to_list(r)))
+    print("  poisson(50):  mean=" + str(np.mean(p_big)))

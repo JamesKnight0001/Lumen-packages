@@ -1,0 +1,412 @@
+# Resampling (nearest, bilinear, bicubic, lanczos, box, hamming, custom filter)
+# and geometric transformations (crop, auto_crop, pad, flip, rotate, transpose,
+# affine, perspective, shear, translate, polar_warp).
+
+import math
+import .core
+
+fn sinc(x: f64) -> f64:
+    if math.abs(x) < 0.000001:
+        return 1.0
+    let px = math.pi() * x
+    return math.sin(px) / px
+
+fn cubic_weight(x: f64) -> f64:
+    let ax = math.abs(x)
+    if ax < 1.0:
+        return 1.5 * ax * ax * ax - 2.5 * ax * ax + 1.0
+    if ax < 2.0:
+        return -0.5 * ax * ax * ax + 2.5 * ax * ax - 4.0 * ax + 2.0
+    return 0.0
+
+fn kernel_weight(method: str, x: f64) -> f64:
+    let ax = math.abs(x)
+    if method == "bilinear":
+        if ax < 1.0:
+            return 1.0 - ax
+        return 0.0
+    if method == "bicubic":
+        return cubic_weight(x)
+    if method == "lanczos":
+        if ax < 3.0:
+            return sinc(x) * sinc(x / 3.0)
+        return 0.0
+    if method == "box":
+        if ax <= 0.5:
+            return 1.0
+        return 0.0
+    if method == "hamming":
+        if ax < 1.0:
+            return 0.54 + 0.46 * math.cos(math.pi() * x)
+        return 0.0
+    if ax < 0.5:
+        return 1.0
+    return 0.0
+
+fn kernel_radius(method: str) -> i64:
+    if method == "lanczos":
+        return 3
+    if method == "bicubic":
+        return 2
+    return 1
+
+fn sample_rgba_clamped(px: list, w: i64, h: i64, x: i64, y: i64) -> list:
+    let cx = core.clamp_i(x, 0, w - 1)
+    let cy = core.clamp_i(y, 0, h - 1)
+    let o = (cy * w + cx) * 4
+    return [px[o], px[o + 1], px[o + 2], px[o + 3]]
+
+fn sample_bilinear(px: list, w: i64, h: i64, sx: f64, sy: f64) -> list:
+    let x0 = int(math.floor(sx))
+    let y0 = int(math.floor(sy))
+    let fx = sx - x0 * 1.0
+    let fy = sy - y0 * 1.0
+    let p00 = sample_rgba_clamped(px, w, h, x0, y0)
+    let p10 = sample_rgba_clamped(px, w, h, x0 + 1, y0)
+    let p01 = sample_rgba_clamped(px, w, h, x0, y0 + 1)
+    let p11 = sample_rgba_clamped(px, w, h, x0 + 1, y0 + 1)
+    let out = []
+    for ch in 0..4:
+        let top = p00[ch] + (p10[ch] - p00[ch]) * fx
+        let bot = p01[ch] + (p11[ch] - p01[ch]) * fx
+        out.push(core.clamp_u8(top + (bot - top) * fy))
+    return out
+
+pub fn resize_custom(img: map, new_w: i64, new_h: i64, method: str, custom_fn) -> map:
+    core.validate_dims(new_w, new_h, nil)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let m = method.lower()
+    if w == new_w and h == new_h:
+        return core.img_clone(img)
+    let out = core.img_blank(new_w, new_h)
+    let dst = out["pixels"]
+    let x_scale = (w * 1.0) / (new_w * 1.0)
+    let y_scale = (h * 1.0) / (new_h * 1.0)
+
+    if m == "nearest":
+        for dy in 0..new_h:
+            let sy = core.clamp_i(int(dy * y_scale), 0, h - 1)
+            for dx in 0..new_w:
+                let sx = core.clamp_i(int(dx * x_scale), 0, w - 1)
+                let so = (sy * w + sx) * 4
+                let doff = (dy * new_w + dx) * 4
+                dst[doff] = src[so]
+                dst[doff + 1] = src[so + 1]
+                dst[doff + 2] = src[so + 2]
+                dst[doff + 3] = src[so + 3]
+        return out
+
+    if m == "bilinear" and custom_fn == nil and x_scale <= 1.5 and y_scale <= 1.5:
+        for dy in 0..new_h:
+            let sy = (dy + 0.5) * y_scale - 0.5
+            for dx in 0..new_w:
+                let sx = (dx + 0.5) * x_scale - 0.5
+                let rgba = sample_bilinear(src, w, h, sx, sy)
+                let doff = (dy * new_w + dx) * 4
+                dst[doff] = rgba[0]
+                dst[doff + 1] = rgba[1]
+                dst[doff + 2] = rgba[2]
+                dst[doff + 3] = rgba[3]
+        return out
+
+    # Separable 2-pass resampler (handles upsampling and high-quality downsampling)
+    let rad = kernel_radius(m)
+    let tmp = []
+    for _ in 0..(new_w * h * 4):
+        tmp.push(0.0)
+    let x_support = rad * math.max(1.0, x_scale)
+    let x_norm = math.max(1.0, x_scale)
+    for y in 0..h:
+        for dx in 0..new_w:
+            let center = (dx + 0.5) * x_scale - 0.5
+            let x0 = core.clamp_i(int(math.floor(center - x_support)), 0, w - 1)
+            let x1 = core.clamp_i(int(math.ceil(center + x_support)), 0, w - 1)
+            let acc0 = 0.0
+            let acc1 = 0.0
+            let acc2 = 0.0
+            let acc3 = 0.0
+            let wsum = 0.0
+            for sx in x0..(x1 + 1):
+                let dist = (sx - center) / x_norm
+                let wt = 0.0
+                if custom_fn != nil:
+                    wt = core.to_f64(custom_fn(dist))
+                else:
+                    wt = kernel_weight(m, dist)
+                if math.abs(wt) > 0.000001:
+                    let so = (y * w + sx) * 4
+                    acc0 = acc0 + src[so] * wt
+                    acc1 = acc1 + src[so + 1] * wt
+                    acc2 = acc2 + src[so + 2] * wt
+                    acc3 = acc3 + src[so + 3] * wt
+                    wsum = wsum + wt
+            if wsum == 0.0:
+                wsum = 1.0
+            let to = (y * new_w + dx) * 4
+            tmp[to] = acc0 / wsum
+            tmp[to + 1] = acc1 / wsum
+            tmp[to + 2] = acc2 / wsum
+            tmp[to + 3] = acc3 / wsum
+
+    let y_support = rad * math.max(1.0, y_scale)
+    let y_norm = math.max(1.0, y_scale)
+    for dy in 0..new_h:
+        let center = (dy + 0.5) * y_scale - 0.5
+        let y0 = core.clamp_i(int(math.floor(center - y_support)), 0, h - 1)
+        let y1 = core.clamp_i(int(math.ceil(center + y_support)), 0, h - 1)
+        for dx in 0..new_w:
+            let acc0 = 0.0
+            let acc1 = 0.0
+            let acc2 = 0.0
+            let acc3 = 0.0
+            let wsum = 0.0
+            for sy in y0..(y1 + 1):
+                let dist = (sy - center) / y_norm
+                let wt = 0.0
+                if custom_fn != nil:
+                    wt = core.to_f64(custom_fn(dist))
+                else:
+                    wt = kernel_weight(m, dist)
+                if math.abs(wt) > 0.000001:
+                    let to = (sy * new_w + dx) * 4
+                    acc0 = acc0 + tmp[to] * wt
+                    acc1 = acc1 + tmp[to + 1] * wt
+                    acc2 = acc2 + tmp[to + 2] * wt
+                    acc3 = acc3 + tmp[to + 3] * wt
+                    wsum = wsum + wt
+            if wsum == 0.0:
+                wsum = 1.0
+            let doff = (dy * new_w + dx) * 4
+            dst[doff] = core.clamp_u8(acc0 / wsum)
+            dst[doff + 1] = core.clamp_u8(acc1 / wsum)
+            dst[doff + 2] = core.clamp_u8(acc2 / wsum)
+            dst[doff + 3] = core.clamp_u8(acc3 / wsum)
+    return out
+
+pub fn resize(img: map, new_w: i64, new_h: i64, method: str) -> map:
+    return resize_custom(img, new_w, new_h, method, nil)
+
+pub fn resize_percent(img: map, pct: f64, method: str) -> map:
+    let nw = core.clamp_i(int(math.round(int(img["width"]) * pct / 100.0)), 1, 16384)
+    let nh = core.clamp_i(int(math.round(int(img["height"]) * pct / 100.0)), 1, 16384)
+    return resize(img, nw, nh, method)
+
+pub fn scale_integer(img: map, factor: i64) -> map:
+    let f = factor
+    if f < 1:
+        f = 1
+    return resize(img, int(img["width"]) * f, int(img["height"]) * f, "nearest")
+
+pub fn thumbnail(img: map, max_w: i64, max_h: i64, method: str) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let ratio = math.min((max_w * 1.0) / (w * 1.0), (max_h * 1.0) / (h * 1.0))
+    if ratio >= 1.0:
+        return core.img_clone(img)
+    let nw = core.clamp_i(int(math.round(w * ratio)), 1, max_w)
+    let nh = core.clamp_i(int(math.round(h * ratio)), 1, max_h)
+    return resize(img, nw, nh, method)
+
+pub fn resize_fit(img: map, box_w: i64, box_h: i64, bg_rgba: list, method: str) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let ratio = math.min((box_w * 1.0) / (w * 1.0), (box_h * 1.0) / (h * 1.0))
+    let nw = core.clamp_i(int(math.round(w * ratio)), 1, box_w)
+    let nh = core.clamp_i(int(math.round(h * ratio)), 1, box_h)
+    let scaled = resize(img, nw, nh, method)
+    let canvas = core.img_new(box_w, box_h, bg_rgba)
+    let ox = (box_w - nw) / 2
+    let oy = (box_h - nh) / 2
+    for y in 0..nh:
+        for x in 0..nw:
+            core.set_pixel(canvas, ox + x, oy + y, core.get_pixel(scaled, x, y))
+    return canvas
+
+pub fn resize_fill(img: map, box_w: i64, box_h: i64, method: str) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let ratio = math.max((box_w * 1.0) / (w * 1.0), (box_h * 1.0) / (h * 1.0))
+    let nw = core.clamp_i(int(math.ceil(w * ratio)), box_w, 16384)
+    let nh = core.clamp_i(int(math.ceil(h * ratio)), box_h, 16384)
+    let scaled = resize(img, nw, nh, method)
+    return crop(scaled, (nw - box_w) / 2, (nh - box_h) / 2, box_w, box_h)
+
+# --- Geometric Transformations ---
+pub fn crop(img: map, x: i64, y: i64, cw: i64, ch: i64) -> map:
+    core.validate_dims(cw, ch, nil)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(cw, ch)
+    for dy in 0..ch:
+        let sy = y + dy
+        if sy < 0 or sy >= h:
+            continue
+        for dx in 0..cw:
+            let sx = x + dx
+            if sx < 0 or sx >= w:
+                continue
+            core.set_pixel(out, dx, dy, core.get_pixel(img, sx, sy))
+    return out
+
+pub fn auto_crop(img: map, bg_rgba: list?, tolerance: i64) -> map:
+    let bb = core.bounding_box(img, bg_rgba, tolerance)
+    if bb["empty"]:
+        return core.img_clone(img)
+    return crop(img, int(bb["x"]), int(bb["y"]), int(bb["width"]), int(bb["height"]))
+
+pub fn pad(img: map, top: i64, right: i64, bottom: i64, left: i64, bg_rgba: list) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_new(w + left + right, h + top + bottom, bg_rgba)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, left + x, top + y, core.get_pixel(img, x, y))
+    return out
+
+pub fn flip_h(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(w, h)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, w - 1 - x, y, core.get_pixel(img, x, y))
+    return out
+
+pub fn flip_v(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(w, h)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, x, h - 1 - y, core.get_pixel(img, x, y))
+    return out
+
+pub fn rotate_90(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(h, w)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, h - 1 - y, x, core.get_pixel(img, x, y))
+    return out
+
+pub fn rotate_180(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(w, h)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, w - 1 - x, h - 1 - y, core.get_pixel(img, x, y))
+    return out
+
+pub fn rotate_270(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(h, w)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, y, w - 1 - x, core.get_pixel(img, x, y))
+    return out
+
+pub fn transpose(img: map) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_blank(h, w)
+    for y in 0..h:
+        for x in 0..w:
+            core.set_pixel(out, y, x, core.get_pixel(img, x, y))
+    return out
+
+pub fn translate(img: map, dx: i64, dy: i64, bg_rgba: list) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let out = core.img_new(w, h, bg_rgba)
+    for y in 0..h:
+        let sy = y - dy
+        if sy < 0 or sy >= h:
+            continue
+        for x in 0..w:
+            let sx = x - dx
+            if sx < 0 or sx >= w:
+                continue
+            core.set_pixel(out, x, y, core.get_pixel(img, sx, sy))
+    return out
+
+pub fn rotate(img: map, angle_deg: f64, bg_rgba: list) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let rad = math.rad(angle_deg)
+    let cs = math.cos(rad)
+    let sn = math.sin(rad)
+    let out = core.img_new(w, h, bg_rgba)
+    let src = img["pixels"]
+    let cx = (w - 1) * 0.5
+    let cy = (h - 1) * 0.5
+    for y in 0..h:
+        for x in 0..w:
+            let dx = x * 1.0 - cx
+            let dy = y * 1.0 - cy
+            let sx = cs * dx + sn * dy + cx
+            let sy = -sn * dx + cs * dy + cy
+            if sx >= 0.0 and sy >= 0.0 and sx <= (w - 1) * 1.0 and sy <= (h - 1) * 1.0:
+                core.set_pixel(out, x, y, sample_bilinear(src, w, h, sx, sy))
+    return out
+
+pub fn affine_transform(img: map, inv_mat: list, bg_rgba: list) -> map:
+    # inv_mat = [a, b, c, d, e, f] mapping dest (x,y) -> src (a*x+b*y+c, d*x+e*y+f)
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_new(w, h, bg_rgba)
+    for y in 0..h:
+        for x in 0..w:
+            let sx = inv_mat[0] * x + inv_mat[1] * y + inv_mat[2]
+            let sy = inv_mat[3] * x + inv_mat[4] * y + inv_mat[5]
+            if sx >= 0.0 and sy >= 0.0 and sx <= (w - 1) * 1.0 and sy <= (h - 1) * 1.0:
+                core.set_pixel(out, x, y, sample_bilinear(src, w, h, sx, sy))
+    return out
+
+pub fn shear(img: map, shx: f64, shy: f64, bg_rgba: list) -> map:
+    return affine_transform(img, [1.0, -shx, 0.0, -shy, 1.0, 0.0], bg_rgba)
+
+pub fn perspective_transform(img: map, inv_h: list, bg_rgba: list) -> map:
+    # inv_h is 3x3 homography [h0..h8] mapping dest (x,y,1) -> src
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_new(w, h, bg_rgba)
+    for y in 0..h:
+        for x in 0..w:
+            let denom = inv_h[6] * x + inv_h[7] * y + inv_h[8]
+            if math.abs(denom) < 0.000001:
+                continue
+            let sx = (inv_h[0] * x + inv_h[1] * y + inv_h[2]) / denom
+            let sy = (inv_h[3] * x + inv_h[4] * y + inv_h[5]) / denom
+            if sx >= 0.0 and sy >= 0.0 and sx <= (w - 1) * 1.0 and sy <= (h - 1) * 1.0:
+                core.set_pixel(out, x, y, sample_bilinear(src, w, h, sx, sy))
+    return out
+
+pub fn polar_warp(img: map, bg_rgba: list) -> map:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    let src = img["pixels"]
+    let out = core.img_new(w, h, bg_rgba)
+    let cx = (w - 1) * 0.5
+    let cy = (h - 1) * 0.5
+    let max_r = math.min(cx, cy)
+    let tau = math.tau()
+    for y in 0..h:
+        for x in 0..w:
+            let dx = x * 1.0 - cx
+            let dy = y * 1.0 - cy
+            let r = math.hypot(dx, dy)
+            if r <= max_r:
+                let ang = math.atan2(dy, dx)
+                if ang < 0.0:
+                    ang = ang + tau
+                let sx = (ang / tau) * (w - 1)
+                let sy = (r / max_r) * (h - 1)
+                core.set_pixel(out, x, y, sample_bilinear(src, w, h, sx, sy))
+    return out

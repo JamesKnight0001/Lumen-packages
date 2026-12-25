@@ -1,0 +1,337 @@
+# RFC 3986 URL parsing, building, normalization, relative resolution,
+# query encoding/decoding, same-origin checks, and no_proxy matching.
+
+import http
+
+pub fn url_encode(s: str) -> str:
+    return http.url_encode(s)
+
+pub fn url_decode(s: str) -> str:
+    return http.url_decode(s.replace("+", " "))
+
+pub fn default_port(scheme: str) -> i64:
+    let sc = scheme.lower()
+    if sc == "http" or sc == "ws":
+        return 80
+    if sc == "https" or sc == "wss":
+        return 443
+    if sc == "socks4" or sc == "socks4a" or sc == "socks5" or sc == "socks5h":
+        return 1080
+    if sc == "ftp":
+        return 21
+    return 0
+
+fn is_digits_only(s: str) -> bool:
+    if len(s) == 0:
+        return false
+    for i in 0..len(s):
+        let ch = s[i:i + 1]
+        if ch < "0" or ch > "9":
+            return false
+    return true
+
+pub fn url_parse(raw: str) -> map:
+    let s = raw.trim()
+    let frag = ""
+    let hash_i = s.find("#")
+    if hash_i >= 0:
+        frag = s[hash_i + 1:len(s)]
+        s = s[0:hash_i]
+
+    let query = ""
+    let q_i = s.find("?")
+    if q_i >= 0:
+        query = s[q_i + 1:len(s)]
+        s = s[0:q_i]
+
+    let scheme = ""
+    let sep = s.find("://")
+    if sep > 0:
+        scheme = s[0:sep].lower()
+        s = s[sep + 3:len(s)]
+
+    let user = ""
+    let password = ""
+    let host = ""
+    let port = 0
+    let path_str = s
+
+    if sep > 0 or s.starts_with("//"):
+        if sep <= 0:
+            s = s[2:len(s)]
+        let slash = s.find("/")
+        let auth = s
+        if slash >= 0:
+            auth = s[0:slash]
+            path_str = s[slash:len(s)]
+        else:
+            path_str = "/"
+        let at = auth.find("@")
+        if at >= 0:
+            let last_at = at
+            let p_at = at + 1
+            while p_at < len(auth):
+                let nxt = auth[p_at:len(auth)].find("@")
+                if nxt < 0:
+                    break
+                last_at = p_at + nxt
+                p_at = last_at + 1
+            let userinfo = auth[0:last_at]
+            auth = auth[last_at + 1:len(auth)]
+            let c_ui = userinfo.find(":")
+            if c_ui >= 0:
+                user = url_decode(userinfo[0:c_ui])
+                password = url_decode(userinfo[c_ui + 1:len(userinfo)])
+            else:
+                user = url_decode(userinfo)
+        if auth.starts_with("["):
+            let rb = auth.find("]")
+            if rb >= 0:
+                host = auth[1:rb].lower()
+                let rest = auth[rb + 1:len(auth)]
+                if rest.starts_with(":") and is_digits_only(rest[1:len(rest)]):
+                    port = int(rest[1:len(rest)])
+            else:
+                host = auth.lower()
+        else:
+            let col = auth.find(":")
+            if col >= 0:
+                host = auth[0:col].lower()
+                let pstr = auth[col + 1:len(auth)]
+                if is_digits_only(pstr):
+                    port = int(pstr)
+            else:
+                host = auth.lower()
+        if port == 0:
+            port = default_port(scheme)
+
+    let target = path_str
+    if len(target) == 0:
+        target = "/"
+    if len(query) > 0:
+        target = target + "?" + query
+
+    return {
+        "scheme": scheme,
+        "user": user,
+        "password": password,
+        "host": host,
+        "port": port,
+        "path": path_str,
+        "query": query,
+        "fragment": frag,
+        "target": target,
+    }
+
+pub fn url_build(u: map) -> str:
+    let out = ""
+    let sc = ""
+    if u.has("scheme"):
+        sc = str(u["scheme"]).lower()
+    let host = ""
+    if u.has("host"):
+        host = str(u["host"]).lower()
+    if len(sc) > 0:
+        out = out + sc + "://"
+    elif len(host) > 0:
+        out = out + "//"
+    if len(host) > 0:
+        let user = ""
+        if u.has("user"):
+            user = str(u["user"])
+        let pwd = ""
+        if u.has("password"):
+            pwd = str(u["password"])
+        if len(user) > 0:
+            out = out + url_encode(user)
+            if len(pwd) > 0:
+                out = out + ":" + url_encode(pwd)
+            out = out + "@"
+        if host.contains(":"):
+            out = out + "[" + host + "]"
+        else:
+            out = out + host
+        let port = 0
+        if u.has("port"):
+            port = int(u["port"])
+        let dp = default_port(sc)
+        if port > 0 and port != dp:
+            out = out + ":" + str(port)
+    let p = "/"
+    if u.has("path"):
+        p = str(u["path"])
+    if len(host) > 0 and len(p) == 0:
+        p = "/"
+    out = out + p
+    if u.has("query") and len(str(u["query"])) > 0:
+        out = out + "?" + str(u["query"])
+    if u.has("fragment") and len(str(u["fragment"])) > 0:
+        out = out + "#" + str(u["fragment"])
+    return out
+
+fn remove_dot_segments(raw_path: str) -> str:
+    if len(raw_path) == 0:
+        return "/"
+    let leading = raw_path.starts_with("/")
+    let trailing = raw_path.ends_with("/")
+    let segs = raw_path.split("/")
+    let stack = []
+    for seg in segs:
+        if seg == "" or seg == ".":
+            continue
+        if seg == "..":
+            if len(stack) > 0:
+                stack.pop()
+            continue
+        stack.push(seg)
+    let out = ""
+    if leading:
+        out = "/"
+    for i in 0..len(stack):
+        if i > 0:
+            out = out + "/"
+        out = out + stack[i]
+    if trailing and len(stack) > 0 and not out.ends_with("/"):
+        out = out + "/"
+    if len(out) == 0:
+        return "/"
+    return out
+
+pub fn url_normalize(raw: str) -> str:
+    let u = url_parse(raw)
+    u["path"] = remove_dot_segments(u["path"])
+    u["fragment"] = ""
+    if len(u["query"]) > 0:
+        let pairs = u["query"].split("&")
+        let kept = []
+        for p in pairs:
+            if len(p) > 0:
+                kept.push(p)
+        kept.sort()
+        let qs = ""
+        for i in 0..len(kept):
+            if i > 0:
+                qs = qs + "&"
+            qs = qs + kept[i]
+        u["query"] = qs
+    return url_build(u)
+
+pub fn url_resolve(base_url: str, rel_url: str) -> str:
+    let r = rel_url.trim()
+    if len(r) == 0:
+        return base_url
+    if r.starts_with("javascript:") or r.starts_with("mailto:") or r.starts_with("data:") or r.starts_with("tel:"):
+        return r
+    let b = url_parse(base_url)
+    let sep = r.find("://")
+    if sep > 0:
+        let ru = url_parse(r)
+        ru["path"] = remove_dot_segments(ru["path"])
+        return url_build(ru)
+    if r.starts_with("//"):
+        let ru = url_parse(b["scheme"] + ":" + r)
+        ru["path"] = remove_dot_segments(ru["path"])
+        return url_build(ru)
+    if r.starts_with("#"):
+        b["fragment"] = r[1:len(r)]
+        return url_build(b)
+    if r.starts_with("?"):
+        let qi = r.find("#")
+        if qi >= 0:
+            b["query"] = r[1:qi]
+            b["fragment"] = r[qi + 1:len(r)]
+        else:
+            b["query"] = r[1:len(r)]
+            b["fragment"] = ""
+        return url_build(b)
+    let ru = url_parse(r)
+    if ru["path"].starts_with("/"):
+        b["path"] = remove_dot_segments(ru["path"])
+    else:
+        let bp = b["path"]
+        let last_slash = -1
+        for i in 0..len(bp):
+            if bp[i:i + 1] == "/":
+                last_slash = i
+        let dir = "/"
+        if last_slash >= 0:
+            dir = bp[0:last_slash + 1]
+        b["path"] = remove_dot_segments(dir + ru["path"])
+    b["query"] = ru["query"]
+    b["fragment"] = ru["fragment"]
+    return url_build(b)
+
+pub fn encode_query(params: map?) -> str:
+    if params == nil:
+        return ""
+    let out = ""
+    let idx = 0
+    for k in params.keys():
+        let v = params[k]
+        if type(v) == "list":
+            for item in v:
+                if idx > 0:
+                    out = out + "&"
+                out = out + url_encode(str(k)) + "=" + url_encode(str(item))
+                idx = idx + 1
+        elif v != nil:
+            if idx > 0:
+                out = out + "&"
+            out = out + url_encode(str(k)) + "=" + url_encode(str(v))
+            idx = idx + 1
+    return out
+
+pub fn decode_query(qs: str) -> map:
+    let out = {}
+    let s = qs
+    if s.starts_with("?"):
+        s = s[1:len(s)]
+    if len(s) == 0:
+        return out
+    for part in s.split("&"):
+        if len(part) == 0:
+            continue
+        let eq = part.find("=")
+        if eq >= 0:
+            out[url_decode(part[0:eq])] = url_decode(part[eq + 1:len(part)])
+        else:
+            out[url_decode(part)] = ""
+    return out
+
+pub fn url_with_params(raw_url: str, params: map?) -> str:
+    if params == nil:
+        return raw_url
+    let added = encode_query(params)
+    if len(added) == 0:
+        return raw_url
+    let u = url_parse(raw_url)
+    if len(u["query"]) > 0:
+        u["query"] = u["query"] + "&" + added
+    else:
+        u["query"] = added
+    return url_build(u)
+
+pub fn same_origin(url_a: str, url_b: str) -> bool:
+    let a = url_parse(url_a)
+    let b = url_parse(url_b)
+    return a["scheme"] == b["scheme"] and a["host"] == b["host"] and a["port"] == b["port"]
+
+pub fn host_matches_no_proxy(host: str, no_proxy_str: str) -> bool:
+    if len(no_proxy_str.trim()) == 0:
+        return false
+    let hl = host.lower().trim()
+    for raw_pat in no_proxy_str.split(","):
+        let pat = raw_pat.trim().lower()
+        if len(pat) == 0:
+            continue
+        if pat == "*":
+            return true
+        let col = pat.find(":")
+        if col > 0:
+            pat = pat[0:col]
+        if pat.starts_with("."):
+            if hl.ends_with(pat) or hl == pat[1:len(pat)]:
+                return true
+        elif hl == pat or hl.ends_with("." + pat):
+            return true
+    return false

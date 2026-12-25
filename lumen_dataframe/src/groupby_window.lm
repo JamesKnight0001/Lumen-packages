@@ -1,0 +1,734 @@
+# GroupBy, SQL/Polars over() window functions, rolling/expanding/EWM analytics,
+# and time-series resampling (incl. OHLC) for lumen_dataframe v0.1.0.
+
+import math
+import .schema
+import .index
+import .series
+import .series_ops
+import .series_stats
+import .acc_str
+import .acc_dt_cat
+import .dataframe
+import .df_ops
+
+# ==============================================================================
+# GROUPBY (O(n) Hash Grouping)
+# ==============================================================================
+
+pub fn groupby(df: map, by: list, dropna: bool = true, sort: bool = true) -> map:
+    if len(by) == 0:
+        raise "lumen_dataframe: groupby requires at least one key column"
+    for bc in by:
+        if not dataframe.has_col(df, bc):
+            raise "lumen_dataframe: groupby key '" + bc + "' not found"
+    let groups = {}
+    let group_order = []
+    let key_first_row = {}
+    let n = df["nrows"]
+    let i = 0
+    while i < n:
+        if dropna:
+            let has_null = false
+            for bc in by:
+                let s = df["series"][bc]
+                if not s["valid"][i] or (s["dtype"] == "f64" and schema.is_nan_val(s["data"][i])):
+                    has_null = true
+                    break
+            if has_null:
+                i = i + 1
+                continue
+        let k = df_ops.row_key(df, by, i)
+        if groups.has(k):
+            groups[k].push(i)
+        else:
+            groups[k] = [i]
+            group_order.push(k)
+            key_first_row[k] = i
+        i = i + 1
+    if sort and len(group_order) > 1:
+        let first_rows = []
+        for k in group_order:
+            first_rows.push(key_first_row[k])
+        let tmp_df = dataframe.take(df, first_rows)
+        let asc = []
+        for _ in by:
+            asc.push(true)
+        let ord = df_ops.multi_argsort(tmp_df, by, asc, "last")
+        let sorted_keys = []
+        for idx in ord:
+            sorted_keys.push(group_order[idx])
+        group_order = sorted_keys
+    return {"kind": "groupby", "df": df, "by": series.clone_list(by), "dropna": dropna, "sort": sort, "groups": groups, "order": group_order, "first_row": key_first_row}
+
+pub fn gb_ngroups(gb: map) -> i64 = len(gb["order"])
+
+pub fn gb_groups(gb: map) -> map = gb["groups"]
+
+pub fn gb_get_group(gb: map, key_vals: list) -> map:
+    let by = gb["by"]
+    if len(key_vals) != len(by):
+        raise "lumen_dataframe: gb_get_group key length mismatch"
+    let parts = []
+    let i = 0
+    while i < len(by):
+        parts.push(schema.hash_key(key_vals[i], gb["df"]["series"][by[i]]["dtype"]))
+        i = i + 1
+    let k = "\x1f".join(parts)
+    if not gb["groups"].has(k):
+        raise "lumen_dataframe: group key not found"
+    return dataframe.take(gb["df"], gb["groups"][k])
+
+fn _agg_subset(s: map, rows: list, op: str, ddof: i64 = 1):
+    let sub = series.s_take(s, rows)
+    if op == "count":
+        return series_stats.s_count(sub)
+    if op == "len" or op == "size":
+        return len(rows)
+    if op == "sum":
+        return series_stats.s_sum(sub)
+    if op == "mean":
+        return series_stats.s_mean(sub)
+    if op == "median":
+        return series_stats.s_median(sub)
+    if op == "min":
+        return series_stats.s_min(sub)
+    if op == "max":
+        return series_stats.s_max(sub)
+    if op == "std":
+        return series_stats.s_std(sub, ddof)
+    if op == "var":
+        return series_stats.s_var(sub, ddof)
+    if op == "prod":
+        return series_stats.s_prod(sub)
+    if op == "skew":
+        return series_stats.s_skew(sub)
+    if op == "kurt":
+        return series_stats.s_kurt(sub)
+    if op == "sem":
+        return series_stats.s_sem(sub, ddof)
+    if op == "nunique":
+        return series_ops.s_nunique(sub, true)
+    if op == "any":
+        return series_stats.s_any(sub)
+    if op == "all":
+        return series_stats.s_all(sub)
+    if op == "list":
+        return series.s_to_list(sub)
+    if op == "first":
+        for v in series.s_to_list(sub):
+            if not schema.is_na_val(v):
+                return v
+        return nil
+    if op == "last":
+        let raw = series.s_to_list(sub)
+        let j = len(raw) - 1
+        while j >= 0:
+            if not schema.is_na_val(raw[j]):
+                return raw[j]
+            j = j - 1
+        return nil
+    if op.starts_with("q:"):
+        let q = float(op[2:len(op)])
+        return series_stats.s_quantile(sub, q)
+    raise "lumen_dataframe: unknown groupby agg '" + op + "'"
+
+fn _agg_out_dtype(src_dt: str, op: str) -> str:
+    if op == "count" or op == "len" or op == "size" or op == "nunique":
+        return "i64"
+    if op == "any" or op == "all":
+        return "bool"
+    if op == "list":
+        return "list"
+    if op == "first" or op == "last" or op == "min" or op == "max":
+        return src_dt
+    return "f64"
+
+pub fn gb_agg_named(gb: map, specs: map, ddof: i64 = 1) -> map:
+    # specs: {"out_col": ["src_col", "op"], ...}
+    let df = gb["df"]
+    let by = gb["by"]
+    let order = gb["order"]
+    let groups = gb["groups"]
+    let first_rows = []
+    for k in order:
+        first_rows.push(gb["first_row"][k])
+    let base = dataframe.select(dataframe.take(df, first_rows), by)
+    base = dataframe.reset_index(base, true)
+    for out_name in specs.keys():
+        let pair = specs[out_name]
+        let src_col = pair[0]
+        let op = pair[1]
+        let s = dataframe.col(df, src_col)
+        let vals = []
+        for k in order:
+            vals.push(_agg_subset(s, groups[k], op, ddof))
+        let dt = _agg_out_dtype(s["dtype"], op)
+        base = dataframe.with_column(base, out_name, series.series(out_name, vals, dt, nil), "")
+    return base
+
+pub fn gb_agg(gb: map, op_map: map, ddof: i64 = 1) -> map:
+    # op_map: {"col": "sum"} OR {"col": ["sum", "mean"]}
+    let specs = {}
+    let multi = false
+    for c in op_map.keys():
+        if type(op_map[c]) == "list":
+            multi = true
+    for c in op_map.keys():
+        let spec = op_map[c]
+        if type(spec) == "list":
+            for op in spec:
+                specs[c + "_" + op] = [c, op]
+        else:
+            let nm = c
+            if multi:
+                nm = c + "_" + spec
+            specs[nm] = [c, spec]
+    return gb_agg_named(gb, specs, ddof)
+
+fn _gb_simple(gb: map, op: str, value_cols: list = [], ddof: i64 = 1) -> map:
+    let df = gb["df"]
+    let cols = value_cols
+    if len(cols) == 0:
+        cols = []
+        for c in df["columns"]:
+            if not schema.contains_str(gb["by"], c):
+                if op == "count" or op == "nunique" or op == "first" or op == "last" or op == "min" or op == "max" or op == "list" or schema.is_numeric_dtype(df["series"][c]["dtype"]):
+                    cols.push(c)
+    let specs = {}
+    for c in cols:
+        specs[c] = [c, op]
+    return gb_agg_named(gb, specs, ddof)
+
+pub fn gb_sum(gb: map, cols: list = []) -> map = _gb_simple(gb, "sum", cols)
+pub fn gb_mean(gb: map, cols: list = []) -> map = _gb_simple(gb, "mean", cols)
+pub fn gb_median(gb: map, cols: list = []) -> map = _gb_simple(gb, "median", cols)
+pub fn gb_min(gb: map, cols: list = []) -> map = _gb_simple(gb, "min", cols)
+pub fn gb_max(gb: map, cols: list = []) -> map = _gb_simple(gb, "max", cols)
+pub fn gb_std(gb: map, cols: list = [], ddof: i64 = 1) -> map = _gb_simple(gb, "std", cols, ddof)
+pub fn gb_var(gb: map, cols: list = [], ddof: i64 = 1) -> map = _gb_simple(gb, "var", cols, ddof)
+pub fn gb_count(gb: map, cols: list = []) -> map = _gb_simple(gb, "count", cols)
+pub fn gb_nunique(gb: map, cols: list = []) -> map = _gb_simple(gb, "nunique", cols)
+pub fn gb_first(gb: map, cols: list = []) -> map = _gb_simple(gb, "first", cols)
+pub fn gb_last(gb: map, cols: list = []) -> map = _gb_simple(gb, "last", cols)
+
+pub fn gb_size(gb: map) -> map:
+    let df = gb["df"]
+    let order = gb["order"]
+    let first_rows = []
+    let sizes = []
+    for k in order:
+        first_rows.push(gb["first_row"][k])
+        sizes.push(len(gb["groups"][k]))
+    let base = dataframe.select(dataframe.take(df, first_rows), gb["by"])
+    base = dataframe.reset_index(base, true)
+    return dataframe.with_column(base, "size", series.series("size", sizes, "i64", nil), "")
+
+pub fn gb_transform(gb: map, src_col: str, op: str, ddof: i64 = 1) -> map:
+    let df = gb["df"]
+    let s = dataframe.col(df, src_col)
+    let n = df["nrows"]
+    let out = []
+    let i = 0
+    while i < n:
+        out.push(nil)
+        i = i + 1
+    for k in gb["order"]:
+        let rows = gb["groups"][k]
+        let val = _agg_subset(s, rows, op, ddof)
+        for r in rows:
+            out[r] = val
+    return series.series(src_col, out, _agg_out_dtype(s["dtype"], op), df["index"])
+
+pub fn gb_filter(gb: map, pred_fn) -> map:
+    let df = gb["df"]
+    let keep = []
+    for k in gb["order"]:
+        let rows = gb["groups"][k]
+        let sub = dataframe.take(df, rows)
+        if pred_fn(sub):
+            for r in rows:
+                keep.push(r)
+    keep.sort()
+    return dataframe.take(df, keep)
+
+pub fn gb_head(gb: map, n: i64 = 5) -> map:
+    let keep = []
+    for k in gb["order"]:
+        let rows = gb["groups"][k]
+        let lim = n
+        if lim > len(rows):
+            lim = len(rows)
+        let i = 0
+        while i < lim:
+            keep.push(rows[i])
+            i = i + 1
+    keep.sort()
+    return dataframe.take(gb["df"], keep)
+
+pub fn gb_tail(gb: map, n: i64 = 5) -> map:
+    let keep = []
+    for k in gb["order"]:
+        let rows = gb["groups"][k]
+        let st = len(rows) - n
+        if st < 0:
+            st = 0
+        let i = st
+        while i < len(rows):
+            keep.push(rows[i])
+            i = i + 1
+    keep.sort()
+    return dataframe.take(gb["df"], keep)
+
+pub fn gb_apply(gb: map, fn_cb) -> map:
+    let df = gb["df"]
+    let pieces = []
+    for k in gb["order"]:
+        let sub = dataframe.take(df, gb["groups"][k])
+        pieces.push(fn_cb(sub))
+    if len(pieces) == 0:
+        return dataframe.empty_df(df["columns"])
+    let cols = pieces[0]["columns"]
+    let sm = {}
+    for c in cols:
+        let vals = []
+        let dt = pieces[0]["series"][c]["dtype"]
+        for p in pieces:
+            let s = dataframe.col(p, c)
+            for v in series.s_to_list(s):
+                vals.push(v)
+        sm[c] = series.series(c, vals, dt, nil)
+    return dataframe.make_df(cols, sm, nil, {})
+
+# ==============================================================================
+# SQL / POLARS ANALYTIC WINDOW FUNCTIONS (over)
+# ==============================================================================
+
+pub fn window_over(df: map, partition_by: list, order_by: list, fn_name: str, src_col: str = "", offset: i64 = 1, default_val = nil) -> map:
+    let n = df["nrows"]
+    let out = []
+    let i = 0
+    while i < n:
+        out.push(nil)
+        i = i + 1
+    let partitions = []
+    if len(partition_by) == 0:
+        let all_r = []
+        i = 0
+        while i < n:
+            all_r.push(i)
+            i = i + 1
+        partitions.push(all_r)
+    else:
+        let gb = groupby(df, partition_by, false, false)
+        for k in gb["order"]:
+            partitions.push(gb["groups"][k])
+    let asc = []
+    for _ in order_by:
+        asc.push(true)
+    for part in partitions:
+        let ord_part = part
+        if len(order_by) > 0 and len(part) > 1:
+            let sub = dataframe.take(df, part)
+            let local_ord = df_ops.multi_argsort(sub, order_by, asc, "last")
+            ord_part = []
+            for lo in local_ord:
+                ord_part.push(part[lo])
+        let m = len(ord_part)
+        if fn_name == "row_number":
+            let r = 0
+            while r < m:
+                out[ord_part[r]] = r + 1
+                r = r + 1
+        else:
+            if fn_name == "rank" or fn_name == "dense_rank" or fn_name == "percent_rank" or fn_name == "cume_dist":
+                let r = 0
+                let dr = 0
+                while r < m:
+                    let st = r
+                    while r + 1 < m and df_ops.row_key(df, order_by, ord_part[r + 1]) == df_ops.row_key(df, order_by, ord_part[st]):
+                        r = r + 1
+                    dr = dr + 1
+                    let j = st
+                    while j <= r:
+                        if fn_name == "rank":
+                            out[ord_part[j]] = st + 1
+                        if fn_name == "dense_rank":
+                            out[ord_part[j]] = dr
+                        if fn_name == "percent_rank":
+                            if m <= 1:
+                                out[ord_part[j]] = 0.0
+                            else:
+                                out[ord_part[j]] = float(st) / float(m - 1)
+                        if fn_name == "cume_dist":
+                            out[ord_part[j]] = float(r + 1) / float(m)
+                        j = j + 1
+                    r = r + 1
+            else:
+                if fn_name == "ntile":
+                    let buckets = offset
+                    if buckets < 1:
+                        buckets = 1
+                    let r = 0
+                    while r < m:
+                        out[ord_part[r]] = int((r * buckets) / m) + 1
+                        r = r + 1
+                else:
+                    let s = dataframe.col(df, src_col)
+                    if fn_name == "lag":
+                        let r = 0
+                        while r < m:
+                            let src_r = r - offset
+                            if src_r < 0 or src_r >= m:
+                                out[ord_part[r]] = default_val
+                            else:
+                                out[ord_part[r]] = series.s_iloc(s, ord_part[src_r])
+                            r = r + 1
+                    else:
+                        if fn_name == "lead":
+                            let r = 0
+                            while r < m:
+                                let src_r = r + offset
+                                if src_r < 0 or src_r >= m:
+                                    out[ord_part[r]] = default_val
+                                else:
+                                    out[ord_part[r]] = series.s_iloc(s, ord_part[src_r])
+                                r = r + 1
+                        else:
+                            if fn_name == "first_value" and m > 0:
+                                let v = series.s_iloc(s, ord_part[0])
+                                for rp in ord_part:
+                                    out[rp] = v
+                            else:
+                                if fn_name == "last_value" and m > 0:
+                                    let v = series.s_iloc(s, ord_part[m - 1])
+                                    for rp in ord_part:
+                                        out[rp] = v
+                                else:
+                                    if fn_name == "cumsum":
+                                        let acc = 0.0
+                                        for rp in ord_part:
+                                            let v = series.s_iloc(s, rp)
+                                            if not schema.is_na_val(v):
+                                                acc = acc + float(v)
+                                                out[rp] = acc
+                                    else:
+                                        let val = _agg_subset(s, ord_part, fn_name, 1)
+                                        for rp in ord_part:
+                                            out[rp] = val
+    return series.series(fn_name, out, "", df["index"])
+
+# ==============================================================================
+# ROLLING, EXPANDING & EXPONENTIALLY WEIGHTED WINDOWS
+# ==============================================================================
+
+fn _window_stat(xs: list, op: str, ddof: i64 = 1, q: f64 = 0.5):
+    let m = len(xs)
+    if m == 0:
+        return nil
+    if op == "count":
+        return m
+    if op == "sum":
+        let acc = 0.0
+        for x in xs:
+            acc = acc + x
+        return acc
+    if op == "mean":
+        let acc = 0.0
+        for x in xs:
+            acc = acc + x
+        return acc / float(m)
+    if op == "min":
+        let mn = xs[0]
+        for x in xs:
+            if x < mn:
+                mn = x
+        return mn
+    if op == "max":
+        let mx = xs[0]
+        for x in xs:
+            if x > mx:
+                mx = x
+        return mx
+    if op == "var" or op == "std":
+        if m - ddof <= 0:
+            return nil
+        let mu = 0.0
+        for x in xs:
+            mu = mu + x
+        mu = mu / float(m)
+        let ss = 0.0
+        for x in xs:
+            let d = x - mu
+            ss = ss + d * d
+        let v = ss / float(m - ddof)
+        if op == "var":
+            return v
+        return math.sqrt(v)
+    if op == "median" or op == "quantile":
+        let vs = []
+        for _ in xs:
+            vs.push(true)
+        let ord = series_ops.argsort_raw(xs, vs, true, "last")
+        let sorted = []
+        for idx in ord:
+            sorted.push(xs[idx])
+        let qq = q
+        if op == "median":
+            qq = 0.5
+        return series_stats.quantile_sorted_floats(sorted, qq, "linear")
+    raise "lumen_dataframe: unknown window op '" + op + "'"
+
+pub fn rolling(s: map, window: i64, op: str, min_periods: i64 = -1, center: bool = false, ddof: i64 = 1, q: f64 = 0.5) -> map:
+    if window < 1:
+        raise "lumen_dataframe: rolling window must be >= 1"
+    let mp = min_periods
+    if mp < 0:
+        mp = window
+    let n = series.s_len(s)
+    let data = s["data"]
+    let valid = s["valid"]
+    # O(n) sliding-window fast path for trailing sum/mean/count
+    if not center and (op == "sum" or op == "mean" or op == "count"):
+        let nd = []
+        let nv = []
+        let run_sum = 0.0
+        let run_cnt = 0
+        let i = 0
+        while i < n:
+            if valid[i] and not schema.is_nan_val(data[i]):
+                run_sum = run_sum + float(data[i])
+                run_cnt = run_cnt + 1
+            let out_i = i - window
+            if out_i >= 0 and valid[out_i] and not schema.is_nan_val(data[out_i]):
+                run_sum = run_sum - float(data[out_i])
+                run_cnt = run_cnt - 1
+            if run_cnt < mp:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                if op == "count":
+                    nd.push(run_cnt)
+                else:
+                    if op == "sum":
+                        nd.push(run_sum)
+                    else:
+                        if run_cnt == 0:
+                            nd.push(nil)
+                            nv.push(false)
+                            i = i + 1
+                            continue
+                        nd.push(run_sum / float(run_cnt))
+                nv.push(true)
+            i = i + 1
+        let dt = "f64"
+        if op == "count":
+            dt = "i64"
+        return series.make_series(s["name"], dt, nd, nv, s["index"], [], false)
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        let lo = i - window + 1
+        let hi = i + 1
+        if center:
+            let half = int(window / 2)
+            lo = i - half
+            hi = lo + window
+        if lo < 0:
+            lo = 0
+        if hi > n:
+            hi = n
+        let xs = []
+        let j = lo
+        while j < hi:
+            if s["valid"][j] and not schema.is_nan_val(s["data"][j]):
+                xs.push(float(s["data"][j]))
+            j = j + 1
+        if len(xs) < mp:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let val = _window_stat(xs, op, ddof, q)
+            if val == nil:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(val)
+                nv.push(true)
+        i = i + 1
+    let dt = "f64"
+    if op == "count":
+        dt = "i64"
+    return series.make_series(s["name"], dt, nd, nv, s["index"], [], false)
+
+pub fn expanding(s: map, op: str, min_periods: i64 = 1, ddof: i64 = 1, q: f64 = 0.5) -> map:
+    let n = series.s_len(s)
+    let nd = []
+    let nv = []
+    let xs = []
+    let i = 0
+    while i < n:
+        if s["valid"][i] and not schema.is_nan_val(s["data"][i]):
+            xs.push(float(s["data"][i]))
+        if len(xs) < min_periods:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let val = _window_stat(xs, op, ddof, q)
+            if val == nil:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(val)
+                nv.push(true)
+        i = i + 1
+    let dt = "f64"
+    if op == "count":
+        dt = "i64"
+    return series.make_series(s["name"], dt, nd, nv, s["index"], [], false)
+
+fn _ewm_alpha(span: f64, alpha: f64, com: f64, halflife: f64) -> f64:
+    if alpha > 0.0 and alpha <= 1.0:
+        return alpha
+    if span >= 1.0:
+        return 2.0 / (span + 1.0)
+    if com >= 0.0:
+        return 1.0 / (1.0 + com)
+    if halflife > 0.0:
+        return 1.0 - math.exp(-math.log(2.0) / halflife)
+    raise "lumen_dataframe: ewm requires one of span >= 1, 0 < alpha <= 1, com >= 0, or halflife > 0"
+
+pub fn ewm_mean(s: map, span: f64 = 0.0, alpha: f64 = 0.0, com: f64 = -1.0, halflife: f64 = 0.0, adjust: bool = true, ignore_na: bool = false, min_periods: i64 = 0) -> map:
+    # Exact Pandas 2.3.3 recurrence verified against ground_truth.json
+    let a = _ewm_alpha(span, alpha, com, halflife)
+    let old_wt_factor = 1.0 - a
+    let n = series.s_len(s)
+    let nd = []
+    let nv = []
+    let have = false
+    let weighted_avg = 0.0
+    let old_wt = 1.0
+    let count = 0
+    let i = 0
+    while i < n:
+        let is_obs = s["valid"][i] and not schema.is_nan_val(s["data"][i])
+        if not have:
+            if is_obs:
+                weighted_avg = float(s["data"][i])
+                old_wt = 1.0
+                have = true
+                count = 1
+        else:
+            let cur_obs = is_obs
+            if cur_obs:
+                let x = float(s["data"][i])
+                count = count + 1
+                let new_wt = a
+                if adjust:
+                    new_wt = 1.0
+                old_wt = old_wt * old_wt_factor
+                let denom = old_wt + new_wt
+                weighted_avg = (old_wt * weighted_avg + new_wt * x) / denom
+                if adjust:
+                    old_wt = denom
+                else:
+                    old_wt = 1.0
+            else:
+                if not ignore_na:
+                    old_wt = old_wt * old_wt_factor
+        if have and count >= min_periods:
+            nd.push(weighted_avg)
+            nv.push(true)
+        else:
+            nd.push(nil)
+            nv.push(false)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn ewm_var(s: map, span: f64 = 0.0, alpha: f64 = 0.0, com: f64 = -1.0, halflife: f64 = 0.0, adjust: bool = true, ignore_na: bool = false, min_periods: i64 = 0, bias: bool = false) -> map:
+    let a = _ewm_alpha(span, alpha, com, halflife)
+    let decay = 1.0 - a
+    let n = series.s_len(s)
+    let nd = []
+    let nv = []
+    let obs_x = []
+    let obs_gap = []
+    let i = 0
+    while i < n:
+        if s["valid"][i] and not schema.is_nan_val(s["data"][i]):
+            obs_x.push(float(s["data"][i]))
+            obs_gap.push(i)
+        let k_len = len(obs_x)
+        if k_len < min_periods or (not bias and k_len < 2) or k_len == 0:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let ws = []
+            let sum_w = 0.0
+            let sum_w2 = 0.0
+            let w_mu = 0.0
+            let j = 0
+            while j < k_len:
+                let dist = k_len - 1 - j
+                if not ignore_na:
+                    dist = i - obs_gap[j]
+                let w = math.pow(decay, float(dist))
+                if not adjust and j > 0:
+                    w = a * w
+                ws.push(w)
+                sum_w = sum_w + w
+                sum_w2 = sum_w2 + w * w
+                w_mu = w_mu + w * obs_x[j]
+                j = j + 1
+            w_mu = w_mu / sum_w
+            let num = 0.0
+            j = 0
+            while j < k_len:
+                let d = obs_x[j] - w_mu
+                num = num + ws[j] * d * d
+                j = j + 1
+            if bias:
+                nd.push(num / sum_w)
+                nv.push(true)
+            else:
+                let denom = sum_w * sum_w - sum_w2
+                if denom <= 0.0:
+                    nd.push(nil)
+                    nv.push(false)
+                else:
+                    nd.push((num / sum_w) * (sum_w * sum_w / denom))
+                    nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn ewm_std(s: map, span: f64 = 0.0, alpha: f64 = 0.0, com: f64 = -1.0, halflife: f64 = 0.0, adjust: bool = true, ignore_na: bool = false, min_periods: i64 = 0, bias: bool = false) -> map:
+    let v = ewm_var(s, span, alpha, com, halflife, adjust, ignore_na, min_periods, bias)
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < series.s_len(v):
+        if not v["valid"][i]:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(math.sqrt(float(v["data"][i])))
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+# ==============================================================================
+# TIME-SERIES RESAMPLING & OHLC
+# ==============================================================================
+
+pub fn resample(df: map, time_col: str, rule: str, agg_specs: map) -> map:
+    let ts = dataframe.col(df, time_col)
+    let bucket = acc_dt_cat.dt_floor(ts, rule)
+    let tmp = dataframe.with_column(df, time_col, bucket, "")
+    let gb = groupby(tmp, [time_col], true, true)
+    return gb_agg_named(gb, agg_specs, 1)
+
+pub fn resample_ohlc(df: map, time_col: str, value_col: str, rule: str) -> map:
+    let sorted = df_ops.sort_values(df, [time_col], [true], "last", true)
+    let specs = {"open": [value_col, "first"], "high": [value_col, "max"], "low": [value_col, "min"], "close": [value_col, "last"], "count": [value_col, "count"]}
+    return resample(sorted, time_col, rule, specs)

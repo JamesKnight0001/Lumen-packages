@@ -1,0 +1,29 @@
+# API client showcase: REST, GraphQL, OAuth2 PKCE, caching & pagination.
+import lumen_requests as req
+
+fn main():
+    fn mock_api(method: str, full_url: str, hdrs: map, body: str, timeout_ms: i64) -> map:
+        let _ = method
+        let _ = hdrs
+        let _ = body
+        let _ = timeout_ms
+        if full_url.contains("/graphql"):
+            return {"status": 200, "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"data\":{\"repo\":{\"stars\":420}}}"}
+        if full_url.contains("offset=0"):
+            return {"status": 200, "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"items\":[{\"id\":1},{\"id\":2}]}"}
+        if full_url.contains("offset=2"):
+            return {"status": 200, "headers": {"content-type": "application/json"}, "set_cookies": [], "raw_body": "{\"items\":[{\"id\":3}]}"}
+        return {"status": 200, "headers": {"content-type": "application/json", "cache-control": "max-age=30"}, "set_cookies": [], "raw_body": "{\"status\":\"ok\"}"}
+
+    let cli = req.api_client_new("https://api.example.com", {
+        "transport": mock_api,
+        "cache": req.cache_memory_new(64),
+        "auth": req.auth_bearer("demo-token"),
+    })
+    let gql = req.graphql_query(cli, "/graphql", "{ repo { stars } }", nil)
+    let items = req.paginate_offset(cli, "/items", "items", 2, 5)
+    let pkce = req.oauth2_pkce_challenge("verifier-example-1234567890")
+    print("stars=" + str(gql["data"]["repo"]["stars"]))
+    print("items=" + str(len(items)))
+    print("pkce=" + pkce)
+    req.session_close(cli)

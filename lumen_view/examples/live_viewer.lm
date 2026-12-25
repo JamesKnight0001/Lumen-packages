@@ -1,0 +1,40 @@
+# Live interactive Win32 + OpenGL3 desktop viewer gallery displaying a lumen_plot
+# 2D wave figure, a 3D Gouraud surface, and a procedural lumen_image graphic.
+# Run with: lumen build --backend llvm examples\live_viewer.lm -o live_viewer.exe
+
+import math
+import lumen_image as li
+import lumen_plot as lp
+import lumen_view as lv
+
+fn wave_3d(x: f64, y: f64) -> f64:
+    return math.sin(x) * math.cos(y)
+
+fn damped_wave(x: f64) -> f64:
+    return math.exp(-0.18 * math.abs(x)) * math.sin(2.5 * x)
+
+fn main():
+    let fig2d = lp.figure_new(820, 560, lp.theme_dark())
+    lp.set_figure_title(fig2d, "Damped Oscillation")
+    lp.set_figure_subtitle(fig2d, "Drag to pan, scroll to zoom, hover for (x, y)")
+    let ax1 = lp.add_subplot(fig2d, 1, 1, 1)
+    lp.plot_func(ax1, damped_wave, -8.0, 8.0, 220, "wave", nil, 2.2)
+    lp.set_xlabel(ax1, "t")
+    lp.set_ylabel(ax1, "y(t)")
+    lp.set_grid(ax1, true, true)
+
+    let fig3d = lp.figure_new(800, 620, lp.theme_light())
+    lp.set_figure_title(fig3d, "3D Surface: z = sin(x) cos(y)")
+    let ax3 = lp.add_subplot_3d(fig3d, 1, 1, 1)
+    lp.plot_surface(ax3, wave_3d, -3.14, 3.14, -3.14, 3.14, 28, 28, "viridis", true)
+    lp.set_colorbar(ax3, "viridis", -1.0, 1.0, "z value", "general", false)
+
+    let img = li.img_gradient_radial(320, 240, [40, 220, 255, 255], [16, 24, 48, 255])
+    li.draw_star(img, 160.0, 120.0, 88.0, 38.0, 7, [255, 210, 70, 235], true, 1.0)
+    li.draw_circle(img, 160.0, 120.0, 96.0, [255, 255, 255, 160], false, 2.5)
+
+    let _res = lv.show_gallery([
+        {"title": "Damped Oscillation", "plot": fig2d},
+        {"title": "3D Surface", "plot": fig3d},
+        {"title": "Procedural Image", "image": img},
+    ], {"width": 1024, "height": 740, "save_prefix": "lumen_view_out"})

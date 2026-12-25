@@ -1,0 +1,374 @@
+# Scientific colormaps (Viridis, Plasma, Inferno, Magma, Cividis, Turbo, Jet,
+# Coolwarm, RdBu, HSV, Twilight, Grayscale, Hot, Terrain), qualitative cycles,
+# normalizers (linear, log, symlog), color utilities, and figure themes.
+
+import math
+import .math_expr
+
+fn lerp_stops(stops: list, t_raw: f64) -> list:
+    let t = math_expr.clamp_f(t_raw, 0.0, 1.0)
+    let n = len(stops)
+    if n == 0:
+        return [0, 0, 0, 255]
+    if n == 1:
+        let s = stops[0]
+        return [int(s[0]), int(s[1]), int(s[2]), 255]
+    let pos = t * ((n - 1) * 1.0)
+    let i0 = int(math.floor(pos))
+    if i0 >= n - 1:
+        let sl = stops[n - 1]
+        return [int(sl[0]), int(sl[1]), int(sl[2]), 255]
+    let f = pos - (i0 * 1.0)
+    let a = stops[i0]
+    let b = stops[i0 + 1]
+    let r = int(math.round(a[0] + (b[0] - a[0]) * f))
+    let g = int(math.round(a[1] + (b[1] - a[1]) * f))
+    let bl = int(math.round(a[2] + (b[2] - a[2]) * f))
+    return [math_expr.clamp_i(r, 0, 255), math_expr.clamp_i(g, 0, 255), math_expr.clamp_i(bl, 0, 255), 255]
+
+fn cmap_stops(name: str) -> list:
+    let k = name.lower()
+    if k == "viridis":
+        return [
+            [68, 1, 84],
+            [72, 40, 120],
+            [62, 74, 137],
+            [49, 104, 142],
+            [38, 130, 142],
+            [31, 158, 137],
+            [53, 183, 121],
+            [109, 205, 89],
+            [180, 222, 44],
+            [253, 231, 37],
+        ]
+    if k == "plasma":
+        return [
+            [13, 8, 135],
+            [84, 2, 163],
+            [139, 10, 165],
+            [185, 50, 137],
+            [219, 92, 104],
+            [244, 136, 73],
+            [254, 188, 43],
+            [240, 249, 33],
+        ]
+    if k == "inferno":
+        return [
+            [0, 0, 4],
+            [40, 11, 84],
+            [101, 21, 110],
+            [159, 42, 99],
+            [212, 72, 66],
+            [245, 125, 21],
+            [250, 193, 39],
+            [252, 255, 164],
+        ]
+    if k == "magma":
+        return [
+            [0, 0, 4],
+            [28, 16, 68],
+            [79, 18, 123],
+            [129, 37, 129],
+            [181, 54, 122],
+            [229, 80, 100],
+            [251, 135, 97],
+            [254, 194, 135],
+            [252, 253, 191],
+        ]
+    if k == "cividis":
+        return [
+            [0, 32, 77],
+            [23, 55, 110],
+            [68, 79, 109],
+            [104, 106, 113],
+            [140, 135, 118],
+            [179, 166, 112],
+            [219, 199, 92],
+            [255, 234, 70],
+        ]
+    if k == "turbo" or k == "jet" or k == "rainbow":
+        return [
+            [0, 0, 180],
+            [0, 72, 255],
+            [0, 192, 255],
+            [0, 235, 120],
+            [145, 255, 0],
+            [255, 215, 0],
+            [255, 110, 0],
+            [210, 0, 0],
+        ]
+    if k == "coolwarm":
+        return [
+            [59, 76, 192],
+            [124, 159, 249],
+            [192, 212, 245],
+            [242, 203, 183],
+            [238, 132, 104],
+            [180, 4, 38],
+        ]
+    if k == "rdbu":
+        return [
+            [103, 0, 31],
+            [178, 24, 43],
+            [214, 96, 77],
+            [244, 165, 130],
+            [247, 247, 247],
+            [146, 197, 222],
+            [67, 147, 195],
+            [33, 102, 172],
+            [5, 48, 97],
+        ]
+    if k == "hot":
+        return [
+            [10, 0, 0],
+            [140, 0, 0],
+            [255, 40, 0],
+            [255, 175, 0],
+            [255, 255, 120],
+            [255, 255, 255],
+        ]
+    if k == "terrain":
+        return [
+            [51, 51, 153],
+            [0, 152, 254],
+            [0, 202, 105],
+            [205, 235, 130],
+            [168, 128, 72],
+            [128, 92, 60],
+            [250, 250, 250],
+        ]
+    if k == "twilight":
+        return [
+            [226, 217, 226],
+            [116, 152, 187],
+            [69, 63, 134],
+            [47, 20, 54],
+            [138, 49, 77],
+            [193, 120, 104],
+            [226, 217, 226],
+        ]
+    if k == "hsv":
+        return [
+            [255, 64, 64],
+            [255, 220, 40],
+            [60, 255, 60],
+            [40, 245, 255],
+            [64, 80, 255],
+            [235, 60, 255],
+            [255, 64, 64],
+        ]
+    return [[0, 0, 0], [128, 128, 128], [255, 255, 255]]
+
+pub fn cmap_sample(name: str, t_raw: f64, reversed: bool) -> list:
+    let t = math_expr.clamp_f(t_raw, 0.0, 1.0)
+    if reversed:
+        t = 1.0 - t
+    return lerp_stops(cmap_stops(name), t)
+
+pub fn cmap_discrete(name: str, steps: i64, t_raw: f64, reversed: bool) -> list:
+    let n = math_expr.clamp_i(steps, 2, 64)
+    let t = math_expr.clamp_f(t_raw, 0.0, 0.999999)
+    let bucket = int(math.floor(t * (n * 1.0)))
+    let q = (bucket * 1.0) / ((n - 1) * 1.0)
+    return cmap_sample(name, q, reversed)
+
+pub fn cmap_custom(stops: list, t_raw: f64) -> list:
+    return lerp_stops(stops, t_raw)
+
+pub fn hsv_to_rgba(h_deg: f64, s_raw: f64, v_raw: f64, a_u8: i64) -> list:
+    let h = math.fmod(h_deg, 360.0)
+    if h < 0.0:
+        h = h + 360.0
+    let s = math_expr.clamp_f(s_raw, 0.0, 1.0)
+    let v = math_expr.clamp_f(v_raw, 0.0, 1.0)
+    let c = v * s
+    let hp = h / 60.0
+    let x = c * (1.0 - math.abs(math.fmod(hp, 2.0) - 1.0))
+    let r = 0.0
+    let g = 0.0
+    let b = 0.0
+    if hp < 1.0:
+        r = c
+        g = x
+    elif hp < 2.0:
+        r = x
+        g = c
+    elif hp < 3.0:
+        g = c
+        b = x
+    elif hp < 4.0:
+        g = x
+        b = c
+    elif hp < 5.0:
+        r = x
+        b = c
+    else:
+        r = c
+        b = x
+    let m = v - c
+    return [
+        math_expr.clamp_i(int(math.round((r + m) * 255.0)), 0, 255),
+        math_expr.clamp_i(int(math.round((g + m) * 255.0)), 0, 255),
+        math_expr.clamp_i(int(math.round((b + m) * 255.0)), 0, 255),
+        math_expr.clamp_i(a_u8, 0, 255),
+    ]
+
+pub fn norm_linear(v: f64, vmin: f64, vmax: f64) -> f64:
+    let span = vmax - vmin
+    if math.abs(span) < 0.000000000001:
+        return 0.5
+    return math_expr.clamp_f((v - vmin) / span, 0.0, 1.0)
+
+pub fn norm_log(v: f64, vmin: f64, vmax: f64) -> f64:
+    let lo = vmin
+    if lo <= 0.0:
+        lo = 0.000001
+    let hi = vmax
+    if hi <= lo:
+        hi = lo * 10.0
+    let vv = v
+    if vv <= lo:
+        vv = lo
+    return norm_linear(math.log10(vv), math.log10(lo), math.log10(hi))
+
+pub fn norm_symlog(v: f64, linthresh: f64, vmax: f64) -> f64:
+    let lt = math.abs(linthresh)
+    if lt < 0.000001:
+        lt = 1.0
+    let tr = v / lt
+    if math.abs(v) > lt:
+        tr = math.sign(v) * (1.0 + math.log10(math.abs(v) / lt))
+    let m = 1.0 + math.log10(math.max(math.abs(vmax) / lt, 1.0))
+    return norm_linear(tr, -m, m)
+
+pub fn palette(name: str) -> list:
+    let k = name.lower()
+    if k == "okabe_ito":
+        return [
+            [0, 114, 178, 255],
+            [230, 159, 0, 255],
+            [0, 158, 115, 255],
+            [213, 94, 0, 255],
+            [204, 121, 167, 255],
+            [86, 180, 233, 255],
+            [240, 228, 66, 255],
+        ]
+    if k == "neon_dark":
+        return [
+            [250, 204, 21, 255],
+            [56, 189, 248, 255],
+            [52, 211, 153, 255],
+            [248, 113, 113, 255],
+            [192, 132, 252, 255],
+            [251, 146, 60, 255],
+        ]
+    if k == "phase":
+        return [
+            [29, 131, 72, 255],
+            [142, 68, 173, 255],
+            [211, 84, 0, 255],
+            [41, 128, 185, 255],
+            [192, 57, 43, 255],
+            [22, 160, 133, 255],
+            [44, 62, 80, 255],
+            [183, 149, 11, 255],
+        ]
+    # Default matplotlib tab10
+    return [
+        [31, 119, 180, 255],
+        [255, 127, 14, 255],
+        [44, 160, 44, 255],
+        [214, 39, 40, 255],
+        [148, 103, 189, 255],
+        [140, 86, 75, 255],
+        [227, 119, 194, 255],
+        [127, 127, 127, 255],
+        [188, 189, 34, 255],
+        [23, 190, 207, 255],
+    ]
+
+pub fn rgb_to_hex(rgba: list) -> str:
+    let hex = "0123456789abcdef"
+    let out = "#"
+    for i in 0..3:
+        let v = math_expr.clamp_i(int(rgba[i]), 0, 255)
+        let hi = v / 16
+        let lo = v % 16
+        out = out + hex[hi:hi + 1] + hex[lo:lo + 1]
+    return out
+
+pub fn rgba_to_css(rgba: list) -> str:
+    let a = 1.0
+    if len(rgba) >= 4:
+        a = (rgba[3] * 1.0) / 255.0
+    if a >= 0.995:
+        return rgb_to_hex(rgba)
+    return "rgba(" + str(int(rgba[0])) + "," + str(int(rgba[1])) + "," + str(int(rgba[2])) + "," + str(math.round(a * 100.0) / 100.0) + ")"
+
+pub fn theme_light() -> map:
+    return {
+        "name": "light",
+        "fig_bg": [252, 253, 255, 255],
+        "ax_bg": [255, 255, 255, 255],
+        "fg": [20, 24, 34, 255],
+        "muted": [92, 102, 120, 255],
+        "grid": [222, 228, 238, 255],
+        "minor_grid": [239, 243, 248, 255],
+        "border": [72, 82, 98, 255],
+        "wall": [240, 243, 248, 255],
+        "legend_bg": [255, 255, 255, 238],
+        "palette": "tab10",
+    }
+
+pub fn theme_dark() -> map:
+    return {
+        "name": "dark",
+        "fig_bg": [13, 17, 24, 255],
+        "ax_bg": [19, 24, 35, 255],
+        "fg": [234, 240, 248, 255],
+        "muted": [150, 162, 182, 255],
+        "grid": [40, 49, 66, 255],
+        "minor_grid": [28, 34, 48, 255],
+        "border": [68, 82, 106, 255],
+        "wall": [24, 31, 44, 255],
+        "legend_bg": [20, 26, 38, 232],
+        "palette": "neon_dark",
+    }
+
+pub fn theme_publication() -> map:
+    return {
+        "name": "publication",
+        "fig_bg": [255, 255, 255, 255],
+        "ax_bg": [251, 252, 254, 255],
+        "fg": [17, 21, 30, 255],
+        "muted": [84, 92, 108, 255],
+        "grid": [216, 222, 232, 255],
+        "minor_grid": [236, 240, 246, 255],
+        "border": [42, 48, 60, 255],
+        "wall": [242, 245, 250, 255],
+        "legend_bg": [255, 255, 255, 244],
+        "palette": "okabe_ito",
+    }
+
+pub fn theme_desmos() -> map:
+    return {
+        "name": "desmos",
+        "fig_bg": [255, 255, 255, 255],
+        "ax_bg": [255, 255, 255, 255],
+        "fg": [20, 24, 32, 255],
+        "muted": [86, 96, 112, 255],
+        "grid": [218, 225, 235, 255],
+        "minor_grid": [238, 242, 248, 255],
+        "border": [128, 138, 154, 255],
+        "wall": [244, 246, 250, 255],
+        "legend_bg": [255, 255, 255, 242],
+        "palette": "phase",
+    }
+
+pub fn theme_merge(base: map, overrides: map) -> map:
+    let out = {}
+    for k in base.keys():
+        out[k] = base[k]
+    for k in overrides.keys():
+        out[k] = overrides[k]
+    return out

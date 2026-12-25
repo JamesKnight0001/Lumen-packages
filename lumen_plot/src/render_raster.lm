@@ -1,0 +1,581 @@
+# Publication-grade software raster renderer for Lumen Plot (2D & 3D figures).
+# Smooth proportional vector typography, -90 deg Y-axis labels, Gouraud + Blinn-Phong
+# 3D surfaces, 3D numeric axis ticks, FEM support pads, bilinear complex domain coloring
+# & Mandelbrot, streamline arrowheads, gradient fills, rounded shadowed legend cards,
+# and sleek colorbar layout.
+
+import fs
+import math
+import .math_expr
+import .colormaps
+import .canvas
+import .mathtext
+import .axes
+import .render_3d
+
+fn render_colorbar(cvs: map, ax: map, theme: map):
+    let cb = ax["colorbar"]
+    if cb["enabled"] != true:
+        return
+    let r = ax["rect"]
+    let bx = r[0] + r[2] + 14.0
+    let by = r[1] + r[3] * 0.06
+    let bw = 16.0
+    let bh = r[3] * 0.88
+    if bx + bw + 56.0 > cvs["width"] * 1.0:
+        bx = cvs["width"] * 1.0 - bw - 58.0
+    let cmap = str(cb["cmap"])
+    let rev = cb["reversed"] == true
+    let vmin = math_expr.to_f64(cb["vmin"])
+    let vmax = math_expr.to_f64(cb["vmax"])
+    let bhi = int(bh)
+    for py in 0..bhi:
+        let t = 1.0 - (py * 1.0) / math.max((bhi - 1) * 1.0, 1.0)
+        let c = colormaps.cmap_sample(cmap, t, rev)
+        canvas.canvas_fill_rect(cvs, int(bx), int(by) + py, int(bw), 1, c)
+    canvas.canvas_stroke_rect_rounded(cvs, bx, by, bw, bh, 2.0, theme["border"], 1.0)
+    let fmt = str(cb.get("fmt", "general"))
+    let ticks = axes.auto_ticks(vmin, vmax, 6)
+    if fmt == "pi":
+        ticks = [vmin, vmax]
+    for tv in ticks:
+        let tn = colormaps.norm_linear(tv, vmin, vmax)
+        let ty = by + (1.0 - tn) * bh
+        canvas.canvas_line_aa(cvs, bx + bw, ty, bx + bw + 4.0, ty, theme["border"], 1.0)
+        mathtext.text_draw_styled(cvs, bx + bw + 7.0, ty - 5.0, axes.format_tick(tv, fmt), theme["fg"], 10.5, false, false, "left", 0.0)
+    let lbl = str(cb.get("label", ""))
+    if len(lbl) > 0:
+        if bh >= 120.0:
+            mathtext.text_draw_styled(cvs, bx + bw + 34.0, by + bh * 0.5, lbl, theme["fg"], 11.5, false, false, "center", -90.0)
+        else:
+            mathtext.text_draw_styled(cvs, bx + bw * 0.5, by - 14.0, lbl, theme["fg"], 10.5, false, false, "center", 0.0)
+
+fn render_legend(cvs: map, ax: map, theme: map):
+    if ax["show_legend"] != true:
+        return
+    let items = []
+    for s in ax["series"]:
+        let lbl = str(s.get("label", ""))
+        if len(lbl) > 0 and s.get("visible", true) == true:
+            items.push({
+                "label": lbl,
+                "color": s.get("color", theme["fg"]),
+                "kind": str(s.get("kind", "line")),
+                "style": str(s.get("style", "solid")),
+            })
+    if len(items) == 0:
+        return
+    let r = ax["rect"]
+    let fsz = 10.5
+    let max_px = 42.0
+    for it in items:
+        let w = mathtext.math_measure(str(it["label"]), 1)["width"] * 1.0
+        if w > max_px:
+            max_px = w
+    let lw = max_px + 34.0
+    let lh = len(items) * 16.0 + 10.0
+    let lx = r[0] + r[2] - lw - 10.0
+    let ly = r[1] + 10.0
+    if str(ax["legend_pos"]) == "top_left":
+        lx = r[0] + 10.0
+    elif str(ax["legend_pos"]) == "bottom_right":
+        ly = r[1] + r[3] - lh - 10.0
+    elif str(ax["legend_pos"]) == "bottom_left":
+        lx = r[0] + 10.0
+        ly = r[1] + r[3] - lh - 10.0
+    canvas.canvas_shadow_rect(cvs, lx, ly, lw, lh, 6.0, 5.0, 28)
+    canvas.canvas_fill_rect_rounded(cvs, lx, ly, lw, lh, 6.0, theme["legend_bg"])
+    canvas.canvas_stroke_rect_rounded(cvs, lx, ly, lw, lh, 6.0, theme["grid"], 1.0)
+    for i in 0..len(items):
+        let it = items[i]
+        let iy = ly + 13.0 + (i * 16.0)
+        let k = str(it["kind"])
+        if k == "scatter":
+            canvas.canvas_circle(cvs, lx + 14.0, iy, 3.6, it["color"], true, 1.0)
+            canvas.canvas_circle(cvs, lx + 14.0, iy, 3.6, [255, 255, 255, 230], false, 0.9)
+        elif k == "bar" or k == "riemann":
+            canvas.canvas_fill_rect_rounded(cvs, lx + 8.0, iy - 4.0, 12.0, 8.0, 2.0, it["color"])
+        else:
+            canvas.canvas_line(cvs, lx + 8.0, iy, lx + 21.0, iy, it["color"], 2.3, str(it["style"]))
+        mathtext.text_draw_styled(cvs, lx + 26.0, iy - 5.2, str(it["label"]), theme["fg"], fsz, false, false, "left", 0.0)
+
+fn bilinear_sample(grid: list, rows: i64, cols: i64, u: f64, v: f64) -> f64:
+    let fx = math_expr.clamp_f(u * ((cols - 1) * 1.0), 0.0, (cols - 1) * 1.0)
+    let fy = math_expr.clamp_f(v * ((rows - 1) * 1.0), 0.0, (rows - 1) * 1.0)
+    let x0 = int(math.floor(fx))
+    let y0 = int(math.floor(fy))
+    let x1 = math_expr.clamp_i(x0 + 1, 0, cols - 1)
+    let y1 = math_expr.clamp_i(y0 + 1, 0, rows - 1)
+    let tx = fx - (x0 * 1.0)
+    let ty = fy - (y0 * 1.0)
+    let a = math_expr.to_f64(grid[y0][x0])
+    let b = math_expr.to_f64(grid[y0][x1])
+    let c = math_expr.to_f64(grid[y1][x0])
+    let d = math_expr.to_f64(grid[y1][x1])
+    let top = a + (b - a) * tx
+    let bot = c + (d - c) * tx
+    return top + (bot - top) * ty
+
+fn render_heatmap_series(cvs: map, ax: map, s: map):
+    let grid = s["grid"]
+    let rows = len(grid)
+    if rows == 0:
+        return
+    let cols = len(grid[0])
+    if cols == 0:
+        return
+    let r = ax["rect"]
+    let vmin = math_expr.to_f64(s["vmin"])
+    let vmax = math_expr.to_f64(s["vmax"])
+    let cmap = str(s["cmap"])
+    let x0 = int(r[0])
+    let y0 = int(r[1])
+    let rw = math_expr.clamp_i(int(r[2]), 1, 4096)
+    let rh = math_expr.clamp_i(int(r[3]), 1, 4096)
+    let discrete_cells = rows <= 16 and cols <= 16
+    for py in 0..rh:
+        let v = (py * 1.0) / math.max((rh - 1) * 1.0, 1.0)
+        let iy = math_expr.clamp_i((py * rows) / rh, 0, rows - 1)
+        for px in 0..rw:
+            let u = (px * 1.0) / math.max((rw - 1) * 1.0, 1.0)
+            let val = 0.0
+            if discrete_cells:
+                let ix = math_expr.clamp_i((px * cols) / rw, 0, cols - 1)
+                val = math_expr.to_f64(grid[iy][ix])
+            else:
+                val = bilinear_sample(grid, rows, cols, u, v)
+            let t = colormaps.norm_linear(val, vmin, vmax)
+            let c = colormaps.cmap_sample(cmap, t, false)
+            canvas.canvas_pixel_blend(cvs, x0 + px, y0 + py, c, 1.0)
+    if discrete_cells:
+        let cw = (rw * 1.0) / (cols * 1.0)
+        let ch = (rh * 1.0) / (rows * 1.0)
+        for ri in 0..rows:
+            for ci in 0..cols:
+                let cx = r[0] + (ci * 1.0) * cw
+                let cy = r[1] + (ri * 1.0) * ch
+                canvas.canvas_stroke_rect_rounded(cvs, cx, cy, cw, ch, 0.0, [255, 255, 255, 190], 1.2)
+                let v = math_expr.to_f64(grid[ri][ci])
+                let tc = [20, 24, 34, 255]
+                if math.abs(v) > 0.6:
+                    tc = [255, 255, 255, 255]
+                mathtext.text_draw_styled(cvs, cx + cw * 0.5, cy + ch * 0.5 - 5.0, axes.format_tick(v, "general"), tc, 10.5, true, false, "center", 0.0)
+
+# Silky bilinear phase + modulus interpolation with crisp anti-aliased white rings
+fn render_complex_domain(cvs: map, ax: map, s: map):
+    let dom = s["dom"]
+    let phases = dom["phases"]
+    let mods = dom["mods"]
+    let rings = dom["modulus_rings"] == true
+    let h = int(dom["height"])
+    let w = int(dom["width"])
+    let r = ax["rect"]
+    let x0 = int(r[0])
+    let y0 = int(r[1])
+    let rw = math_expr.clamp_i(int(r[2]), 1, 4096)
+    let rh = math_expr.clamp_i(int(r[3]), 1, 4096)
+    let two_pi = 2.0 * math.pi()
+    for py in 0..rh:
+        let fy = ((py * 1.0) / math.max((rh - 1) * 1.0, 1.0)) * ((h - 1) * 1.0)
+        let iy0 = math_expr.clamp_i(int(math.floor(fy)), 0, h - 1)
+        let iy1 = math_expr.clamp_i(iy0 + 1, 0, h - 1)
+        let ty = fy - (iy0 * 1.0)
+        for px in 0..rw:
+            let fx = ((px * 1.0) / math.max((rw - 1) * 1.0, 1.0)) * ((w - 1) * 1.0)
+            let ix0 = math_expr.clamp_i(int(math.floor(fx)), 0, w - 1)
+            let ix1 = math_expr.clamp_i(ix0 + 1, 0, w - 1)
+            let tx = fx - (ix0 * 1.0)
+            # Interpolate phase on the unit circle to avoid 0/2pi seam artifacts
+            let a00 = math_expr.to_f64(phases[iy0][ix0]) * two_pi
+            let a10 = math_expr.to_f64(phases[iy0][ix1]) * two_pi
+            let a01 = math_expr.to_f64(phases[iy1][ix0]) * two_pi
+            let a11 = math_expr.to_f64(phases[iy1][ix1]) * two_pi
+            let cx = ((1.0 - tx) * math.cos(a00) + tx * math.cos(a10)) * (1.0 - ty) + ((1.0 - tx) * math.cos(a01) + tx * math.cos(a11)) * ty
+            let sy = ((1.0 - tx) * math.sin(a00) + tx * math.sin(a10)) * (1.0 - ty) + ((1.0 - tx) * math.sin(a01) + tx * math.sin(a11)) * ty
+            let hue = math.deg(math.atan2(sy, cx))
+            if hue < 0.0:
+                hue = hue + 360.0
+            let mod_v = bilinear_sample(mods, h, w, fx / math.max((w - 1) * 1.0, 1.0), fy / math.max((h - 1) * 1.0, 1.0))
+            let sat = 0.86
+            let val = 0.99
+            if rings:
+                let frac = mod_v - math.floor(mod_v)
+                if mod_v < 0.45:
+                    let k = mod_v / 0.45
+                    sat = math_expr.clamp_f(k * k * 0.86, 0.0, 0.86)
+                else:
+                    # Crisp smooth bright white ring peaking at integer modulus
+                    let dist_edge = math.min(frac, 1.0 - frac)
+                    let ring = math.exp(-(dist_edge * dist_edge) / 0.0028)
+                    let soft = math.pow(frac, 4.0) * 0.35
+                    sat = 0.86 * (1.0 - math_expr.clamp_f(ring * 0.90 + soft, 0.0, 0.95))
+            let c = colormaps.hsv_to_rgba(hue, sat, val, 255)
+            canvas.canvas_pixel_blend(cvs, x0 + px, y0 + py, c, 1.0)
+
+fn render_pie_series(cvs: map, ax: map, s: map):
+    let vals = s["values"]
+    let total = 0.0
+    for v in vals:
+        total = total + math.max(math_expr.to_f64(v), 0.0)
+    if total <= 0.0:
+        return
+    let r = ax["rect"]
+    let cx = r[0] + r[2] * 0.5
+    let cy = r[1] + r[3] * 0.5
+    let rad = math.min(r[2], r[3]) * 0.42
+    let inner = rad * math_expr.to_f64(s.get("donut", 0.0))
+    let pal = colormaps.palette("okabe_ito")
+    let ang = -math.pi() * 0.5
+    for i in 0..len(vals):
+        let sweep = (math.max(math_expr.to_f64(vals[i]), 0.0) / total) * 2.0 * math.pi()
+        let steps = math_expr.clamp_i(int(math.ceil(sweep * 24.0)), 6, 72)
+        let poly = []
+        if inner < 1.0:
+            poly.push([cx, cy])
+            for k in 0..(steps + 1):
+                let a = ang + (k * 1.0 / (steps * 1.0)) * sweep
+                poly.push([cx + rad * math.cos(a), cy + rad * math.sin(a)])
+        else:
+            for k in 0..(steps + 1):
+                let a = ang + (k * 1.0 / (steps * 1.0)) * sweep
+                poly.push([cx + rad * math.cos(a), cy + rad * math.sin(a)])
+            let k = steps
+            while k >= 0:
+                let a = ang + (k * 1.0 / (steps * 1.0)) * sweep
+                poly.push([cx + inner * math.cos(a), cy + inner * math.sin(a)])
+                k = k - 1
+        canvas.canvas_fill_polygon(cvs, poly, pal[i % len(pal)])
+        ang = ang + sweep
+
+fn render_2d_axes(cvs: map, ax: map, theme: map):
+    axes.autoscale(ax)
+    let r = ax["rect"]
+    let x0 = int(r[0])
+    let y0 = int(r[1])
+    let rw = int(r[2])
+    let rh = int(r[3])
+    let is_dark = str(theme.get("name", "light")) == "dark"
+    canvas.canvas_fill_rect_rounded(cvs, r[0], r[1], r[2], r[3], 3.0, theme["ax_bg"])
+
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    let xticks = axes.auto_ticks(math_expr.to_f64(xl[0]), math_expr.to_f64(xl[1]), 6)
+    if str(ax["xscale"]) == "log":
+        xticks = axes.log_ticks(math_expr.to_f64(xl[0]), math_expr.to_f64(xl[1]))
+    let yticks = axes.auto_ticks(math_expr.to_f64(yl[0]), math_expr.to_f64(yl[1]), 6)
+    if str(ax["yscale"]) == "log":
+        yticks = axes.log_ticks(math_expr.to_f64(yl[0]), math_expr.to_f64(yl[1]))
+
+    if ax["show_grid"] == true:
+        # Subtle minor grid between major ticks
+        if ax["show_minor_grid"] == true or not is_dark:
+            for i in 1..len(xticks):
+                let mid = 0.5 * (xticks[i - 1] + xticks[i])
+                let pm = axes.data_to_screen(ax, mid, math_expr.to_f64(yl[0]))
+                if pm[0] >= r[0] and pm[0] <= r[0] + r[2]:
+                    canvas.canvas_line_aa(cvs, pm[0], r[1], pm[0], r[1] + r[3], theme["minor_grid"], 0.65)
+            for i in 1..len(yticks):
+                let mid = 0.5 * (yticks[i - 1] + yticks[i])
+                let pm = axes.data_to_screen(ax, math_expr.to_f64(xl[0]), mid)
+                if pm[1] >= r[1] and pm[1] <= r[1] + r[3]:
+                    canvas.canvas_line_aa(cvs, r[0], pm[1], r[0] + r[2], pm[1], theme["minor_grid"], 0.65)
+        for tx in xticks:
+            let p = axes.data_to_screen(ax, tx, math_expr.to_f64(yl[0]))
+            if p[0] >= r[0] and p[0] <= r[0] + r[2]:
+                canvas.canvas_line_aa(cvs, p[0], r[1], p[0], r[1] + r[3], theme["grid"], 0.85)
+        for ty in yticks:
+            let p = axes.data_to_screen(ax, math_expr.to_f64(xl[0]), ty)
+            if p[1] >= r[1] and p[1] <= r[1] + r[3]:
+                canvas.canvas_line_aa(cvs, r[0], p[1], r[0] + r[2], p[1], theme["grid"], 0.85)
+
+    canvas.canvas_set_clip(cvs, x0, y0, x0 + rw, y0 + rh)
+    for s in ax["series"]:
+        if s.get("visible", true) != true:
+            continue
+        let k = str(s["kind"])
+        if k == "heatmap":
+            render_heatmap_series(cvs, ax, s)
+        elif k == "complex_domain":
+            render_complex_domain(cvs, ax, s)
+        elif k == "pie":
+            render_pie_series(cvs, ax, s)
+        elif k == "region_x":
+            let p0 = axes.data_to_screen(ax, math_expr.to_f64(s["x0"]), math_expr.to_f64(yl[0]))
+            let p1 = axes.data_to_screen(ax, math_expr.to_f64(s["x1"]), math_expr.to_f64(yl[0]))
+            let rx0 = math.min(p0[0], p1[0])
+            let rxw = math.abs(p1[0] - p0[0])
+            canvas.canvas_fill_rect(cvs, int(rx0), y0, int(rxw), rh, s["color"])
+            canvas.canvas_line_aa(cvs, p0[0], r[1], p0[0], r[1] + r[3], s["edge_color"], 1.5)
+            canvas.canvas_line_aa(cvs, p1[0], r[1], p1[0], r[1] + r[3], s["edge_color"], 1.5)
+        elif k == "fill_between":
+            let xs = s["xs"]
+            let y1 = s["ys"]
+            let y2 = s["y2s"]
+            if len(xs) >= 2:
+                let poly = []
+                let top_pts = []
+                for i in 0..len(xs):
+                    let sp = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(y1[i]))
+                    poly.push(sp)
+                    top_pts.push(sp)
+                let j = len(xs) - 1
+                while j >= 0:
+                    poly.push(axes.data_to_screen(ax, math_expr.to_f64(xs[j]), math_expr.to_f64(y2[j])))
+                    j = j - 1
+                let fc = s["color"]
+                let bot_c = [fc[0], fc[1], fc[2], math_expr.clamp_i(int(fc[3]) / 4, 24, 95)]
+                canvas.canvas_fill_polygon_vgrad(cvs, poly, fc, bot_c)
+                canvas.canvas_polyline(cvs, top_pts, s["line_color"], 1.6, "solid")
+        elif k == "riemann":
+            let c = s["color"]
+            let fc = [c[0], c[1], c[2], 92]
+            for bx in s["boxes"]:
+                let p0 = axes.data_to_screen(ax, bx["x0"], bx["y"])
+                let p1 = axes.data_to_screen(ax, bx["x1"], 0.0)
+                let rx = math.min(p0[0], p1[0])
+                let ry = math.min(p0[1], p1[1])
+                let bw = math.abs(p1[0] - p0[0])
+                let bh = math.abs(p1[1] - p0[1])
+                canvas.canvas_fill_rect_rounded(cvs, rx, ry, bw, bh, 2.0, fc)
+                canvas.canvas_stroke_rect_rounded(cvs, rx, ry, bw, bh, 2.0, c, 1.2)
+        elif k == "bar":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let bw_d = math_expr.to_f64(s["bar_w"])
+            let bc = s["color"]
+            let fc = [bc[0], bc[1], bc[2], 215]
+            for i in 0..len(xs):
+                let p0 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]) - bw_d * 0.5, math_expr.to_f64(ys[i]))
+                let p1 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]) + bw_d * 0.5, 0.0)
+                let rx = math.min(p0[0], p1[0])
+                let ry = math.min(p0[1], p1[1])
+                let bw = math.max(math.abs(p1[0] - p0[0]), 2.0)
+                let bh = math.abs(p1[1] - p0[1])
+                canvas.canvas_fill_rect_rounded(cvs, rx, ry, bw, bh, 3.0, fc)
+                canvas.canvas_stroke_rect_rounded(cvs, rx, ry, bw, bh, 3.0, bc, 1.0)
+        elif k == "barh":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let bh_d = math_expr.to_f64(s["bar_h"])
+            for i in 0..len(ys):
+                let p0 = axes.data_to_screen(ax, 0.0, math_expr.to_f64(ys[i]) - bh_d * 0.5)
+                let p1 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]) + bh_d * 0.5)
+                let rx = math.min(p0[0], p1[0])
+                let ry = math.min(p0[1], p1[1])
+                let bw = math.abs(p1[0] - p0[0])
+                let bh = math.max(math.abs(p1[1] - p0[1]), 2.0)
+                canvas.canvas_fill_rect_rounded(cvs, rx, ry, bw, bh, 3.0, s["color"])
+        elif k == "box":
+            let sums = s["summaries"]
+            let c = s["color"]
+            let fc = [c[0], c[1], c[2], 130]
+            for i in 0..len(sums):
+                let bs = sums[i]
+                let cx = (i + 1) * 1.0
+                let q1p = axes.data_to_screen(ax, cx - 0.28, bs["q1"])
+                let q3p = axes.data_to_screen(ax, cx + 0.28, bs["q3"])
+                let medp = axes.data_to_screen(ax, cx - 0.28, bs["median"])
+                let medp2 = axes.data_to_screen(ax, cx + 0.28, bs["median"])
+                let wlo = axes.data_to_screen(ax, cx, bs["whisker_lo"])
+                let whi = axes.data_to_screen(ax, cx, bs["whisker_hi"])
+                canvas.canvas_line_aa(cvs, wlo[0], wlo[1], whi[0], whi[1], c, 1.4)
+                canvas.canvas_fill_rect_rounded(cvs, q1p[0], q3p[1], q3p[0] - q1p[0], q1p[1] - q3p[1], 3.0, fc)
+                canvas.canvas_stroke_rect_rounded(cvs, q1p[0], q3p[1], q3p[0] - q1p[0], q1p[1] - q3p[1], 3.0, c, 1.6)
+                canvas.canvas_line_aa(cvs, medp[0], medp[1], medp2[0], medp2[1], theme["fg"], 2.3)
+                for ov in bs["outliers"]:
+                    let op = axes.data_to_screen(ax, cx, ov)
+                    canvas.canvas_circle(cvs, op[0], op[1], 3.4, c, true, 1.0)
+                    canvas.canvas_circle(cvs, op[0], op[1], 3.4, [255, 255, 255, 230], false, 1.0)
+        elif k == "candlestick":
+            let xs = s["xs"]
+            let op = s["opens"]
+            let hi = s["highs"]
+            let lo = s["lows"]
+            let cl = s["closes"]
+            for i in 0..len(xs):
+                let is_up = math_expr.to_f64(cl[i]) >= math_expr.to_f64(op[i])
+                let col = [239, 68, 68, 255]
+                if is_up:
+                    col = [34, 197, 94, 255]
+                let ph = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(hi[i]))
+                let pl = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(lo[i]))
+                let po = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(op[i]))
+                let pc = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(cl[i]))
+                canvas.canvas_line_aa(cvs, ph[0], ph[1], pl[0], pl[1], col, 1.3)
+                let top_y = math.min(po[1], pc[1])
+                let bh = math.max(math.abs(pc[1] - po[1]), 2.5)
+                canvas.canvas_fill_rect_rounded(cvs, po[0] - 3.5, top_y, 7.0, bh, 1.5, col)
+        elif k == "stem":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            for i in 0..len(xs):
+                let p0 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), 0.0)
+                let p1 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]))
+                canvas.canvas_line_aa(cvs, p0[0], p0[1], p1[0], p1[1], s["color"], 1.5)
+                canvas.canvas_circle(cvs, p1[0], p1[1], 3.5, s["color"], true, 1.0)
+        elif k == "errorbar":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let ye = s["yerrs"]
+            for i in 0..len(xs):
+                let p1 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]) - math_expr.to_f64(ye[i]))
+                let p2 = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]) + math_expr.to_f64(ye[i]))
+                let pc = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]))
+                canvas.canvas_line_aa(cvs, p1[0], p1[1], p2[0], p2[1], s["color"], 1.4)
+                canvas.canvas_line_aa(cvs, p1[0] - 4.0, p1[1], p1[0] + 4.0, p1[1], s["color"], 1.4)
+                canvas.canvas_line_aa(cvs, p2[0] - 4.0, p2[1], p2[0] + 4.0, p2[1], s["color"], 1.4)
+                canvas.canvas_circle(cvs, pc[0], pc[1], 3.2, s["color"], true, 1.0)
+        elif k == "vline":
+            let p = axes.data_to_screen(ax, math_expr.to_f64(s["x"]), math_expr.to_f64(yl[0]))
+            canvas.canvas_line(cvs, p[0], r[1], p[0], r[1] + r[3], s["color"], 1.5, str(s["style"]))
+        elif k == "line":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let pts = []
+            for i in 0..len(xs):
+                pts.push(axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i])))
+            let lc = s["color"]
+            let lw = math_expr.to_f64(s["width"])
+            if is_dark and str(s["style"]) == "solid":
+                # Subtle neon glow halo on dark studio dashboard
+                canvas.canvas_polyline(cvs, pts, [lc[0], lc[1], lc[2], 42], lw + 3.2, "solid")
+            canvas.canvas_polyline(cvs, pts, lc, lw, str(s["style"]))
+            let mk = str(s.get("marker", ""))
+            if len(mk) > 0:
+                let mc = s.get("marker_color", lc)
+                let ec = s.get("edge_color", [255, 255, 255, 255])
+                let ms = math_expr.to_f64(s.get("marker_size", 4.0))
+                for p in pts:
+                    canvas.canvas_marker(cvs, p[0], p[1], ms, mk, mc, ec)
+        elif k == "segments":
+            for seg in s["segments"]:
+                let pts = []
+                for p in seg:
+                    pts.push(axes.data_to_screen(ax, math_expr.to_f64(p[0]), math_expr.to_f64(p[1])))
+                canvas.canvas_polyline(cvs, pts, s["color"], math_expr.to_f64(s["width"]), str(s.get("style", "solid")))
+        elif k == "scatter":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let mk = str(s.get("marker", "circle"))
+            let ms = math_expr.to_f64(s.get("marker_size", 4.0))
+            let ec = s.get("edge_color", [255, 255, 255, 230])
+            for i in 0..len(xs):
+                let p = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]))
+                canvas.canvas_marker(cvs, p[0], p[1], ms, mk, s["color"], ec)
+        elif k == "bubble":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let szs = s["sizes"]
+            for i in 0..len(xs):
+                let p = axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]))
+                canvas.canvas_circle(cvs, p[0], p[1], math_expr.to_f64(szs[i]), s["color"], true, 1.0)
+        elif k == "quiver":
+            let xs = s["xs"]
+            let ys = s["ys"]
+            let us = s["us"]
+            let vs = s["vs"]
+            let sc = math_expr.to_f64(s["scale"])
+            for i in 0..len(xs):
+                let x = math_expr.to_f64(xs[i])
+                let y = math_expr.to_f64(ys[i])
+                let u = math_expr.to_f64(us[i]) * sc
+                let v = math_expr.to_f64(vs[i]) * sc
+                let p0 = axes.data_to_screen(ax, x - u * 0.45, y - v * 0.45)
+                let p1 = axes.data_to_screen(ax, x + u * 0.45, y + v * 0.45)
+                canvas.canvas_arrow(cvs, p0[0], p0[1], p1[0], p1[1], s["color"], 1.25, 6.2)
+        elif k == "streamlines":
+            let lines = s["lines"]
+            let pal = s["palette"]
+            let w = math_expr.to_f64(s["width"])
+            for li in 0..len(lines):
+                let pts = []
+                for p in lines[li]:
+                    pts.push(axes.data_to_screen(ax, math_expr.to_f64(p[0]), math_expr.to_f64(p[1])))
+                let col = pal[li % len(pal)]
+                canvas.canvas_polyline(cvs, pts, col, w, "solid")
+                if len(pts) > 24:
+                    let mi = len(pts) / 2
+                    canvas.canvas_arrow(cvs, pts[mi - 1][0], pts[mi - 1][1], pts[mi][0], pts[mi][1], col, w, 6.5)
+
+    if ax["show_origin_axes"] == true:
+        let ox = axes.data_to_screen(ax, 0.0, 0.0)
+        if ox[0] >= r[0] and ox[0] <= r[0] + r[2]:
+            canvas.canvas_arrow(cvs, ox[0], r[1] + r[3], ox[0], r[1] + 2.0, theme["fg"], 1.6, 7.5)
+        if ox[1] >= r[1] and ox[1] <= r[1] + r[3]:
+            canvas.canvas_arrow(cvs, r[0], ox[1], r[0] + r[2] - 2.0, ox[1], theme["fg"], 1.6, 7.5)
+    canvas.canvas_reset_clip(cvs)
+
+    if ax["show_axes"] == true:
+        canvas.canvas_stroke_rect_rounded(cvs, r[0], r[1], r[2], r[3], 3.0, theme["border"], 1.2)
+        for tx in xticks:
+            let p = axes.data_to_screen(ax, tx, math_expr.to_f64(yl[0]))
+            if p[0] >= r[0] - 1.0 and p[0] <= r[0] + r[2] + 1.0:
+                canvas.canvas_line_aa(cvs, p[0], r[1] + r[3], p[0], r[1] + r[3] + 4.0, theme["border"], 1.0)
+                mathtext.text_draw_styled(cvs, p[0], r[1] + r[3] + 7.0, axes.format_tick(tx, str(ax["xtick_fmt"])), theme["muted"], 10.5, false, false, "center", 0.0)
+        for ty in yticks:
+            let p = axes.data_to_screen(ax, math_expr.to_f64(xl[0]), ty)
+            if p[1] >= r[1] - 1.0 and p[1] <= r[1] + r[3] + 1.0:
+                canvas.canvas_line_aa(cvs, r[0] - 4.0, p[1], r[0], p[1], theme["border"], 1.0)
+                mathtext.text_draw_styled(cvs, r[0] - 7.0, p[1] - 5.2, axes.format_tick(ty, str(ax["ytick_fmt"])), theme["muted"], 10.5, false, false, "right", 0.0)
+
+    let badge = str(ax.get("corner_badge", ""))
+    if len(badge) > 0:
+        let bx_a = r[0] + 6.0
+        let by_a = r[1] + r[3] - 20.0
+        canvas.canvas_fill_rect_rounded(cvs, bx_a, by_a, 14.0, 14.0, 3.0, [theme["ax_bg"][0], theme["ax_bg"][1], theme["ax_bg"][2], 210])
+        canvas.canvas_stroke_rect_rounded(cvs, bx_a, by_a, 14.0, 14.0, 3.0, theme["border"], 1.0)
+        mathtext.text_draw_styled(cvs, bx_a + 7.0, by_a + 2.5, badge, theme["fg"], 9.0, true, false, "center", 0.0)
+
+    let title = str(ax["title"])
+    if len(title) > 0:
+        mathtext.text_draw_styled(cvs, r[0] + r[2] * 0.5, r[1] - 17.0, title, theme["fg"], 12.0, true, false, "center", 0.0)
+    let xl_s = str(ax["xlabel"])
+    if len(xl_s) > 0:
+        mathtext.text_draw_styled(cvs, r[0] + r[2] * 0.5, r[1] + r[3] + 24.0, xl_s, theme["fg"], 12.5, false, false, "center", 0.0)
+    let yl_s = str(ax["ylabel"])
+    if len(yl_s) > 0:
+        let y_off = 44.0
+        if r[0] < 54.0:
+            y_off = math.max(r[0] - 10.0, 12.0)
+        mathtext.text_draw_styled(cvs, r[0] - y_off, r[1] + r[3] * 0.5, yl_s, theme["fg"], 12.5, false, false, "center", -90.0)
+
+    for ann in ax["annotations"]:
+        let ap = axes.data_to_screen(ax, math_expr.to_f64(ann["x"]), math_expr.to_f64(ann["y"]))
+        mathtext.text_draw_styled(cvs, ap[0], ap[1] - 10.0, str(ann["text"]), ann["color"], 11.0, false, false, "center", 0.0)
+    render_legend(cvs, ax, theme)
+    render_colorbar(cvs, ax, theme)
+
+pub fn render_figure_raster(fig: map) -> map:
+    let theme = fig["theme"]
+    let w = int(fig["width"])
+    let h = int(fig["height"])
+    let cvs = canvas.canvas_new(w, h, theme["fig_bg"])
+    let ftitle = str(fig["title"])
+    if len(ftitle) > 0:
+        mathtext.text_draw_styled(cvs, w * 0.5, 13.0, ftitle, theme["fg"], 19.0, true, false, "center", 0.0)
+    let fsub = str(fig.get("subtitle", ""))
+    if len(fsub) > 0:
+        mathtext.text_draw_styled(cvs, w * 0.5, 36.0, fsub, theme["muted"], 11.5, false, false, "center", 0.0)
+    for ax in fig["axes"]:
+        if ax["is_3d"] == true:
+            render_3d.render_3d_scene(cvs, ax, theme)
+            render_colorbar(cvs, ax, theme)
+        else:
+            render_2d_axes(cvs, ax, theme)
+    return cvs
+
+pub fn to_png_bytes(fig: map) -> list:
+    return canvas.png_encode(render_figure_raster(fig))
+
+pub fn to_bmp_bytes(fig: map) -> list:
+    return canvas.bmp_encode(render_figure_raster(fig))
+
+pub fn save_png(fig: map, path: str) -> i64:
+    let raw = to_png_bytes(fig)
+    fs.write_bytes(path, raw)
+    return len(raw)
+
+pub fn save_bmp(fig: map, path: str) -> i64:
+    let raw = to_bmp_bytes(fig)
+    fs.write_bytes(path, raw)
+    return len(raw)

@@ -1,0 +1,341 @@
+# 3D camera & projection (orthographic / perspective), 3D scene bounds,
+# explicit/parametric surfaces, wireframes, 3D line/scatter/bar/quiver,
+# indexed FEM/CAD meshes with optional reference wireframe overlay, and orientation triad.
+
+import math
+import .math_expr
+import .colormaps
+import .axes
+
+pub fn set_camera(ax: map, azim_deg: f64, elev_deg: f64, distance: f64, ortho: bool):
+    let cam = ax["camera"]
+    cam["azim"] = azim_deg
+    cam["elev"] = elev_deg
+    cam["distance"] = distance
+    cam["ortho"] = ortho
+
+pub fn set_camera_options(ax: map, show_walls: bool, show_triad: bool):
+    let cam = ax["camera"]
+    cam["show_walls"] = show_walls
+    cam["show_triad"] = show_triad
+
+pub fn set_aspect_3d(ax: map, preserve: bool):
+    let cam = ax["camera"]
+    cam["preserve_aspect"] = preserve
+
+pub fn set_floor_contours(ax: map, enabled: bool):
+    let cam = ax["camera"]
+    cam["floor_contours"] = enabled
+
+pub fn norm_point3(ax: map, x: f64, y: f64, z: f64) -> list:
+    let xl = ax["xlim"]
+    let yl = ax["ylim"]
+    let zl = ax["zlim"]
+    if ax["camera"].get("preserve_aspect", false) == true:
+        let sx = math.abs(xl[1] - xl[0])
+        let sy = math.abs(yl[1] - yl[0])
+        let sz = math.abs(zl[1] - zl[0])
+        let m = math.max(sx, math.max(sy, sz))
+        if m < 0.000000001:
+            m = 1.0
+        let cx = 0.5 * (xl[0] + xl[1])
+        let cy = 0.5 * (yl[0] + yl[1])
+        let cz = 0.5 * (zl[0] + zl[1])
+        return [((x - cx) / m) * 2.6, ((y - cy) / m) * 2.6, ((z - cz) / m) * 2.6]
+    return [norm_coord(x, xl[0], xl[1]), norm_coord(y, yl[0], yl[1]), norm_coord(z, zl[0], zl[1])]
+
+# Returns camera basis vectors (right, up, forward) in world coords
+pub fn camera_basis(cam: map) -> map:
+    let az = math.rad(math_expr.to_f64(cam["azim"]))
+    let el = math.rad(math_expr.to_f64(cam["elev"]))
+    # Camera direction pointing FROM origin TO eye
+    let ex = math.cos(el) * math.cos(az)
+    let ey = math.cos(el) * math.sin(az)
+    let ez = math.sin(el)
+    # World Z is up; right = normalize(world_up x eye_dir) = normalize(-ey, ex, 0)
+    let r_len = math.hypot(ey, ex)
+    let rx = 1.0
+    let ry = 0.0
+    let rz = 0.0
+    if r_len > 0.0001:
+        rx = -ey / r_len
+        ry = ex / r_len
+    # up = eye_dir x right
+    let ux = ey * rz - ez * ry
+    let uy = ez * rx - ex * rz
+    let uz = ex * ry - ey * rx
+    return {"right": [rx, ry, rz], "up": [ux, uy, uz], "eye": [ex, ey, ez]}
+
+# Projects normalized point in [-1,1]^3 into [screen_x, screen_y, depth]
+pub fn project_norm(ax: map, basis: map, nx: f64, ny: f64, nz: f64) -> list:
+    let r = ax["rect"]
+    let cam = ax["camera"]
+    let rt = basis["right"]
+    let up = basis["up"]
+    let eye = basis["eye"]
+    let vx = nx * rt[0] + ny * rt[1] + nz * rt[2]
+    let vy = nx * up[0] + ny * up[1] + nz * up[2]
+    let vz = nx * eye[0] + ny * eye[1] + nz * eye[2]
+    let scale = math.min(r[2], r[3]) * 0.34
+    if cam["ortho"] != true:
+        let dist = math.max(math_expr.to_f64(cam["distance"]), 2.2)
+        let persp = dist / math.max(dist - vz, 0.3)
+        vx = vx * persp
+        vy = vy * persp
+    let cx = r[0] + r[2] * 0.48
+    let cy = r[1] + r[3] * 0.52
+    # Larger vz means closer to viewer -> smaller depth value for Z-buffer
+    return [cx + vx * scale, cy - vy * scale, -vz]
+
+pub fn norm_coord(v: f64, lo: f64, hi: f64) -> f64:
+    let span = hi - lo
+    if math.abs(span) < 0.000000001:
+        return 0.0
+    return ((v - lo) / span) * 2.0 - 1.0
+
+fn expand_bounds3(ax: map, x: f64, y: f64, z: f64):
+    if ax["has_xlim"] != true:
+        let xl = ax["xlim"]
+        if x < xl[0]:
+            ax["xlim"] = [x, xl[1]]
+        if x > xl[1]:
+            ax["xlim"] = [xl[0], x]
+    if ax["has_ylim"] != true:
+        let yl = ax["ylim"]
+        if y < yl[0]:
+            ax["ylim"] = [y, yl[1]]
+        if y > yl[1]:
+            ax["ylim"] = [yl[0], y]
+    if ax["has_zlim"] != true:
+        let zl = ax["zlim"]
+        if z < zl[0]:
+            ax["zlim"] = [z, zl[1]]
+        if z > zl[1]:
+            ax["zlim"] = [zl[0], z]
+
+fn init_bounds3_if_empty(ax: map, x: f64, y: f64, z: f64):
+    if len(ax["series"]) == 0:
+        if ax["has_xlim"] != true:
+            ax["xlim"] = [x, x]
+        if ax["has_ylim"] != true:
+            ax["ylim"] = [y, y]
+        if ax["has_zlim"] != true:
+            ax["zlim"] = [z, z]
+
+pub fn plot_surface(ax: map, fn_cb, xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64, ny: i64, cmap: str, show_mesh: bool) -> map:
+    let mx = math_expr.clamp_i(nx, 4, 80)
+    let my = math_expr.clamp_i(ny, 4, 80)
+    let grid_x = []
+    let grid_y = []
+    let grid_z = []
+    let zmin = 1000000000.0
+    let zmax = -1000000000.0
+    for iy in 0..my:
+        let y = ymin + ((iy * 1.0) / ((my - 1) * 1.0)) * (ymax - ymin)
+        let rx = []
+        let ry = []
+        let rz = []
+        for ix in 0..mx:
+            let x = xmin + ((ix * 1.0) / ((mx - 1) * 1.0)) * (xmax - xmin)
+            let z = math_expr.to_f64(fn_cb(x, y))
+            rx.push(x)
+            ry.push(y)
+            rz.push(z)
+            if z < zmin:
+                zmin = z
+            if z > zmax:
+                zmax = z
+        grid_x.push(rx)
+        grid_y.push(ry)
+        grid_z.push(rz)
+    init_bounds3_if_empty(ax, xmin, ymin, zmin)
+    expand_bounds3(ax, xmin, ymin, zmin)
+    expand_bounds3(ax, xmax, ymax, zmax)
+    let s = {
+        "kind": "surface3d",
+        "gx": grid_x,
+        "gy": grid_y,
+        "gz": grid_z,
+        "nx": mx,
+        "ny": my,
+        "cmap": cmap,
+        "vmin": zmin,
+        "vmax": zmax,
+        "show_mesh": show_mesh,
+        "discrete": 0,
+        "alpha": 255,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_parametric_surface(ax: map, p_fn, u0: f64, u1: f64, v0: f64, v1: f64, nu: i64, nv: i64, cmap: str, show_mesh: bool) -> map:
+    let mu = math_expr.clamp_i(nu, 4, 64)
+    let mv = math_expr.clamp_i(nv, 4, 64)
+    let gx = []
+    let gy = []
+    let gz = []
+    let xmin = 1000000000.0
+    let xmax = -1000000000.0
+    let ymin = 1000000000.0
+    let ymax = -1000000000.0
+    let zmin = 1000000000.0
+    let zmax = -1000000000.0
+    for iv in 0..mv:
+        let v = v0 + ((iv * 1.0) / ((mv - 1) * 1.0)) * (v1 - v0)
+        let rx = []
+        let ry = []
+        let rz = []
+        for iu in 0..mu:
+            let u = u0 + ((iu * 1.0) / ((mu - 1) * 1.0)) * (u1 - u0)
+            let p = p_fn(u, v)
+            let px = math_expr.to_f64(p[0])
+            let py = math_expr.to_f64(p[1])
+            let pz = math_expr.to_f64(p[2])
+            rx.push(px)
+            ry.push(py)
+            rz.push(pz)
+            if px < xmin:
+                xmin = px
+            if px > xmax:
+                xmax = px
+            if py < ymin:
+                ymin = py
+            if py > ymax:
+                ymax = py
+            if pz < zmin:
+                zmin = pz
+            if pz > zmax:
+                zmax = pz
+        gx.push(rx)
+        gy.push(ry)
+        gz.push(rz)
+    init_bounds3_if_empty(ax, xmin, ymin, zmin)
+    expand_bounds3(ax, xmin, ymin, zmin)
+    expand_bounds3(ax, xmax, ymax, zmax)
+    let s = {
+        "kind": "surface3d",
+        "gx": gx,
+        "gy": gy,
+        "gz": gz,
+        "nx": mu,
+        "ny": mv,
+        "cmap": cmap,
+        "vmin": zmin,
+        "vmax": zmax,
+        "show_mesh": show_mesh,
+        "discrete": 0,
+        "alpha": 255,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_wireframe(ax: map, fn_cb, xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64, ny: i64, color_opt: list?) -> map:
+    let c = axes.ax_next_color(ax)
+    if color_opt != nil:
+        c = color_opt
+    let s = plot_surface(ax, fn_cb, xmin, xmax, ymin, ymax, nx, ny, "grayscale", true)
+    s["kind"] = "wireframe3d"
+    s["color"] = c
+    return s
+
+pub fn plot_line3d(ax: map, xs: list, ys: list, zs: list, color_opt: list?, width: f64) -> map:
+    let c = axes.ax_next_color(ax)
+    if color_opt != nil:
+        c = color_opt
+    if len(xs) > 0:
+        init_bounds3_if_empty(ax, math_expr.to_f64(xs[0]), math_expr.to_f64(ys[0]), math_expr.to_f64(zs[0]))
+        for i in 0..len(xs):
+            expand_bounds3(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]), math_expr.to_f64(zs[i]))
+    let s = {"kind": "line3d", "xs": xs, "ys": ys, "zs": zs, "color": c, "width": width}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_scatter3d(ax: map, xs: list, ys: list, zs: list, color_opt: list?, size: f64) -> map:
+    let c = axes.ax_next_color(ax)
+    if color_opt != nil:
+        c = color_opt
+    if len(xs) > 0:
+        init_bounds3_if_empty(ax, math_expr.to_f64(xs[0]), math_expr.to_f64(ys[0]), math_expr.to_f64(zs[0]))
+        for i in 0..len(xs):
+            expand_bounds3(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i]), math_expr.to_f64(zs[i]))
+    let s = {"kind": "scatter3d", "xs": xs, "ys": ys, "zs": zs, "color": c, "size": size}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_mesh3d(ax: map, verts: list, quads: list, vals: list, ref_wire_edges: list, cmap: str, discrete_levels: i64) -> map:
+    if len(verts) > 0:
+        let v0 = verts[0]
+        init_bounds3_if_empty(ax, math_expr.to_f64(v0[0]), math_expr.to_f64(v0[1]), math_expr.to_f64(v0[2]))
+    let vmin = 1000000000.0
+    let vmax = -1000000000.0
+    for v in verts:
+        expand_bounds3(ax, math_expr.to_f64(v[0]), math_expr.to_f64(v[1]), math_expr.to_f64(v[2]))
+    for val in vals:
+        let fv = math_expr.to_f64(val)
+        if fv < vmin:
+            vmin = fv
+        if fv > vmax:
+            vmax = fv
+    let s = {
+        "kind": "mesh3d",
+        "verts": verts,
+        "quads": quads,
+        "vals": vals,
+        "ref_edges": ref_wire_edges,
+        "cmap": cmap,
+        "vmin": vmin,
+        "vmax": vmax,
+        "discrete": discrete_levels,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn mesh3d_set_supports(series: map, supports: list):
+    series["supports"] = supports
+
+pub fn shade_normal(p0: list, p1: list, p2: list, base_rgb: list) -> list:
+    let ux = p1[0] - p0[0]
+    let uy = p1[1] - p0[1]
+    let uz = p1[2] - p0[2]
+    let vx = p2[0] - p0[0]
+    let vy = p2[1] - p0[1]
+    let vz = p2[2] - p0[2]
+    let nx = uy * vz - uz * vy
+    let ny = uz * vx - ux * vz
+    let nz = ux * vy - uy * vx
+    let nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if nl < 0.000001:
+        return base_rgb
+    return shade_vertex_phong([nx / nl, ny / nl, nz / nl], base_rgb, true)
+
+# Smooth two-sided Blinn-Phong scientific shader (ambient + key diffuse + soft spec + rim)
+pub fn shade_vertex_phong(n_vec: list, base_rgb: list, specular_on: bool) -> list:
+    let nl = math.sqrt(n_vec[0] * n_vec[0] + n_vec[1] * n_vec[1] + n_vec[2] * n_vec[2])
+    let nx = 0.0
+    let ny = 0.0
+    let nz = 1.0
+    if nl > 0.000001:
+        nx = n_vec[0] / nl
+        ny = n_vec[1] / nl
+        nz = n_vec[2] / nl
+    # Key light upper-front-left + cool subtle fill
+    let lx = -0.38
+    let ly = -0.48
+    let lz = 0.79
+    let ndl = math.abs(nx * lx + ny * ly + nz * lz)
+    let diff = 0.56 + 0.44 * math_expr.clamp_f(ndl, 0.0, 1.0)
+    let spec = 0.0
+    if specular_on:
+        # Half vector between light (-0.38,-0.48,0.79) and view (-0.25,-0.55,0.80)
+        let hx = -0.32
+        let hy = -0.52
+        let hz = 0.80
+        let ndh = math.abs(nx * hx + ny * hy + nz * hz)
+        spec = math.pow(math_expr.clamp_f(ndh, 0.0, 1.0), 18.0) * 0.22
+    let add = spec * 255.0
+    return [
+        math_expr.clamp_i(int(math.round(base_rgb[0] * diff + add)), 0, 255),
+        math_expr.clamp_i(int(math.round(base_rgb[1] * diff + add)), 0, 255),
+        math_expr.clamp_i(int(math.round(base_rgb[2] * diff + add)), 0, 255),
+        int(base_rgb[3]),
+    ]

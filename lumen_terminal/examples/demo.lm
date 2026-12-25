@@ -1,0 +1,88 @@
+# Lumen Terminal v0.1.0 — Visual Showcase & Gallery Demo
+import lumen_terminal as term
+
+fn main():
+    let con = term.console_new(82, 32, "truecolor", "tokyo_night", true)
+    let cs = con["color_system"]
+
+    let banner = term.gradient_banner(
+        "LUMEN TERMINAL  v0.1.0",
+        "Rich + Textual aesthetics · Truecolor · Unicode · Double-buffered TUI",
+        ["#38bdf8", "#818cf8", "#f472b6"],
+        74,
+        cs,
+    )
+    term.console_print(con, banner)
+    term.console_print(con, "")
+
+    term.console_print(con, term.callout("tip", "Design System", "Built-in themes: Tokyo Night, Catppuccin Mocha, Dracula, Nord, Gruvbox.", 72, cs))
+    term.console_print(con, "")
+
+    # Rich Table with footer, zebra striping, badges, and CJK alignment
+    let tbl = term.table_new("Ecosystem Benchmarks", "Measured on Windows · Lumen 0.90.0 LLVM -O3", "rounded", true, true, false, "#3b4261", "bold #c0caf5 on #24283b", "bold #7aa2f7", ["", "on #1f2335"], 72, 1)
+    term.table_add_column(tbl, "Package", "left", "bold #7dcfff", "Total (3)")
+    term.table_add_column(tbl, "Status", "center", "", "PASS")
+    term.table_add_column(tbl, "Modules", "right", "#bb9af7", "45")
+    term.table_add_column(tbl, "Speed", "right", "#9ece6a", "native")
+    term.table_add_row(tbl, ["lumen_numpy", term.badge("READY", "#0f172a", "#34d399", cs), "14", "0.11 ms"])
+    term.table_add_row(tbl, ["lumen_dataframe", term.badge("READY", "#0f172a", "#34d399", cs), "18", "0.99 ms"])
+    term.table_add_row(tbl, ["lumen_terminal", term.badge("LIVE", "#0f172a", "#7aa2f7", cs), "13", "60 fps"])
+    term.console_print(con, term.table_render(tbl, cs))
+    term.console_print(con, "")
+
+    # Side-by-side Tree + Metrics Card
+    let root = term.tree_new("lumen_terminal/")
+    let src = term.tree_add(root, "src/")
+    term.tree_add(src, "color · style · cells · box")
+    term.tree_add(src, "layout · table · widgets")
+    term.tree_add(src, "syntax · markdown_term")
+    term.tree_add(src, "progress · console · tui")
+    term.tree_add(root, "examples/demo.lm")
+    term.tree_add(root, "tests/terminal_test.lm")
+    let tree_panel = term.panel(term.tree_render(root, cs), "Structure", "", "rounded", "#3b4261", "bold #bb9af7", 42, 0, 1, false, "left", cs)
+
+    let metrics_body = [
+        term.meter("CPU ", 42.0, 100.0, 14, cs),
+        term.meter("RAM ", 71.0, 100.0, 14, cs),
+        term.meter("GPU ", 91.0, 100.0, 14, cs),
+        "",
+        "Trend  " + term.sparkline([2, 4, 3, 7, 12, 9, 15, 18, 14, 22, 26, 24], "#38bdf8", "#f472b6", cs),
+        "Theme  " + term.style_text("Tokyo Night", "italic #7dcfff", cs),
+    ].join("\n")
+    let met_panel = term.panel(metrics_body, "Telemetry", "", "rounded", "#3b4261", "bold #34d399", 30, 1, 1, false, "left", cs)
+    term.console_print(con, term.side_by_side([tree_panel, met_panel], 2))
+    term.console_print(con, "")
+
+    # Fractional eighth-block horizontal bar chart
+    term.console_print(con, term.rule("Latency Breakdown (ms)", "left", "─", "#3b4261", 74, cs))
+    term.console_print(con, term.bar_chart(["tensor.nd_add", "ewm_mean", "rolling(20)", "groupby_sum"], [0.996, 7.602, 9.993, 52.117], 36, "#38bdf8", "#f472b6", true, cs))
+    term.console_print(con, "")
+
+    # Syntax-highlighted Lumen snippet inside panel
+    let code = [
+        "# Zero-flicker TUI + Rich tables",
+        "@test",
+        "fn greet(name: str) -> str:",
+        "    return \"Hello, \" + name + \"!\"",
+    ].join("\n")
+    term.console_print(con, term.syntax_panel(code, "lumen", "src/hello.lm", "tokyo_night", true, [3], 74, cs))
+    term.console_print(con, "")
+
+    # Multi-task progress + step tracker
+    let p = term.progress_new("dots", 24)
+    let t1 = term.progress_add_task(p, "Compile LLVM", 100.0, 100.0)
+    let t2 = term.progress_add_task(p, "Run test suite", 100.0, 68.5)
+    let _ = t1
+    let _ = t2
+    term.console_print(con, term.progress_render(p, 4.2, cs))
+    term.console_print(con, "")
+
+    # Headless TUI screen preview
+    let app = term.app_new("Lumen Studio", 72, 10, "tokyo_night")
+    term.app_add(app, term.w_header("Lumen Studio", "v0.1.0 · Tokyo Night"), 0, 0, 72, 1, false)
+    term.app_add(app, term.w_tabs(["Overview", "Packages", "Logs"], 1), 0, 1, 72, 1, true)
+    term.app_add(app, term.w_list("Packages", ["lumen_numpy", "lumen_dataframe", "lumen_terminal"], 2), 0, 2, 32, 7, true)
+    term.app_add(app, term.w_static("Inspector", "Pure Lumen · Zero deps\n13 modules · 16 box styles\nHTML + SVG screenshot export"), 33, 2, 39, 7, false)
+    term.app_add(app, term.w_footer([["Tab", "Focus"], ["↑/↓", "Move"], ["q", "Quit"]]), 0, 9, 72, 1, false)
+    let scr = term.app_render_screen(app)
+    term.console_print(con, term.panel(term.screen_to_plain(scr), "Textual-Style TUI Snapshot", "", "rounded", "#bb9af7", "bold #bb9af7", 74, 0, 0, false, "left", cs))

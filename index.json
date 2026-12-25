@@ -115,7 +115,7 @@
       "description": "Pure Lumen 1:1 Dear ImGui v1.92.9b port: exact PascalCase SDK, DrawList AA/paths/channels, TextEdit, widgets, tables, tabs, plots, ShowDemoWindow, Win32+OpenGL3 cffi backends, software BMP/PNG renderer",
       "entry": "src/lib.lm",
       "files": ["src/lib.lm", "src/enums.lm", "src/types.lm", "src/draw.lm", "src/textedit.lm", "src/proggy_font.lm", "src/font.lm", "src/context.lm", "src/windows.lm", "src/widgets.lm", "src/widgets_extra.lm", "src/tabs.lm", "src/demo_window.lm", "src/backend_win32.lm", "src/backend_opengl3.lm", "src/render.lm"],
-      "sha256": "d8cbec304f75a4e74e4fb10c452475c3ba99699d3624651bf615c3fcd2f836c6",
+      "sha256": "698afb8f5b875dd175fd0b52c92e3d4c62cf7e19c44fe3074ff9899e2ac89ed6",
       "keywords": ["imgui", "gui", "ui", "immediate-mode", "widgets", "renderer"]
     },
     {
@@ -180,6 +180,69 @@
       "files": ["src/lib.lm", "src/config.lm", "src/logging.lm", "src/cache.lm", "src/http_proto.lm", "src/router.lm", "src/middleware.lm", "src/auth.lm", "src/template.lm", "src/static_files.lm", "src/body.lm", "src/client.lm", "src/ws.lm", "src/server.lm"],
       "sha256": "4d1e738914820c730cde06d75b5dd5a78f388a097d4cec8042143fc71c9e15fc",
       "keywords": ["web", "http", "server", "router", "rest", "openapi", "websocket", "templates", "proxy", "oauth2", "prometheus", "otel"]
+    },
+    {
+      "name": "lumen_requests",
+      "version": "0.1.0",
+      "description": "Pure-Lumen HTTP/HTTPS client, sessions, cookies, auth (Basic/Digest/JWT/OAuth1/OAuth2), HTTP/SOCKS4/SOCKS5 proxies, caching, GraphQL/SOAP/SSE/WS, HTML5/XML DOM parser, CSS/XPath selectors, structured data extraction, robots.txt & web crawler, resumable transfers, and JSON/JSONL/CSV/XML/SQLite export",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/url_util.lm", "src/cookies.lm", "src/auth.lm", "src/proxy.lm", "src/cache.lm", "src/http_wire.lm", "src/http_client.lm", "src/api_client.lm", "src/html_parser.lm", "src/selectors.lm", "src/xml_doc.lm", "src/extract.lm", "src/crawler.lm", "src/transfer.lm", "src/data_export.lm"],
+      "sha256": "fe275de46bc2a7d6bdb71db4ca71034e646aa64b1224350f94ebe3be4c72d390",
+      "keywords": ["http", "requests", "client", "scraping", "html", "css", "xpath", "xml", "crawler", "rss", "proxy", "socks5", "oauth"]
+    },
+    {
+      "name": "lumen_image",
+      "version": "0.1.0",
+      "description": "Pure-Lumen image processing library: PNG/APNG, JPEG, GIF89a, BMP, TGA, PBM/PGM/PPM/PAM, QOI, Radiance HDR, ICO/CUR/ICNS, TIFF, XBM/XPM, PCX codecs; color spaces & dithering; resampling & transforms; enhancements, filters & morphology; 2D drawing & bitmap text; SVG rasterizer; 18 blend modes & layers; EXIF/XMP metadata; SSIM/PSNR/aHash/dHash; animation & batch pipelines",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/core.lm", "src/color.lm", "src/codec_png.lm", "src/codec_bmp_tga_pnm.lm", "src/codec_gif_ico.lm", "src/codec_jpeg.lm", "src/codec_tiff_misc.lm", "src/transform.lm", "src/enhance_filters.lm", "src/draw.lm", "src/text.lm", "src/svg_render.lm", "src/composite.lm", "src/metadata.lm", "src/analysis.lm", "src/anim_batch.lm"],
+      "sha256": "15d7b55bebbfae8932d7d2eea8a8e0bd50d48d7338ec66964367305cf0fcb0ee",
+      "keywords": ["image", "png", "jpeg", "gif", "qoi", "tiff", "svg", "filters", "drawing", "exif", "graphics"]
+    },
+    {
+      "name": "lumen_plot",
+      "version": "0.1.0",
+      "description": "Pure-Lumen 2D/3D mathematical graphing, scientific visualization, proportional vector typography, Gouraud/Blinn-Phong 3D surfaces, ODE/PDE phase portraits, complex domain coloring, LaTeX-style math typesetting, statistical & engineering charts, real-time streaming, animation, and PNG/BMP/SVG/EPS/PGF/PDF/HTML export",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/math_expr.lm", "src/colormaps.lm", "src/canvas.lm", "src/vector_font.lm", "src/mathtext.lm", "src/axes.lm", "src/data_io.lm", "src/calculus.lm", "src/stats.lm", "src/plot2d.lm", "src/plot3d.lm", "src/engineering.lm", "src/render_3d.lm", "src/render_raster.lm", "src/render_svg_export.lm", "src/interactive_html.lm", "src/realtime_anim.lm"],
+      "sha256": "9b6d584183eb59c942f3428a367ce934e4d3e2a10de2de2195b62cf001615cdf",
+      "keywords": ["plot", "graph", "math", "3d", "surface", "scientific", "chart", "svg", "latex", "visualization", "ode", "complex"]
+    },
+    {
+      "name": "lumen_view",
+      "version": "0.1.0",
+      "description": "Interactive desktop window viewer (Win32 + OpenGL3 via Dear ImGui) and headless software preview for lumen_image and lumen_plot with pan/zoom, pixel/data inspectors, gallery mode, and Save PNG/SVG/HTML",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/gl_tex.lm", "src/viewport.lm", "src/ui.lm"],
+      "sha256": "432aadc391d657754cf3f5d232729e7e5acf6dcfa74518fbecae559abdae4a2e",
+      "keywords": ["viewer", "window", "gui", "show", "image", "plot", "imgui", "opengl", "win32"]
+    },
+    {
+      "name": "lumen_numpy",
+      "version": "0.2.0",
+      "description": "Comprehensive pure-Lumen NumPy 2.x-compatible N-D array library backed by stdlib tensor.nd_* (13 dtypes incl. bool & c128, broadcasting, N-D slicing, setops, ufuncs, bitwise, nan-stats, histograms, interp, full linalg incl. eig/SVD/matrix_exp/tensorsolve, Bluestein complex FFT, polynomials, rich RNG, ellipsis einsum & tensordot, and spec-compliant .npy/.npz/loadtxt/savetxt I/O)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/core.lm", "src/dtypes.lm", "src/creation.lm", "src/shape_ops.lm", "src/ops.lm", "src/stats_signal.lm", "src/linalg.lm", "src/linalg_decomp.lm", "src/fft.lm", "src/random.lm", "src/polynomial.lm", "src/einsum.lm", "src/io.lm"],
+      "sha256": "c2db0f55e0cddefb48101ca805032795360015cba3f0bb90cba2d2e93f2567f6",
+      "keywords": ["numpy", "array", "ndarray", "complex", "linalg", "eig", "svd", "fft", "polynomial", "einsum", "npy", "npz", "scientific"]
+    },
+    {
+      "name": "lumen_dataframe",
+      "version": "0.1.0",
+      "description": "Professional pure-Lumen columnar Series & DataFrame library modeled after Pandas 2.x and Polars 1.x (10 nullable dtypes, str/dt/cat accessors, GroupBy, window/EWM/resample analytics, SQL/asof joins, pivot/melt/crosstab, expression AST & LazyFrame optimizer, CSV/JSON/NDJSON/SQLite/MsgPack/Apache Parquet I/O, and HTML/Markdown/LaTeX/plot integration)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/calendar.lm", "src/schema.lm", "src/index.lm", "src/series.lm", "src/series_ops.lm", "src/series_stats.lm", "src/acc_str.lm", "src/acc_dt_cat.lm", "src/dataframe.lm", "src/df_ops.lm", "src/groupby_window.lm", "src/joins_reshape.lm", "src/expr_lazy.lm", "src/io_text.lm", "src/parquet_codec.lm", "src/io_parquet.lm", "src/format_plot.lm"],
+      "sha256": "348cb6d8c52aff9b927181ce6aeaf840defe73e919dcecbea28bab524fc849e3",
+      "keywords": ["dataframe", "series", "pandas", "polars", "parquet", "csv", "sqlite", "groupby", "join", "lazy", "analytics", "timeseries"]
+    },
+    {
+      "name": "lumen_terminal",
+      "version": "0.1.0",
+      "description": "Professional pure-Lumen rich terminal formatting, ANSI truecolor styling, Rich markup, Unicode cell-width layout, tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners, HTML/SVG export, prompts, Windows kernel32 cffi raw console, and Textual-style double-buffered TUI primitives",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/color.lm", "src/style.lm", "src/cells.lm", "src/box.lm", "src/layout.lm", "src/table.lm", "src/widgets.lm", "src/syntax.lm", "src/markdown_term.lm", "src/progress.lm", "src/console.lm", "src/tui.lm"],
+      "sha256": "309651128e15870c58d142699b2f3c8bc814aa6571d42a599c3d23082e4fc144",
+      "keywords": ["terminal", "tui", "rich", "textual", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
     }
   ]
 }

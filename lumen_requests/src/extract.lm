@@ -1,0 +1,332 @@
+# Structured web data extraction:
+# text, links, media, metadata (OG/Twitter/canonical), JSON-LD, Microdata, RDFa,
+# tables, forms, headings, lists, article main content, embedded JSON, regex, and schema extraction.
+
+import json
+import regex
+import .url_util
+import .html_parser
+import .selectors
+
+fn normalize_ws(s: str) -> str:
+    let raw = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    let parts = raw.split(" ")
+    let out = ""
+    let count = 0
+    for p in parts:
+        let t = p.trim()
+        if len(t) > 0:
+            if count > 0:
+                out = out + " "
+            out = out + t
+            count = count + 1
+    return out
+
+pub fn extract_text(doc: map, root_id: i64) -> str:
+    let out = ""
+    let stack = [root_id]
+    while len(stack) > 0:
+        let cur = stack.pop()
+        let nd = html_parser.dom_node(doc, cur)
+        if nd["kind"] == "elem":
+            let tag = str(nd["tag"])
+            if tag == "script" or tag == "style" or tag == "noscript":
+                continue
+        if nd["kind"] == "text":
+            let t = str(nd["text"])
+            if len(t.trim()) > 0:
+                if len(out) > 0:
+                    out = out + " "
+                out = out + t.trim()
+        else:
+            let chs = nd["children"]
+            for i in 0..len(chs):
+                stack.push(chs[len(chs) - 1 - i])
+    return normalize_ws(out)
+
+pub fn extract_links(doc: map, base_url: str) -> list:
+    let out = []
+    let seen = {}
+    for nid in selectors.css_select(doc, int(doc["root"]), "a[href]"):
+        let raw_href = html_parser.dom_attr(doc, nid, "href").trim()
+        if len(raw_href) == 0:
+            continue
+        let abs_u = raw_href
+        if len(base_url) > 0:
+            abs_u = url_util.url_resolve(base_url, raw_href)
+        if not seen.has(abs_u):
+            seen[abs_u] = true
+            out.push({
+                "href": abs_u,
+                "raw_href": raw_href,
+                "text": normalize_ws(html_parser.dom_text(doc, nid)),
+                "rel": html_parser.dom_attr(doc, nid, "rel"),
+            })
+    return out
+
+pub fn extract_media(doc: map, base_url: str) -> map:
+    let images = []
+    let videos = []
+    let audios = []
+    for nid in selectors.css_select(doc, int(doc["root"]), "img[src]"):
+        let src = html_parser.dom_attr(doc, nid, "src").trim()
+        if len(base_url) > 0:
+            src = url_util.url_resolve(base_url, src)
+        images.push({"src": src, "alt": html_parser.dom_attr(doc, nid, "alt")})
+    for nid in selectors.css_select(doc, int(doc["root"]), "video[src], video source[src]"):
+        let src = html_parser.dom_attr(doc, nid, "src").trim()
+        if len(base_url) > 0:
+            src = url_util.url_resolve(base_url, src)
+        videos.push({"src": src, "type": html_parser.dom_attr(doc, nid, "type")})
+    for nid in selectors.css_select(doc, int(doc["root"]), "audio[src], audio source[src]"):
+        let src = html_parser.dom_attr(doc, nid, "src").trim()
+        if len(base_url) > 0:
+            src = url_util.url_resolve(base_url, src)
+        audios.push({"src": src, "type": html_parser.dom_attr(doc, nid, "type")})
+    return {"images": images, "videos": videos, "audios": audios}
+
+pub fn extract_metadata(doc: map, base_url: str) -> map:
+    let root_id = int(doc["root"])
+    let title = ""
+    let tn = selectors.css_select_one(doc, root_id, "title")
+    if tn >= 0:
+        title = normalize_ws(html_parser.dom_text(doc, tn))
+    let lang = ""
+    let html_n = selectors.css_select_one(doc, root_id, "html")
+    if html_n >= 0:
+        lang = html_parser.dom_attr(doc, html_n, "lang")
+    let canonical = ""
+    let cn = selectors.css_select_one(doc, root_id, "link[rel='canonical']")
+    if cn >= 0:
+        canonical = html_parser.dom_attr(doc, cn, "href").trim()
+        if len(base_url) > 0 and len(canonical) > 0:
+            canonical = url_util.url_resolve(base_url, canonical)
+    let charset = ""
+    let desc = ""
+    let robots = ""
+    let og = {}
+    let twitter = {}
+    let meta_all = {}
+    for m in selectors.css_select(doc, root_id, "meta"):
+        if html_parser.dom_has_attr(doc, m, "charset"):
+            charset = html_parser.dom_attr(doc, m, "charset").lower()
+        let name = html_parser.dom_attr(doc, m, "name").lower()
+        let prop = html_parser.dom_attr(doc, m, "property").lower()
+        let content = html_parser.dom_attr(doc, m, "content")
+        if len(name) > 0:
+            meta_all[name] = content
+            if name == "description":
+                desc = content
+            elif name == "robots":
+                robots = content
+            elif name.starts_with("twitter:"):
+                twitter[name] = content
+        if len(prop) > 0:
+            meta_all[prop] = content
+            if prop.starts_with("og:"):
+                og[prop] = content
+    return {
+        "title": title,
+        "description": desc,
+        "canonical": canonical,
+        "lang": lang,
+        "charset": charset,
+        "robots": robots,
+        "og": og,
+        "twitter": twitter,
+        "meta": meta_all,
+    }
+
+pub fn extract_json_ld(doc: map) -> list:
+    let out = []
+    for sn in selectors.css_select(doc, int(doc["root"]), "script[type='application/ld+json']"):
+        let raw = html_parser.dom_text(doc, sn).trim()
+        if len(raw) == 0:
+            continue
+        try:
+            let parsed = json.parse(raw)
+            if parsed != nil:
+                out.push(parsed)
+        catch e:
+            let _ = e
+    return out
+
+pub fn extract_microdata(doc: map) -> list:
+    let items = []
+    for node in selectors.css_select(doc, int(doc["root"]), "[itemscope]"):
+        let rec = {"type": html_parser.dom_attr(doc, node, "itemtype"), "props": {}}
+        for pn in selectors.css_select(doc, node, "[itemprop]"):
+            let pname = html_parser.dom_attr(doc, pn, "itemprop")
+            let val = html_parser.dom_attr(doc, pn, "content")
+            if len(val) == 0:
+                val = html_parser.dom_attr(doc, pn, "href")
+            if len(val) == 0:
+                val = html_parser.dom_attr(doc, pn, "src")
+            if len(val) == 0:
+                val = normalize_ws(html_parser.dom_text(doc, pn))
+            rec["props"][pname] = val
+        items.push(rec)
+    return items
+
+pub fn extract_rdfa(doc: map) -> list:
+    let items = []
+    for node in selectors.css_select(doc, int(doc["root"]), "[typeof]"):
+        let rec = {"typeof": html_parser.dom_attr(doc, node, "typeof"), "vocab": html_parser.dom_attr(doc, node, "vocab"), "props": {}}
+        for pn in selectors.css_select(doc, node, "[property]"):
+            let pname = html_parser.dom_attr(doc, pn, "property")
+            let val = html_parser.dom_attr(doc, pn, "content")
+            if len(val) == 0:
+                val = normalize_ws(html_parser.dom_text(doc, pn))
+            rec["props"][pname] = val
+        items.push(rec)
+    return items
+
+pub fn extract_tables(doc: map) -> list:
+    let tables = []
+    for tbl in selectors.css_select(doc, int(doc["root"]), "table"):
+        let headers = []
+        let rows = []
+        let trs = selectors.css_select(doc, tbl, "tr")
+        for r_idx in 0..len(trs):
+            let tr = trs[r_idx]
+            let ths = selectors.css_select(doc, tr, "th")
+            if r_idx == 0 and len(ths) > 0:
+                for th in ths:
+                    headers.push(normalize_ws(html_parser.dom_text(doc, th)))
+                continue
+            let row = []
+            for cell in html_parser.dom_elements(doc, tr):
+                let ct = html_parser.dom_tag(doc, cell)
+                if ct == "td" or ct == "th":
+                    row.push(normalize_ws(html_parser.dom_text(doc, cell)))
+            if len(row) > 0:
+                rows.push(row)
+        tables.push({"headers": headers, "rows": rows})
+    return tables
+
+pub fn extract_forms(doc: map, base_url: str) -> list:
+    let out = []
+    for fm in selectors.css_select(doc, int(doc["root"]), "form"):
+        let action = html_parser.dom_attr(doc, fm, "action")
+        if len(base_url) > 0 and len(action) > 0:
+            action = url_util.url_resolve(base_url, action)
+        let method = html_parser.dom_attr(doc, fm, "method").upper()
+        if len(method) == 0:
+            method = "GET"
+        let inputs = []
+        for inp in selectors.css_select(doc, fm, "input, select, textarea"):
+            inputs.push({
+                "tag": html_parser.dom_tag(doc, inp),
+                "name": html_parser.dom_attr(doc, inp, "name"),
+                "type": html_parser.dom_attr(doc, inp, "type"),
+                "value": html_parser.dom_attr(doc, inp, "value"),
+            })
+        out.push({"action": action, "method": method, "inputs": inputs})
+    return out
+
+pub fn extract_headings(doc: map) -> list:
+    let out = []
+    for h in selectors.css_select(doc, int(doc["root"]), "h1, h2, h3, h4, h5, h6"):
+        let tag = html_parser.dom_tag(doc, h)
+        out.push({"level": int(tag[1:2]), "text": normalize_ws(html_parser.dom_text(doc, h))})
+    return out
+
+pub fn extract_lists(doc: map) -> list:
+    let out = []
+    for lst in selectors.css_select(doc, int(doc["root"]), "ul, ol"):
+        let items = []
+        for li in html_parser.dom_elements(doc, lst):
+            if html_parser.dom_tag(doc, li) == "li":
+                items.push(normalize_ws(html_parser.dom_text(doc, li)))
+        out.push({"ordered": html_parser.dom_tag(doc, lst) == "ol", "items": items})
+    return out
+
+pub fn extract_article(doc: map) -> map:
+    let root_id = int(doc["root"])
+    let title = ""
+    let h1 = selectors.css_select_one(doc, root_id, "h1")
+    if h1 >= 0:
+        title = normalize_ws(html_parser.dom_text(doc, h1))
+    else:
+        let tn = selectors.css_select_one(doc, root_id, "title")
+        if tn >= 0:
+            title = normalize_ws(html_parser.dom_text(doc, tn))
+    let best_id = -1
+    let best_len = -1
+    for cand in selectors.css_select(doc, root_id, "article, main, [role='main'], div"):
+        let p_sum = 0
+        for pn in selectors.css_select(doc, cand, "p"):
+            p_sum = p_sum + len(html_parser.dom_text(doc, pn).trim())
+        let tag = html_parser.dom_tag(doc, cand)
+        if tag == "article" or tag == "main":
+            p_sum = p_sum + 200
+        if p_sum > best_len:
+            best_len = p_sum
+            best_id = cand
+    let body_text = ""
+    if best_id >= 0:
+        body_text = extract_text(doc, best_id)
+    else:
+        body_text = extract_text(doc, root_id)
+    return {"title": title, "text": body_text, "length": len(body_text)}
+
+pub fn extract_embedded_json(doc: map) -> list:
+    let out = []
+    for sn in selectors.css_select(doc, int(doc["root"]), "script"):
+        let stype = html_parser.dom_attr(doc, sn, "type").lower()
+        if stype == "application/json" or stype == "application/ld+json":
+            let raw = html_parser.dom_text(doc, sn).trim()
+            if len(raw) > 0:
+                try:
+                    let p = json.parse(raw)
+                    if p != nil:
+                        out.push({"id": html_parser.dom_attr(doc, sn, "id"), "data": p})
+                catch e:
+                    let _ = e
+    return out
+
+pub fn extract_regex(pattern: str, text: str) -> list:
+    return regex.find_all(pattern, text)
+
+# Declarative schema extraction:
+# rule = {"css": "...", "attr": "text"|"href"|..., "all": false, "default": "", "resolve_url": false}
+pub fn extract_schema(doc: map, schema: map, base_url: str) -> map:
+    let root_id = int(doc["root"])
+    let out = {}
+    for field in schema.keys():
+        let rule = schema[field]
+        let css = str(rule.get("css", ""))
+        let attr = str(rule.get("attr", "text"))
+        let want_all = rule.get("all", false)
+        let def_val = rule.get("default", nil)
+        let resolve = rule.get("resolve_url", false)
+        let matches = selectors.css_select(doc, root_id, css)
+        if want_all:
+            let vals = []
+            for nid in matches:
+                let v = ""
+                if attr == "text":
+                    v = normalize_ws(html_parser.dom_text(doc, nid))
+                elif attr == "html":
+                    v = html_parser.dom_inner_html(doc, nid)
+                else:
+                    v = html_parser.dom_attr(doc, nid, attr)
+                if resolve and len(base_url) > 0 and len(v) > 0:
+                    v = url_util.url_resolve(base_url, v)
+                vals.push(v)
+            out[field] = vals
+        elif len(matches) == 0:
+            out[field] = def_val
+        else:
+            let nid = matches[0]
+            let v = ""
+            if attr == "text":
+                v = normalize_ws(html_parser.dom_text(doc, nid))
+            elif attr == "html":
+                v = html_parser.dom_inner_html(doc, nid)
+            else:
+                v = html_parser.dom_attr(doc, nid, attr)
+            if resolve and len(base_url) > 0 and len(v) > 0:
+                v = url_util.url_resolve(base_url, v)
+            out[field] = v
+    return out

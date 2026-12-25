@@ -1,0 +1,152 @@
+# Secure XML parsing (with XXE & entity expansion attack protection),
+# namespace helpers, XML serialization, RSS 2.0 / Atom 1.0 feeds, and Sitemap parser.
+
+import fs
+import .html_parser
+
+fn check_xml_security(xml_str: str):
+    let upper = xml_str.upper()
+    if upper.contains("<!ENTITY"):
+        raise "lumen_requests: XML entity declarations rejected (XXE / entity expansion guard)"
+    if upper.contains("<!DOCTYPE") and (upper.contains("SYSTEM") or upper.contains("PUBLIC")):
+        raise "lumen_requests: external DTD declaration rejected (XXE guard)"
+
+pub fn xml_parse_ex(xml_str: str, max_depth: i64, max_nodes: i64) -> map:
+    check_xml_security(xml_str)
+    # Strip CDATA sections by replacing them with escaped text before DOM parse
+    let cleaned = ""
+    let i = 0
+    let n = len(xml_str)
+    while i < n:
+        let cd = xml_str[i:n].find("<![CDATA[")
+        if cd < 0:
+            cleaned = cleaned + xml_str[i:n]
+            break
+        cleaned = cleaned + xml_str[i:i + cd]
+        let start = i + cd + 9
+        let ce = xml_str[start:n].find("]]>")
+        if ce < 0:
+            raise "lumen_requests: unterminated CDATA section"
+        cleaned = cleaned + html_parser.html_escape(xml_str[start:start + ce])
+        i = start + ce + 3
+    return html_parser.html_parse_ex(cleaned, max_depth, max_nodes)
+
+pub fn xml_parse(xml_str: str) -> map:
+    return xml_parse_ex(xml_str, 256, 100000)
+
+pub fn xml_parse_file(file_path: str) -> map:
+    if not fs.is_file(file_path):
+        raise "lumen_requests: XML file not found: " + file_path
+    return xml_parse(fs.read_text(file_path))
+
+pub fn dom_namespace(doc: map, node_id: i64) -> map:
+    let tag = html_parser.dom_tag(doc, node_id)
+    let prefix = ""
+    let local = tag
+    let col = tag.find(":")
+    if col > 0:
+        prefix = tag[0:col]
+        local = tag[col + 1:len(tag)]
+    let ns_attr = "xmlns"
+    if len(prefix) > 0:
+        ns_attr = "xmlns:" + prefix
+    let uri = ""
+    let cur = node_id
+    while cur >= 0:
+        if html_parser.dom_has_attr(doc, cur, ns_attr):
+            uri = html_parser.dom_attr(doc, cur, ns_attr)
+            break
+        cur = html_parser.dom_parent(doc, cur)
+    return {"prefix": prefix, "local": local, "uri": uri}
+
+pub fn xml_serialize(doc: map) -> str:
+    return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + html_parser.dom_to_html(doc)
+
+fn first_child_text(doc: map, parent_id: i64, tag_name: str) -> str:
+    let nid = html_parser.dom_find(doc, parent_id, tag_name, nil)
+    if nid < 0:
+        return ""
+    return html_parser.dom_text(doc, nid).trim()
+
+# --- RSS 2.0 & Atom 1.0 feed parser ---
+pub fn parse_feed(xml_str: str) -> map:
+    let doc = xml_parse(xml_str)
+    let root_id = int(doc["root"])
+    let channel = html_parser.dom_find(doc, root_id, "channel", nil)
+    if channel >= 0:
+        let items = []
+        for it in html_parser.dom_find_all(doc, channel, "item", nil):
+            let guid = first_child_text(doc, it, "guid")
+            let lnk = first_child_text(doc, it, "link")
+            if len(guid) == 0:
+                guid = lnk
+            items.push({
+                "id": guid,
+                "title": first_child_text(doc, it, "title"),
+                "link": lnk,
+                "summary": first_child_text(doc, it, "description"),
+                "published": first_child_text(doc, it, "pubdate"),
+                "author": first_child_text(doc, it, "author"),
+            })
+        return {
+            "kind": "rss",
+            "title": first_child_text(doc, channel, "title"),
+            "link": first_child_text(doc, channel, "link"),
+            "description": first_child_text(doc, channel, "description"),
+            "items": items,
+        }
+    let feed = html_parser.dom_find(doc, root_id, "feed", nil)
+    if feed >= 0:
+        let items = []
+        for en in html_parser.dom_find_all(doc, feed, "entry", nil):
+            let lnk = ""
+            let lnk_node = html_parser.dom_find(doc, en, "link", nil)
+            if lnk_node >= 0:
+                lnk = html_parser.dom_attr(doc, lnk_node, "href")
+                if len(lnk) == 0:
+                    lnk = html_parser.dom_text(doc, lnk_node).trim()
+            let pub_dt = first_child_text(doc, en, "published")
+            if len(pub_dt) == 0:
+                pub_dt = first_child_text(doc, en, "updated")
+            let summ = first_child_text(doc, en, "summary")
+            if len(summ) == 0:
+                summ = first_child_text(doc, en, "content")
+            items.push({
+                "id": first_child_text(doc, en, "id"),
+                "title": first_child_text(doc, en, "title"),
+                "link": lnk,
+                "summary": summ,
+                "published": pub_dt,
+                "author": first_child_text(doc, en, "name"),
+            })
+        return {
+            "kind": "atom",
+            "title": first_child_text(doc, feed, "title"),
+            "link": "",
+            "description": first_child_text(doc, feed, "subtitle"),
+            "items": items,
+        }
+    raise "lumen_requests: unrecognized feed format (expected RSS <channel> or Atom <feed>)"
+
+# --- Sitemap XML parser (urlset + sitemapindex) ---
+pub fn parse_sitemap(xml_str: str) -> map:
+    let doc = xml_parse(xml_str)
+    let root_id = int(doc["root"])
+    let sidx = html_parser.dom_find(doc, root_id, "sitemapindex", nil)
+    if sidx >= 0:
+        let sitemaps = []
+        for sm in html_parser.dom_find_all(doc, sidx, "sitemap", nil):
+            sitemaps.push({
+                "loc": first_child_text(doc, sm, "loc"),
+                "lastmod": first_child_text(doc, sm, "lastmod"),
+            })
+        return {"kind": "index", "urls": [], "sitemaps": sitemaps}
+    let urls = []
+    for u in html_parser.dom_find_all(doc, root_id, "url", nil):
+        urls.push({
+            "loc": first_child_text(doc, u, "loc"),
+            "lastmod": first_child_text(doc, u, "lastmod"),
+            "changefreq": first_child_text(doc, u, "changefreq"),
+            "priority": first_child_text(doc, u, "priority"),
+        })
+    return {"kind": "urlset", "urls": urls, "sitemaps": []}

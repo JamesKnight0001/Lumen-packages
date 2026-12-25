@@ -1,0 +1,702 @@
+# Core N-D array representation for lumen_numpy v0.2.0.
+# Native stdlib tensor.nd_* backs f64/f32/i64/i32/bf16 (and real/imag pairs for c128/c64).
+
+import math
+import tensor
+import .dtypes
+
+pub const MAX_ELEMENTS = dtypes.MAX_ELEMENTS
+pub const MAX_NDIM = dtypes.MAX_NDIM
+pub fn is_valid_dtype(dt: str) -> bool = dtypes.is_valid_dtype(dt)
+pub fn normalize_dtype(dt: str) -> str = dtypes.normalize_dtype(dt)
+pub fn is_native_real(dt: str) -> bool = dtypes.is_native_real(dt)
+pub fn is_complex_dtype(dt: str) -> bool = dtypes.is_complex_dtype(dt)
+pub fn is_int_dtype(dt: str) -> bool = dtypes.is_int_dtype(dt)
+pub fn is_float_dtype(dt: str) -> bool = dtypes.is_float_dtype(dt)
+pub fn dtype_itemsize(dt: str) -> i64 = dtypes.dtype_itemsize(dt)
+pub fn promote_types(d1: str, d2: str) -> str = dtypes.promote_types(d1, d2)
+pub fn result_type(arrays: list) -> str = dtypes.result_type(arrays)
+pub fn finfo(dt: str) -> map = dtypes.finfo(dt)
+pub fn iinfo(dt: str) -> map = dtypes.iinfo(dt)
+pub fn cast_scalar(v, dt: str) = dtypes.cast_scalar(v, dt)
+pub fn clone_i64_list(xs: list) -> list = dtypes.clone_i64_list(xs)
+pub fn shape_numel(sh: list) -> i64 = dtypes.shape_numel(sh)
+pub fn strides_of(sh: list) -> list = dtypes.strides_of(sh)
+pub fn byte_strides(a: map) -> list = dtypes.byte_strides(a)
+pub fn ravel_multi_index(indices: list, sh: list) -> i64 = dtypes.ravel_multi_index(indices, sh)
+pub fn ravel_index(indices: list, sh: list) -> i64 = dtypes.ravel_index(indices, sh)
+pub fn unravel_index(flat: i64, sh: list) -> list = dtypes.unravel_index(flat, sh)
+
+
+pub fn make_arr(t, im_t, data: list, sh: list, dt: str) -> map:
+    return {"t": t, "im_t": im_t, "data": data, "shape": clone_i64_list(sh), "dtype": dt, "order": "C"}
+
+pub fn from_flat(sh: list, flat: list, dt_raw: str = "f64") -> map:
+    let dt = normalize_dtype(dt_raw)
+    let clean_sh = clone_i64_list(sh)
+    let n = shape_numel(clean_sh)
+    if len(flat) != n:
+        raise "lumen_numpy: cannot reshape list of size " + str(len(flat)) + " into shape " + str(clean_sh)
+    if n == 0:
+        return make_arr(nil, nil, [], clean_sh, dt)
+    if is_complex_dtype(dt):
+        let base_dt = "f64"
+        if dt == "c64":
+            base_dt = "f32"
+        let re_vals = []
+        let im_vals = []
+        for v in flat:
+            if type(v) == "list" and len(v) == 2:
+                re_vals.push(float(v[0]))
+                im_vals.push(float(v[1]))
+            else:
+                re_vals.push(float(v))
+                im_vals.push(0.0)
+        let store_sh = clean_sh
+        if len(store_sh) == 0:
+            store_sh = [1]
+        return make_arr(tensor.nd_from_list(store_sh, base_dt, re_vals), tensor.nd_from_list(store_sh, base_dt, im_vals), [], clean_sh, dt)
+    if is_native_real(dt):
+        let cast_vals = []
+        for v in flat:
+            cast_vals.push(cast_scalar(v, dt))
+        let store_sh = clean_sh
+        if len(store_sh) == 0:
+            store_sh = [1]
+        return make_arr(tensor.nd_from_list(store_sh, dt, cast_vals), nil, [], clean_sh, dt)
+    let out = []
+    for v in flat:
+        out.push(cast_scalar(v, dt))
+    return make_arr(nil, nil, out, clean_sh, dt)
+
+pub fn complex_from_parts(re_arr: map, im_arr: map, dt_raw: str = "c128") -> map:
+    let dt = normalize_dtype(dt_raw)
+    if not is_complex_dtype(dt):
+        dt = "c128"
+    let base_dt = "f64"
+    if dt == "c64":
+        base_dt = "f32"
+    let bsh = broadcast_shape(re_arr["shape"], im_arr["shape"])
+    let n = shape_numel(bsh)
+    if n == 0:
+        return make_arr(nil, nil, [], bsh, dt)
+    let rf = to_flat_real(broadcast_to(re_arr, bsh))
+    let imf = to_flat_real(broadcast_to(im_arr, bsh))
+    let store_sh = bsh
+    if len(store_sh) == 0:
+        store_sh = [1]
+    let re_c = []
+    let im_c = []
+    for i in 0..n:
+        re_c.push(float(rf[i]))
+        im_c.push(float(imf[i]))
+    return make_arr(tensor.nd_from_list(store_sh, base_dt, re_c), tensor.nd_from_list(store_sh, base_dt, im_c), [], bsh, dt)
+
+pub fn complex_array(re_flat_or_arr, im_flat_or_arr, dt_raw: str = "c128") -> map:
+    if type(re_flat_or_arr) == "map" and type(im_flat_or_arr) == "map":
+        return complex_from_parts(re_flat_or_arr, im_flat_or_arr, dt_raw)
+    return complex_from_parts(array(re_flat_or_arr, "f64"), array(im_flat_or_arr, "f64"), dt_raw)
+
+fn infer_and_flatten(data, sh: list, flat: list, depth: i64, is_cplx: bool):
+    if type(data) != "list":
+        flat.push(data)
+        return
+    if is_cplx and len(data) == 2 and type(data[0]) != "list" and type(data[1]) != "list":
+        flat.push(data)
+        return
+    if depth >= len(sh):
+        sh.push(len(data))
+    elif int(sh[depth]) != len(data):
+        raise "lumen_numpy: ragged nested list at axis " + str(depth)
+    if len(data) == 0:
+        return
+    let first_is_list = type(data[0]) == "list"
+    if is_cplx and first_is_list and len(data[0]) == 2 and type(data[0][0]) != "list":
+        for item in data:
+            flat.push(item)
+        return
+    for item in data:
+        if (type(item) == "list") != first_is_list:
+            raise "lumen_numpy: inhomogeneous nested list"
+        if first_is_list:
+            infer_and_flatten(item, sh, flat, depth + 1, is_cplx)
+        else:
+            flat.push(item)
+
+pub fn array(data, dt_raw: str = "f64") -> map:
+    let dt = normalize_dtype(dt_raw)
+    if type(data) == "map" and data.has("shape") and data.has("dtype"):
+        return astype(data, dt)
+    let sh = []
+    let flat = []
+    if type(data) == "list":
+        infer_and_flatten(data, sh, flat, 0, is_complex_dtype(dt))
+    else:
+        flat.push(data)
+    return from_flat(sh, flat, dt)
+
+pub fn asarray(data, dt_raw: str = "") -> map:
+    if type(data) == "map" and data.has("shape") and data.has("dtype"):
+        if len(dt_raw) == 0 or normalize_dtype(dt_raw) == str(data["dtype"]):
+            return data
+        return astype(data, dt_raw)
+    if len(dt_raw) == 0:
+        return array(data, "f64")
+    return array(data, dt_raw)
+
+pub fn zeros(sh: list, dt_raw: str = "f64") -> map:
+    let dt = normalize_dtype(dt_raw)
+    let clean_sh = clone_i64_list(sh)
+    let n = shape_numel(clean_sh)
+    if n == 0:
+        return make_arr(nil, nil, [], clean_sh, dt)
+    let store_sh = clean_sh
+    if len(store_sh) == 0:
+        store_sh = [1]
+    if is_complex_dtype(dt):
+        let bdt = "f64"
+        if dt == "c64":
+            bdt = "f32"
+        return make_arr(tensor.nd_zeros(store_sh, bdt), tensor.nd_zeros(store_sh, bdt), [], clean_sh, dt)
+    if is_native_real(dt):
+        return make_arr(tensor.nd_zeros(store_sh, dt), nil, [], clean_sh, dt)
+    let out = []
+    for _ in 0..n:
+        out.push(0)
+    return make_arr(nil, nil, out, clean_sh, dt)
+
+pub fn empty(sh: list, dt_raw: str = "f64") -> map = zeros(sh, dt_raw)
+
+pub fn ones(sh: list, dt_raw: str = "f64") -> map:
+    let dt = normalize_dtype(dt_raw)
+    let clean_sh = clone_i64_list(sh)
+    let n = shape_numel(clean_sh)
+    if n == 0:
+        return make_arr(nil, nil, [], clean_sh, dt)
+    let store_sh = clean_sh
+    if len(store_sh) == 0:
+        store_sh = [1]
+    if is_complex_dtype(dt):
+        let bdt = "f64"
+        if dt == "c64":
+            bdt = "f32"
+        return make_arr(tensor.nd_ones(store_sh, bdt), tensor.nd_zeros(store_sh, bdt), [], clean_sh, dt)
+    if is_native_real(dt):
+        return make_arr(tensor.nd_ones(store_sh, dt), nil, [], clean_sh, dt)
+    let out = []
+    for _ in 0..n:
+        out.push(1)
+    return make_arr(nil, nil, out, clean_sh, dt)
+
+pub fn full(sh: list, fill_val, dt_raw: str = "f64") -> map:
+    let dt = normalize_dtype(dt_raw)
+    let clean_sh = clone_i64_list(sh)
+    let n = shape_numel(clean_sh)
+    let flat = []
+    for _ in 0..n:
+        flat.push(fill_val)
+    return from_flat(clean_sh, flat, dt)
+
+pub fn zeros_like(a: map) -> map = zeros(a["shape"], str(a["dtype"]))
+pub fn ones_like(a: map) -> map = ones(a["shape"], str(a["dtype"]))
+pub fn full_like(a: map, fill_val) -> map = full(a["shape"], fill_val, str(a["dtype"]))
+pub fn empty_like(a: map) -> map = zeros(a["shape"], str(a["dtype"]))
+
+pub fn shape(a: map) -> list = clone_i64_list(a["shape"])
+pub fn ndim(a: map) -> i64 = len(a["shape"])
+pub fn size(a: map) -> i64 = shape_numel(a["shape"])
+pub fn dtype(a: map) -> str = str(a["dtype"])
+pub fn itemsize(a: map) -> i64 = dtype_itemsize(str(a["dtype"]))
+pub fn nbytes(a: map) -> i64 = size(a) * itemsize(a)
+pub fn strides(a: map) -> list = strides_of(a["shape"])
+pub fn is_complex(a: map) -> bool = is_complex_dtype(str(a["dtype"]))
+
+pub fn to_flat_real(a: map) -> list:
+    if a["t"] != nil:
+        return tensor.nd_to_list(a["t"])
+    return a["data"]
+
+pub fn to_flat_imag(a: map) -> list:
+    if a["im_t"] != nil:
+        return tensor.nd_to_list(a["im_t"])
+    let n = size(a)
+    let out = []
+    for _ in 0..n:
+        out.push(0.0)
+    return out
+
+pub fn to_flat(a: map) -> list:
+    if is_complex(a):
+        let rf = to_flat_real(a)
+        let imf = to_flat_imag(a)
+        let out = []
+        for i in 0..len(rf):
+            out.push([float(rf[i]), float(imf[i])])
+        return out
+    return to_flat_real(a)
+
+pub fn real(a: map) -> map:
+    if not is_complex(a):
+        return copy(a)
+    let bdt = "f64"
+    if str(a["dtype"]) == "c64":
+        bdt = "f32"
+    return make_arr(a["t"], nil, [], a["shape"], bdt)
+
+pub fn imag(a: map) -> map:
+    let bdt = "f64"
+    if str(a["dtype"]) == "c64":
+        bdt = "f32"
+    if not is_complex(a):
+        return zeros(a["shape"], bdt)
+    return make_arr(a["im_t"], nil, [], a["shape"], bdt)
+
+pub fn conj(a: map) -> map:
+    if not is_complex(a):
+        return copy(a)
+    let rf = to_flat_real(a)
+    let imf = to_flat_imag(a)
+    let out = []
+    for i in 0..len(rf):
+        out.push([float(rf[i]), -float(imf[i])])
+    return from_flat(a["shape"], out, str(a["dtype"]))
+
+pub fn to_tensor(a: map):
+    if a["t"] == nil:
+        raise "lumen_numpy: array dtype '" + str(a["dtype"]) + "' or empty array has no native tensor"
+    return a["t"]
+
+pub fn from_tensor(t) -> map:
+    return make_arr(t, nil, [], tensor.nd_shape(t), tensor.nd_dtype(t))
+
+pub fn free(a: map):
+    if a["t"] != nil:
+        tensor.nd_free(a["t"])
+        a["t"] = nil
+    if a["im_t"] != nil:
+        tensor.nd_free(a["im_t"])
+        a["im_t"] = nil
+
+pub fn copy(a: map) -> map = from_flat(a["shape"], to_flat(a), str(a["dtype"]))
+
+pub fn astype(a: map, dt_raw: str) -> map:
+    let dt = normalize_dtype(dt_raw)
+    let cur = str(a["dtype"])
+    if cur == dt:
+        return copy(a)
+    if is_complex_dtype(dt):
+        let bdt = "f64"
+        if dt == "c64":
+            bdt = "f32"
+        if size(a) == 0:
+            return zeros(a["shape"], dt)
+        let rf = to_flat_real(a)
+        let imf = to_flat_imag(a)
+        let store_sh = clone_i64_list(a["shape"])
+        if len(store_sh) == 0:
+            store_sh = [1]
+        let rc = []
+        let ic = []
+        for i in 0..len(rf):
+            rc.push(float(rf[i]))
+            ic.push(float(imf[i]))
+        return make_arr(tensor.nd_from_list(store_sh, bdt, rc), tensor.nd_from_list(store_sh, bdt, ic), [], a["shape"], dt)
+    if is_native_real(cur) and is_native_real(dt) and a["t"] != nil:
+        return make_arr(tensor.nd_cast(a["t"], dt), nil, [], a["shape"], dt)
+    return from_flat(a["shape"], to_flat_real(a), dt)
+
+pub fn item(a: map):
+    if size(a) != 1:
+        raise "lumen_numpy: item() requires size 1, got " + str(size(a))
+    return to_flat(a)[0]
+
+fn nest_flat(flat: list, sh: list, depth: i64, offset: i64) -> list:
+    let dim = int(sh[depth])
+    if depth == len(sh) - 1:
+        let out = []
+        for i in 0..dim:
+            out.push(flat[offset + i])
+        return out
+    let step = 1
+    for k in (depth + 1)..len(sh):
+        step = step * int(sh[k])
+    let out = []
+    for i in 0..dim:
+        out.push(nest_flat(flat, sh, depth + 1, offset + i * step))
+    return out
+
+pub fn to_list(a: map):
+    let sh = a["shape"]
+    let flat = to_flat(a)
+    if len(sh) == 0:
+        return flat[0]
+    if size(a) == 0:
+        return []
+    return nest_flat(flat, sh, 0, 0)
+
+pub fn reshape(a: map, new_shape: list) -> map:
+    let n = size(a)
+    let target = []
+    let infer_idx = -1
+    let known = 1
+    for i in 0..len(new_shape):
+        let d = int(new_shape[i])
+        if d == -1:
+            if infer_idx != -1:
+                raise "lumen_numpy: only one dimension can be -1"
+            infer_idx = i
+            target.push(1)
+        elif d < 0:
+            raise "lumen_numpy: invalid negative shape dimension " + str(d)
+        else:
+            known = known * d
+            target.push(d)
+    if infer_idx != -1:
+        if known == 0 or n % known != 0:
+            raise "lumen_numpy: cannot infer reshape dimension for size " + str(n)
+        target[infer_idx] = n / known
+    if shape_numel(target) != n:
+        raise "lumen_numpy: cannot reshape size " + str(n) + " into " + str(target)
+    if n == 0:
+        return make_arr(nil, nil, [], target, str(a["dtype"]))
+    let store_sh = target
+    if len(store_sh) == 0:
+        store_sh = [1]
+    if a["t"] != nil:
+        let nt = tensor.nd_reshape(a["t"], store_sh)
+        let nim = nil
+        if a["im_t"] != nil:
+            nim = tensor.nd_reshape(a["im_t"], store_sh)
+        return make_arr(nt, nim, [], target, str(a["dtype"]))
+    return make_arr(nil, nil, to_flat_real(a), target, str(a["dtype"]))
+
+pub fn flatten(a: map) -> map = from_flat([size(a)], to_flat(a), str(a["dtype"]))
+pub fn ravel(a: map) -> map = reshape(a, [size(a)])
+
+pub fn squeeze(a: map, axis: i64 = -999) -> map:
+    let sh = a["shape"]
+    if axis == -999:
+        let out = []
+        for d in sh:
+            if int(d) != 1:
+                out.push(int(d))
+        return reshape(a, out)
+    let ax = axis
+    if ax < 0:
+        ax = ax + len(sh)
+    if ax < 0 or ax >= len(sh) or int(sh[ax]) != 1:
+        raise "lumen_numpy: cannot squeeze axis " + str(axis)
+    let out = []
+    for i in 0..len(sh):
+        if i != ax:
+            out.push(int(sh[i]))
+    return reshape(a, out)
+
+pub fn expand_dims(a: map, axis: i64) -> map:
+    let sh = a["shape"]
+    let ax = axis
+    if ax < 0:
+        ax = ax + len(sh) + 1
+    if ax < 0 or ax > len(sh):
+        raise "lumen_numpy: expand_dims axis out of range"
+    let out = []
+    for i in 0..len(sh):
+        if i == ax:
+            out.push(1)
+        out.push(int(sh[i]))
+    if ax == len(sh):
+        out.push(1)
+    return reshape(a, out)
+
+pub fn transpose(a: map, axes_opt: list? = nil) -> map:
+    let sh = a["shape"]
+    let nd = len(sh)
+    let axes = []
+    if axes_opt == nil:
+        let i = nd - 1
+        while i >= 0:
+            axes.push(i)
+            i = i - 1
+    else:
+        if len(axes_opt) != nd:
+            raise "lumen_numpy: transpose axes length mismatch"
+        for ax in axes_opt:
+            let ai = int(ax)
+            if ai < 0:
+                ai = ai + nd
+            axes.push(ai)
+    let new_sh = []
+    for ax in axes:
+        new_sh.push(int(sh[ax]))
+    if size(a) == 0 or nd <= 1:
+        return reshape(a, new_sh)
+    if a["t"] != nil:
+        let nt = tensor.nd_transpose(a["t"], axes)
+        let nim = nil
+        if a["im_t"] != nil:
+            nim = tensor.nd_transpose(a["im_t"], axes)
+        return make_arr(nt, nim, [], new_sh, str(a["dtype"]))
+    let flat = to_flat_real(a)
+    let st = strides_of(sh)
+    let out = []
+    let n = size(a)
+    for fi in 0..n:
+        let nc = unravel_index(fi, new_sh)
+        let old_idx = 0
+        for d in 0..nd:
+            old_idx = old_idx + int(nc[d]) * int(st[int(axes[d])])
+        out.push(flat[old_idx])
+    return make_arr(nil, nil, out, new_sh, str(a["dtype"]))
+
+pub fn T(a: map) -> map = transpose(a, nil)
+
+pub fn swapaxes(a: map, axis1: i64, axis2: i64) -> map:
+    let nd = ndim(a)
+    let a1 = axis1
+    let a2 = axis2
+    if a1 < 0:
+        a1 = a1 + nd
+    if a2 < 0:
+        a2 = a2 + nd
+    if a1 < 0 or a1 >= nd or a2 < 0 or a2 >= nd:
+        raise "lumen_numpy: swapaxes axis out of range"
+    let axes = []
+    for i in 0..nd:
+        axes.push(i)
+    let tmp = axes[a1]
+    axes[a1] = axes[a2]
+    axes[a2] = tmp
+    return transpose(a, axes)
+
+pub fn moveaxis(a: map, src: i64, dst: i64) -> map:
+    let nd = ndim(a)
+    let s = src
+    let d = dst
+    if s < 0:
+        s = s + nd
+    if d < 0:
+        d = d + nd
+    let order = []
+    for i in 0..nd:
+        if i != s:
+            order.push(i)
+    let out = []
+    for i in 0..len(order):
+        if i == d:
+            out.push(s)
+        out.push(order[i])
+    if d >= len(order):
+        out.push(s)
+    return transpose(a, out)
+
+pub fn get(a: map, indices: list):
+    return to_flat(a)[ravel_multi_index(indices, a["shape"])]
+
+pub fn set(a: map, indices: list, val) -> map:
+    let idx = ravel_multi_index(indices, a["shape"])
+    let flat = to_flat(a)
+    flat[idx] = val
+    return from_flat(a["shape"], flat, str(a["dtype"]))
+
+pub fn slice_axis(a: map, axis: i64, start_i: i64, stop_i: i64) -> map:
+    let sh = a["shape"]
+    let ax = axis
+    if ax < 0:
+        ax = ax + len(sh)
+    if ax < 0 or ax >= len(sh):
+        raise "lumen_numpy: slice_axis out of range"
+    let dim = int(sh[ax])
+    let s0 = start_i
+    let s1 = stop_i
+    if s0 < 0:
+        s0 = s0 + dim
+    if s1 < 0:
+        s1 = s1 + dim
+    if s0 < 0:
+        s0 = 0
+    if s1 > dim:
+        s1 = dim
+    if s1 < s0:
+        s1 = s0
+    let new_sh = clone_i64_list(sh)
+    new_sh[ax] = s1 - s0
+    if s1 - s0 == 0 or size(a) == 0:
+        return zeros(new_sh, str(a["dtype"]))
+    if a["t"] != nil:
+        let nt = tensor.nd_slice(a["t"], ax, s0, s1)
+        let nim = nil
+        if a["im_t"] != nil:
+            nim = tensor.nd_slice(a["im_t"], ax, s0, s1)
+        return make_arr(nt, nim, [], new_sh, str(a["dtype"]))
+    return slice_nd(a, make_default_slices(len(sh), ax, s0, s1, 1))
+
+fn make_default_slices(nd: i64, ax: i64, s0: i64, s1: i64, step: i64) -> list:
+    let out = []
+    for i in 0..nd:
+        if i == ax:
+            out.push([s0, s1, step])
+        else:
+            out.push(nil)
+    return out
+
+# General N-D slice: each entry is nil (full axis), int (index), or [start, stop, step]
+pub fn slice_nd(a: map, specs: list) -> map:
+    let sh = a["shape"]
+    let nd = len(sh)
+    if len(specs) != nd:
+        raise "lumen_numpy: slice_nd spec length mismatch"
+    let axis_coords = []
+    let out_sh = []
+    for ax in 0..nd:
+        let dim = int(sh[ax])
+        let sp = specs[ax]
+        if sp == nil:
+            let cs = []
+            for k in 0..dim:
+                cs.push(k)
+            axis_coords.push(cs)
+            out_sh.push(dim)
+        elif type(sp) == "i64":
+            let idx = int(sp)
+            if idx < 0:
+                idx = idx + dim
+            if idx < 0 or idx >= dim:
+                raise "lumen_numpy: slice index out of bounds"
+            axis_coords.push([idx])
+        else:
+            let step = 1
+            if len(sp) >= 3 and sp[2] != nil:
+                step = int(sp[2])
+            if step == 0:
+                raise "lumen_numpy: slice step cannot be zero"
+            let cs = []
+            if step > 0:
+                let s0 = 0
+                let s1 = dim
+                if sp[0] != nil:
+                    s0 = int(sp[0])
+                    if s0 < 0:
+                        s0 = s0 + dim
+                if sp[1] != nil:
+                    s1 = int(sp[1])
+                    if s1 < 0:
+                        s1 = s1 + dim
+                if s0 < 0:
+                    s0 = 0
+                if s1 > dim:
+                    s1 = dim
+                let k = s0
+                while k < s1:
+                    cs.push(k)
+                    k = k + step
+            else:
+                let s0 = dim - 1
+                let s1 = -1
+                if sp[0] != nil:
+                    s0 = int(sp[0])
+                    if s0 < 0:
+                        s0 = s0 + dim
+                if sp[1] != nil:
+                    s1 = int(sp[1])
+                    if s1 < 0:
+                        s1 = s1 + dim
+                if s0 >= dim:
+                    s0 = dim - 1
+                if s1 < -1:
+                    s1 = -1
+                let k = s0
+                while k > s1:
+                    cs.push(k)
+                    k = k + step
+            axis_coords.push(cs)
+            out_sh.push(len(cs))
+    let out_n = shape_numel(out_sh)
+    if out_n == 0:
+        return zeros(out_sh, str(a["dtype"]))
+    let src_flat = to_flat(a)
+    let src_st = strides_of(sh)
+    let out = []
+    # Map non-collapsed output dims to axis indices
+    let kept = []
+    for ax in 0..nd:
+        if type(specs[ax]) != "i64":
+            kept.push(ax)
+    for fi in 0..out_n:
+        let oc = unravel_index(fi, out_sh)
+        let sidx = 0
+        let oi = 0
+        for ax in 0..nd:
+            let pos = 0
+            if type(specs[ax]) == "i64":
+                pos = int(axis_coords[ax][0])
+            else:
+                pos = int(axis_coords[ax][int(oc[oi])])
+                oi = oi + 1
+            sidx = sidx + pos * int(src_st[ax])
+        out.push(src_flat[sidx])
+    return from_flat(out_sh, out, str(a["dtype"]))
+
+pub fn broadcast_shape(s1: list, s2: list) -> list:
+    let n1 = len(s1)
+    let n2 = len(s2)
+    let nd = n1
+    if n2 > nd:
+        nd = n2
+    let out = []
+    for _ in 0..nd:
+        out.push(1)
+    for k in 0..nd:
+        let d1 = 1
+        let d2 = 1
+        if n1 - 1 - k >= 0:
+            d1 = int(s1[n1 - 1 - k])
+        if n2 - 1 - k >= 0:
+            d2 = int(s2[n2 - 1 - k])
+        if d1 != d2 and d1 != 1 and d2 != 1:
+            raise "lumen_numpy: shapes " + str(s1) + " and " + str(s2) + " are not broadcast-compatible"
+        if d1 > d2:
+            out[nd - 1 - k] = d1
+        else:
+            out[nd - 1 - k] = d2
+    return out
+
+pub fn broadcast_to(a: map, target_shape: list) -> map:
+    let src_sh = a["shape"]
+    let tgt_sh = clone_i64_list(target_shape)
+    let nd_s = len(src_sh)
+    let nd_t = len(tgt_sh)
+    if nd_s > nd_t:
+        raise "lumen_numpy: cannot broadcast " + str(src_sh) + " to " + str(tgt_sh)
+    for k in 0..nd_s:
+        let ds = int(src_sh[nd_s - 1 - k])
+        let dt = int(tgt_sh[nd_t - 1 - k])
+        if ds != dt and ds != 1:
+            raise "lumen_numpy: cannot broadcast " + str(src_sh) + " to " + str(tgt_sh)
+    let n = shape_numel(tgt_sh)
+    if n == 0:
+        return zeros(tgt_sh, str(a["dtype"]))
+    let src_flat = to_flat(a)
+    let src_st = strides_of(src_sh)
+    let off = nd_t - nd_s
+    let out = []
+    for flat in 0..n:
+        let coord = unravel_index(flat, tgt_sh)
+        let sidx = 0
+        for i in 0..nd_s:
+            let ci = int(coord[off + i])
+            if int(src_sh[i]) == 1:
+                ci = 0
+            sidx = sidx + ci * int(src_st[i])
+        out.push(src_flat[sidx])
+    return from_flat(tgt_sh, out, str(a["dtype"]))
+
+pub fn broadcast_arrays(arrays: list) -> list:
+    if len(arrays) == 0:
+        return []
+    let bsh = arrays[0]["shape"]
+    for i in 1..len(arrays):
+        bsh = broadcast_shape(bsh, arrays[i]["shape"])
+    let out = []
+    for a in arrays:
+        out.push(broadcast_to(a, bsh))
+    return out

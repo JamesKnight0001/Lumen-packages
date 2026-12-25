@@ -1,0 +1,119 @@
+import fs
+import lumen_image as li
+
+@test
+fn test_all_18_blend_modes_masks_layers_watermarks_collage_and_atlas():
+    let base = li.img_new(16, 16, [180, 120, 60, 255])
+    let src = li.img_new(16, 16, [80, 200, 140, 255])
+    let modes = [
+        "normal", "multiply", "screen", "overlay", "darken", "lighten",
+        "color_dodge", "color_burn", "hard_light", "soft_light",
+        "difference", "exclusion", "add", "subtract",
+        "hue", "saturation", "color", "luminosity",
+    ]
+    for mode in modes:
+        let out = li.composite_imgs(base, src, 0, 0, mode, 0.8)
+        assert(out["width"] == 16 and out["height"] == 16)
+
+    fn my_blend(b: list, s: list) -> list:
+        return [b[0] * 0.5 + s[0] * 0.5, b[1], s[2]]
+    let custom_out = li.composite_custom(base, src, 0, 0, "custom", 1.0, my_blend)
+    assert(custom_out["width"] == 16)
+
+    let mask = li.img_new(16, 16, [255, 255, 255, 255])
+    li.draw_rect(mask, 0, 0, 8, 16, [0, 0, 0, 255], true, 1.0)
+    let fmask = li.mask_feather(mask, 2)
+    let masked = li.apply_alpha_mask(src, fmask)
+    assert(li.get_pixel(masked, 0, 8)[3] < li.get_pixel(masked, 15, 8)[3])
+
+    let stack = li.layers_new(32, 32, [20, 20, 20, 255])
+    li.layer_add(stack, "bg", base, 0, 0, "normal", 1.0, true)
+    li.layer_add(stack, "fg", src, 8, 8, "screen", 0.7, true)
+    li.layer_add(stack, "hidden", li.img_new(32, 32, [255, 0, 0, 255]), 0, 0, "normal", 1.0, false)
+    let flat = li.layer_flatten(stack)
+    assert(flat["width"] == 32 and flat["height"] == 32)
+
+    let wm = li.watermark_text(flat, "LUMEN", 2, 2, [255, 255, 255, 255], 1, 0.7)
+    assert(not li.images_equal(flat, wm))
+
+    let st_h = li.stitch_horizontal([base, src], 2, [0, 0, 0, 255])
+    assert(st_h["width"] == 34 and st_h["height"] == 16)
+    let st_v = li.stitch_vertical([base, src], 2, [0, 0, 0, 255])
+    assert(st_v["width"] == 16 and st_v["height"] == 34)
+
+    let col = li.make_collage([base, src, base], 2, 16, 16, 2, [0, 0, 0, 255])
+    assert(col["width"] == 38 and col["height"] == 38)
+
+    let ss = li.make_sprite_sheet([base, src, base, src], 2, 1)
+    let split = li.split_sprite_sheet(ss["image"], 16, 16, 1)
+    assert(len(split) == 4)
+    assert(li.images_equal(base, split[0]))
+    assert(li.images_equal(src, split[1]))
+
+    let atlas = li.pack_atlas({"a": base, "b": li.img_new(8, 20, [255, 0, 0, 255]), "c": src}, 30, 2)
+    assert(atlas["rects"].has("a"))
+    assert(atlas["rects"].has("b"))
+    assert(atlas["rects"].has("c"))
+
+@test
+fn test_analysis_metrics_ssim_psnr_ahash_dhash():
+    let a = li.img_gradient_linear(32, 32, [10, 20, 40, 255], [240, 220, 180, 255], true)
+    let b = li.img_clone(a)
+    assert(li.mse(a, b) == 0.0)
+    assert(li.psnr(a, b) > 900.0)
+    assert(li.ssim(a, b) > 0.999)
+
+    let c = li.brightness(a, 1.05)
+    assert(li.ssim(a, c) > 0.9)
+    let ha = li.ahash(a)
+    let hc = li.ahash(c)
+    assert(li.hamming_distance_hex(ha, hc) <= 6)
+
+    let da = li.dhash(a)
+    let inv_d = li.dhash(li.invert(a))
+    assert(li.hamming_distance_hex(da, inv_d) > 20)
+
+    let dom = li.dominant_colors(li.img_new(10, 10, [200, 50, 50, 255]), 3)
+    assert(len(dom) == 1)
+    assert(dom[0]["count"] == 100)
+    assert(li.image_entropy(li.img_new(10, 10, [100, 100, 100, 255])) == 0.0)
+
+@test
+fn test_animation_editing_file_io_conversion_and_batch():
+    let f1 = li.img_new(16, 16, [255, 0, 0, 255])
+    let f2 = li.img_new(16, 16, [0, 255, 0, 255])
+    let anim = li.anim_new(16, 16, 0)
+    li.anim_add_frame(anim, f1, 100, 2)
+    li.anim_add_frame(anim, f1, 50, 2)
+    li.anim_add_frame(anim, f2, 100, 2)
+    assert(li.anim_total_duration_ms(anim) == 250)
+    let ded = li.anim_dedupe_frames(anim)
+    assert(len(ded["frames"]) == 2)
+    assert(ded["frames"][0]["delay_ms"] == 150)
+
+    let r_anim = li.anim_resize(ded, 8, 8, "nearest")
+    assert(r_anim["width"] == 8)
+    let ss = li.anim_to_sprite_sheet(ded, 2, 0)
+    let back = li.anim_from_sprite_sheet(ss["image"], 16, 16, 0, 80)
+    assert(len(back["frames"]) == 2)
+
+    let tmp_dir = fs.temp_dir() + "/lumen_image_test"
+    fs.mkdir_all(tmp_dir)
+    let png_p = tmp_dir + "/sample.png"
+    let qoi_p = tmp_dir + "/sample.qoi"
+    let saved = li.save_file(f2, png_p, nil, nil)
+    assert(saved > 0)
+    let loaded = li.open_file(png_p, nil, nil)
+    assert(li.images_equal(f2, loaded))
+    let conv = li.convert_file(png_p, qoi_p, {"resize": [8, 8], "method": "nearest"})
+    assert(conv["width"] == 8 and conv["bytes"] > 0)
+
+    let fav = li.generate_favicon_ico(f2, [16, 8])
+    assert(len(li.ico_decode(fav, nil)) == 2)
+
+    fn inv_fn(im: map) -> map:
+        return li.invert(im)
+    let batch = li.batch_process([f1, f2], inv_fn)
+    assert(len(batch) == 2)
+    assert(li.get_pixel(batch[0], 0, 0)[2] == 255)
+    fs.remove_all(tmp_dir)

@@ -1,0 +1,177 @@
+# Spinners (12 styles), smooth eighth-block gradient Progress Bars,
+# multi-task Progress dashboards, and Step Checklists for lumen_terminal v0.1.0.
+
+import time
+import .color
+import .style
+import .cells
+import .widgets
+
+pub fn spinner_frames(name: str = "dots") -> list:
+    let n = name.trim().lower()
+    if n == "dots2":
+        return ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+    if n == "line":
+        return ["-", "\\", "|", "/"]
+    if n == "arc":
+        return ["◜", "◠", "◝", "◞", "◡", "◟"]
+    if n == "moon":
+        return ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"]
+    if n == "bounce":
+        return ["⠁", "⠂", "⠄", "⡀", "⢀", "⠠", "⠐", "⠈"]
+    if n == "arrow":
+        return ["←", "↖", "↑", "↗", "→", "↘", "↓", "↙"]
+    if n == "bouncing_bar":
+        return ["[    ]", "[=   ]", "[==  ]", "[=== ]", "[ ===]", "[  ==]", "[   =]"]
+    if n == "braille_wave":
+        return ["⠋", "⠙", "⠚", "⠞", "⠖", "⠦", "⠴", "⠲", "⠳", "⠓"]
+    if n == "aesthetic":
+        return ["▰▱▱▱▱", "▰▰▱▱▱", "▰▰▰▱▱", "▰▰▰▰▱", "▰▰▰▰▰", "▱▰▰▰▰", "▱▱▰▰▰", "▱▱▱▰▰", "▱▱▱▱▰"]
+    if n == "pulse":
+        return ["·", "•", "●", "◉", "●", "•"]
+    if n == "toggle":
+        return ["◯", "◉"]
+    return ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+pub fn spinner_frame(name: str, tick: i64, style_spec: str = "bold #7aa2f7", color_sys: str = "truecolor") -> str:
+    let fs = spinner_frames(name)
+    let idx = tick % len(fs)
+    if idx < 0:
+        idx = idx + len(fs)
+    return style.style_text(fs[idx], style_spec, color_sys)
+
+pub fn format_duration(seconds_in: f64) -> str:
+    let s = int(seconds_in)
+    if s < 0:
+        s = 0
+    if s < 60:
+        return str(s) + "s"
+    let m = int(s / 60)
+    let rs = s % 60
+    if m < 60:
+        return str(m) + ":" + str(rs).zfill(2)
+    let h = int(m / 60)
+    let rm = m % 60
+    return str(h) + ":" + str(rm).zfill(2) + ":" + str(rs).zfill(2)
+
+pub fn progress_new(spinner_name: str = "dots", bar_width: i64 = 32, fg_low: str = "#38bdf8", fg_high: str = "#a78bfa") -> map:
+    return {
+        "kind": "progress",
+        "spinner": spinner_name,
+        "bar_width": bar_width,
+        "fg_low": fg_low,
+        "fg_high": fg_high,
+        "tick": 0,
+        "tasks": [],
+        "start_ms": time.now(),
+    }
+
+pub fn progress_add_task(prog: map, description: str, total: f64 = 100.0, completed: f64 = 0.0) -> i64:
+    let id = len(prog["tasks"])
+    prog["tasks"].push({
+        "id": id,
+        "description": description,
+        "total": total,
+        "completed": completed,
+        "start_ms": time.now(),
+        "finished": total > 0.0 and completed >= total,
+    })
+    return id
+
+pub fn progress_update(prog: map, task_id: i64, completed: f64, description: str = ""):
+    let t = prog["tasks"][task_id]
+    t["completed"] = completed
+    if description != "":
+        t["description"] = description
+    if t["total"] > 0.0 and completed >= t["total"]:
+        t["finished"] = true
+
+pub fn progress_advance(prog: map, task_id: i64, delta: f64 = 1.0):
+    let t = prog["tasks"][task_id]
+    progress_update(prog, task_id, t["completed"] + delta, "")
+
+pub fn progress_render_bar(completed: f64, total: f64, width: i64 = 32, fg_low: str = "#38bdf8", fg_high: str = "#a78bfa", tick: i64 = 0, color_sys: str = "truecolor") -> str:
+    if total <= 0.0:
+        # Indeterminate sliding glow bar
+        let pos = tick % width
+        let out = ""
+        let i = 0
+        while i < width:
+            let dist = i - pos
+            if dist < 0:
+                dist = -dist
+            if dist <= 2:
+                out = out + style.style_text("━", fg_high, color_sys)
+            else:
+                out = out + style.style_text("─", "#313244", color_sys)
+            i = i + 1
+        return out
+    let frac = completed / total
+    if frac < 0.0:
+        frac = 0.0
+    if frac > 1.0:
+        frac = 1.0
+    let col_hex = color.color_to_hex(color.color_lerp(color.parse_color(fg_low), color.parse_color(fg_high), frac))
+    if frac >= 1.0:
+        col_hex = "#34d399"
+    return widgets.bar_fractional(frac, width, col_hex, "#313244", color_sys)
+
+pub fn progress_render(prog: map, elapsed_override_s: f64 = -1.0, color_sys: str = "truecolor") -> str:
+    let tasks = prog["tasks"]
+    let desc_w = 0
+    for t in tasks:
+        let lw = cells.cell_len(t["description"])
+        if lw > desc_w:
+            desc_w = lw
+    let now_ms = time.now()
+    let out = []
+    for t in tasks:
+        let icon = spinner_frame(prog["spinner"], prog["tick"], "bold #7aa2f7", color_sys)
+        if t["finished"]:
+            icon = style.style_text("✔", "bold #34d399", color_sys)
+        let desc = cells.pad_cells(t["description"], desc_w, "left", " ")
+        let bar = progress_render_bar(t["completed"], t["total"], prog["bar_width"], prog["fg_low"], prog["fg_high"], prog["tick"], color_sys)
+        let pct_str = "  --%"
+        let eta_str = "eta --"
+        let elap_s = elapsed_override_s
+        if elap_s < 0.0:
+            elap_s = float(now_ms - t["start_ms"]) / 1000.0
+        if t["total"] > 0.0:
+            let pct = int((t["completed"] / t["total"]) * 100.0 + 0.5)
+            if pct > 100:
+                pct = 100
+            pct_str = cells.pad_cells(str(pct) + "%", 4, "right", " ")
+            if t["finished"]:
+                eta_str = "done"
+            else:
+                if t["completed"] > 0.0 and elap_s > 0.001:
+                    let rate = t["completed"] / elap_s
+                    let rem = t["total"] - t["completed"]
+                    eta_str = "eta " + format_duration(rem / rate)
+        let meta = style.style_text(format_duration(elap_s) + " · " + eta_str, "#64748b", color_sys)
+        out.push(icon + " " + desc + "  " + bar + "  " + style.style_text(pct_str, "bold #c0caf5", color_sys) + "  " + meta)
+    return "\n".join(out)
+
+pub fn step_tracker(steps: list, color_sys: str = "truecolor") -> str:
+    # steps: list of {"title": str, "status": "done"|"active"|"pending"|"failed", "note": str}
+    let out = []
+    for st in steps:
+        let s = st["status"]
+        let icon = style.style_text("○", "#64748b", color_sys)
+        let title_s = style.style_text(st["title"], "#94a3b8", color_sys)
+        if s == "done":
+            icon = style.style_text("✔", "bold #34d399", color_sys)
+            title_s = style.style_text(st["title"], "#e2e8f0", color_sys)
+        else:
+            if s == "active":
+                icon = style.style_text("⟳", "bold #7aa2f7", color_sys)
+                title_s = style.style_text(st["title"], "bold #7aa2f7", color_sys)
+            else:
+                if s == "failed":
+                    icon = style.style_text("✖", "bold #fb7185", color_sys)
+                    title_s = style.style_text(st["title"], "bold #fb7185", color_sys)
+        let line = "  " + icon + "  " + title_s
+        if st.has("note") and st["note"] != "":
+            line = line + "  " + style.style_text(st["note"], "italic #64748b", color_sys)
+        out.push(line)
+    return "\n".join(out)

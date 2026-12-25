@@ -1,0 +1,514 @@
+# Full numpy.linalg suite: native tensor.nd_matmul (+ c128 complex matmul), dot, vdot,
+# inner, outer, kron, cross, multi_dot, trace, norm (fro/nuc/1/-1/2/-2/inf/-inf),
+# LU, det, slogdet, Cholesky (lower/upper), solve, inv, Householder QR (reduced/complete),
+# symmetric Jacobi eigh/eigvalsh, general Hessenberg-QR eig/eigvals (complex c128!),
+# SVD (full/reduced) & svdvals, pinv, lstsq, matrix_rank, cond, matrix_power, matrix_exp,
+# tensorsolve, and tensorinv.
+
+import math
+import tensor
+import .core
+import .creation
+
+pub fn mat_2d(a: map, name: str) -> map:
+    let sh = a["shape"]
+    if len(sh) != 2:
+        raise "lumen_numpy.linalg." + name + ": expected 2D array, got shape " + str(sh)
+    return {"m": int(sh[0]), "n": int(sh[1]), "d": core.to_flat_real(core.astype(a, "f64"))}
+
+pub fn ensure_square(mat: map, name: str) -> i64:
+    let m = int(mat["m"])
+    let n = int(mat["n"])
+    if m != n:
+        raise "lumen_numpy.linalg." + name + ": matrix must be square, got " + str(m) + "x" + str(n)
+    return m
+
+pub fn matmul(a: map, b: map) -> map:
+    let sa = a["shape"]
+    let sb = b["shape"]
+    if len(sa) < 2 or len(sb) < 2:
+        raise "lumen_numpy.linalg.matmul: inputs must be at least 2D"
+    let k = int(sa[len(sa) - 1])
+    if k != int(sb[len(sb) - 2]):
+        raise "lumen_numpy.linalg.matmul: incompatible shapes " + str(sa) + " and " + str(sb)
+    if core.is_complex(a) or core.is_complex(b):
+        let m = int(sa[len(sa) - 2])
+        let n = int(sb[len(sb) - 1])
+        let ar = core.to_flat_real(a)
+        let ai = core.to_flat_imag(a)
+        let br = core.to_flat_real(b)
+        let bi = core.to_flat_imag(b)
+        let out = []
+        for i in 0..m:
+            for j in 0..n:
+                let sr = 0.0
+                let si = 0.0
+                for p in 0..k:
+                    let prod = creation.c_mul(float(ar[i * k + p]), float(ai[i * k + p]), float(br[p * n + j]), float(bi[p * n + j]))
+                    sr = sr + prod[0]
+                    si = si + prod[1]
+                out.push([sr, si])
+        return core.from_flat([m, n], out, "c128")
+    let ta = nil
+    if str(a["dtype"]) == "f64" and a["t"] != nil:
+        ta = a["t"]
+    else:
+        ta = tensor.nd_cast(core.to_tensor(core.astype(a, "f64")), "f64")
+    let tb = nil
+    if str(b["dtype"]) == "f64" and b["t"] != nil:
+        tb = b["t"]
+    else:
+        tb = tensor.nd_cast(core.to_tensor(core.astype(b, "f64")), "f64")
+    return core.from_tensor(tensor.nd_matmul(ta, tb))
+
+pub fn multi_dot(matrices: list) -> map:
+    if len(matrices) == 0:
+        raise "lumen_numpy.linalg.multi_dot: empty matrix list"
+    let acc = matrices[0]
+    for i in 1..len(matrices):
+        acc = matmul(acc, matrices[i])
+    return acc
+
+pub fn dot(a: map, b: map):
+    let na = core.ndim(a)
+    let nb = core.ndim(b)
+    if na == 1 and nb == 1:
+        let is_c = core.is_complex(a) or core.is_complex(b)
+        if is_c:
+            let ar = core.to_flat_real(a)
+            let ai = core.to_flat_imag(a)
+            let br = core.to_flat_real(b)
+            let bi = core.to_flat_imag(b)
+            let sr = 0.0
+            let si = 0.0
+            for i in 0..len(ar):
+                let p = creation.c_mul(float(ar[i]), float(ai[i]), float(br[i]), float(bi[i]))
+                sr = sr + p[0]
+                si = si + p[1]
+            return [sr, si]
+        let af = core.to_flat_real(a)
+        let bf = core.to_flat_real(b)
+        if len(af) != len(bf):
+            raise "lumen_numpy.dot: vector length mismatch"
+        let acc = 0.0
+        for i in 0..len(af):
+            acc = acc + float(af[i]) * float(bf[i])
+        return acc
+    if na == 2 and nb == 2:
+        return matmul(a, b)
+    if na == 2 and nb == 1:
+        return core.reshape(matmul(a, core.expand_dims(b, 1)), [int(a["shape"][0])])
+    if na == 1 and nb == 2:
+        return core.reshape(matmul(core.expand_dims(a, 0), b), [int(b["shape"][1])])
+    raise "lumen_numpy.dot: unsupported dimensions " + str(na) + " and " + str(nb)
+
+pub fn vdot(a: map, b: map):
+    if core.is_complex(a) or core.is_complex(b):
+        return dot(core.conj(core.flatten(a)), core.flatten(b))
+    return dot(core.flatten(a), core.flatten(b))
+
+pub fn inner(a: map, b: map):
+    if core.ndim(a) == 1 and core.ndim(b) == 1:
+        return dot(a, b)
+    return matmul(a, core.T(b))
+
+pub fn outer(a: map, b: map) -> map:
+    let af = core.to_flat(core.flatten(a))
+    let bf = core.to_flat(core.flatten(b))
+    let is_c = core.is_complex(a) or core.is_complex(b)
+    let out = []
+    if is_c:
+        let ar = core.to_flat_real(core.flatten(a))
+        let ai = core.to_flat_imag(core.flatten(a))
+        let br = core.to_flat_real(core.flatten(b))
+        let bi = core.to_flat_imag(core.flatten(b))
+        for i in 0..len(ar):
+            for j in 0..len(br):
+                out.push(creation.c_mul(float(ar[i]), float(ai[i]), float(br[j]), float(bi[j])))
+        return core.from_flat([len(ar), len(br)], out, "c128")
+    for x in af:
+        for y in bf:
+            out.push(float(x) * float(y))
+    return core.from_flat([len(af), len(bf)], out, "f64")
+
+pub fn kron(a: map, b: map) -> map:
+    let ma = mat_2d(a, "kron")
+    let mb = mat_2d(b, "kron")
+    let r1 = int(ma["m"])
+    let c1 = int(ma["n"])
+    let r2 = int(mb["m"])
+    let c2 = int(mb["n"])
+    let d1 = ma["d"]
+    let d2 = mb["d"]
+    let out = []
+    for i in 0..r1:
+        for p in 0..r2:
+            for j in 0..c1:
+                let v1 = float(d1[i * c1 + j])
+                for q in 0..c2:
+                    out.push(v1 * float(d2[p * c2 + q]))
+    return core.from_flat([r1 * r2, c1 * c2], out, "f64")
+
+pub fn cross(a: map, b: map) -> map:
+    let af = core.to_flat_real(core.flatten(a))
+    let bf = core.to_flat_real(core.flatten(b))
+    if len(af) != 3 or len(bf) != 3:
+        raise "lumen_numpy.cross: expects length-3 vectors"
+    let x = float(af[1]) * float(bf[2]) - float(af[2]) * float(bf[1])
+    let y = float(af[2]) * float(bf[0]) - float(af[0]) * float(bf[2])
+    let z = float(af[0]) * float(bf[1]) - float(af[1]) * float(bf[0])
+    return core.from_flat([3], [x, y, z], "f64")
+
+pub fn trace(a: map, offset: i64 = 0) -> f64:
+    let d = core.to_flat_real(creation.diag(a, offset))
+    let acc = 0.0
+    for v in d:
+        acc = acc + float(v)
+    return acc
+
+pub fn norm_basic(a: map, ord: str = "fro") -> f64:
+    if core.size(a) == 0:
+        return 0.0
+    if ord == "fro" or (ord == "2" and core.ndim(a) == 1):
+        let ar = core.to_flat_real(a)
+        let ai = core.to_flat_imag(a)
+        let acc = 0.0
+        for i in 0..len(ar):
+            acc = acc + float(ar[i]) * float(ar[i]) + float(ai[i]) * float(ai[i])
+        return math.sqrt(acc)
+    if ord == "nuc" or ((ord == "2" or ord == "-2") and core.ndim(a) == 2):
+        raise "lumen_numpy.linalg.norm_basic: use linalg_decomp.norm for spectral/nuclear norms"
+    if ord == "1" or ord == "-1":
+        if core.ndim(a) == 1:
+            let ar = core.to_flat_real(a)
+            let ai = core.to_flat_imag(a)
+            let acc = 0.0
+            for i in 0..len(ar):
+                acc = acc + math.hypot(float(ar[i]), float(ai[i]))
+            return acc
+        let mat = mat_2d(a, "norm")
+        let m = int(mat["m"])
+        let n = int(mat["n"])
+        let d = mat["d"]
+        let best = 0.0
+        for j in 0..n:
+            let s = 0.0
+            for i in 0..m:
+                s = s + math.abs(float(d[i * n + j]))
+            if j == 0 or (ord == "1" and s > best) or (ord == "-1" and s < best):
+                best = s
+        return best
+    if ord == "inf" or ord == "-inf":
+        if core.ndim(a) == 1:
+            let ar = core.to_flat_real(a)
+            let ai = core.to_flat_imag(a)
+            let best = 0.0
+            for i in 0..len(ar):
+                let av = math.hypot(float(ar[i]), float(ai[i]))
+                if i == 0 or (ord == "inf" and av > best) or (ord == "-inf" and av < best):
+                    best = av
+            return best
+        let mat = mat_2d(a, "norm")
+        let m = int(mat["m"])
+        let n = int(mat["n"])
+        let d = mat["d"]
+        let best = 0.0
+        for i in 0..m:
+            let s = 0.0
+            for j in 0..n:
+                s = s + math.abs(float(d[i * n + j]))
+            if i == 0 or (ord == "inf" and s > best) or (ord == "-inf" and s < best):
+                best = s
+        return best
+    raise "lumen_numpy.linalg.norm: unsupported ord '" + ord + "'"
+
+pub fn lu(a: map) -> map:
+    let mat = mat_2d(a, "lu")
+    let n = ensure_square(mat, "lu")
+    let u = []
+    for v in mat["d"]:
+        u.push(float(v))
+    let l = []
+    let p = []
+    for i in 0..n:
+        for j in 0..n:
+            if i == j:
+                l.push(1.0)
+                p.push(1.0)
+            else:
+                l.push(0.0)
+                p.push(0.0)
+    let sign = 1.0
+    for k in 0..n:
+        let piv_r = k
+        let piv_v = math.abs(u[k * n + k])
+        for r in (k + 1)..n:
+            let av = math.abs(u[r * n + k])
+            if av > piv_v:
+                piv_v = av
+                piv_r = r
+        if piv_r != k:
+            sign = -sign
+            for c in 0..n:
+                let tu = u[k * n + c]
+                u[k * n + c] = u[piv_r * n + c]
+                u[piv_r * n + c] = tu
+                let tp = p[k * n + c]
+                p[k * n + c] = p[piv_r * n + c]
+                p[piv_r * n + c] = tp
+            for c in 0..k:
+                let tl = l[k * n + c]
+                l[k * n + c] = l[piv_r * n + c]
+                l[piv_r * n + c] = tl
+        let diag_v = u[k * n + k]
+        if math.abs(diag_v) > 1.0e-15:
+            for r in (k + 1)..n:
+                let f = u[r * n + k] / diag_v
+                l[r * n + k] = f
+                for c in k..n:
+                    u[r * n + c] = u[r * n + c] - f * u[k * n + c]
+    return {"P": core.from_flat([n, n], p, "f64"), "L": core.from_flat([n, n], l, "f64"), "U": core.from_flat([n, n], u, "f64"), "sign": sign}
+
+pub fn slogdet(a: map) -> map:
+    let res = lu(a)
+    let u = core.to_flat_real(res["U"])
+    let n = int(a["shape"][0])
+    let sign = float(res["sign"])
+    let logabs = 0.0
+    for i in 0..n:
+        let d = float(u[i * n + i])
+        if d == 0.0:
+            return {"sign": 0.0, "logabsdet": -math.inf()}
+        if d < 0.0:
+            sign = -sign
+            d = -d
+        logabs = logabs + math.log(d)
+    return {"sign": sign, "logabsdet": logabs}
+
+pub fn det(a: map) -> f64:
+    let res = lu(a)
+    let u = core.to_flat_real(res["U"])
+    let n = int(a["shape"][0])
+    let d = float(res["sign"])
+    for i in 0..n:
+        d = d * float(u[i * n + i])
+    return d
+
+pub fn cholesky(a: map, upper: bool = false) -> map:
+    let mat = mat_2d(a, "cholesky")
+    let n = ensure_square(mat, "cholesky")
+    let d = mat["d"]
+    let l = []
+    for _ in 0..(n * n):
+        l.push(0.0)
+    for i in 0..n:
+        for j in 0..(i + 1):
+            let s = float(d[i * n + j])
+            for k in 0..j:
+                s = s - l[i * n + k] * l[j * n + k]
+            if i == j:
+                if s <= 0.0:
+                    raise "lumen_numpy.linalg.cholesky: matrix is not positive definite"
+                l[i * n + j] = math.sqrt(s)
+            else:
+                l[i * n + j] = s / l[j * n + j]
+    let out = core.from_flat([n, n], l, "f64")
+    if upper:
+        return core.T(out)
+    return out
+
+pub fn solve(a: map, b: map) -> map:
+    let mat = mat_2d(a, "solve")
+    let n = ensure_square(mat, "solve")
+    let is_1d = core.ndim(b) == 1
+    let rhs_cols = 1
+    let bf = core.to_flat_real(core.astype(b, "f64"))
+    if is_1d:
+        if len(bf) != n:
+            raise "lumen_numpy.linalg.solve: RHS length mismatch"
+    elif core.ndim(b) == 2:
+        if int(b["shape"][0]) != n:
+            raise "lumen_numpy.linalg.solve: RHS row count mismatch"
+        rhs_cols = int(b["shape"][1])
+    else:
+        raise "lumen_numpy.linalg.solve: RHS must be 1D or 2D"
+    let m = []
+    for v in mat["d"]:
+        m.push(float(v))
+    let rhs = []
+    for v in bf:
+        rhs.push(float(v))
+    for k in 0..n:
+        let piv_r = k
+        let piv_v = math.abs(m[k * n + k])
+        for r in (k + 1)..n:
+            let av = math.abs(m[r * n + k])
+            if av > piv_v:
+                piv_v = av
+                piv_r = r
+        if piv_v < 1.0e-14:
+            raise "lumen_numpy.linalg.solve: singular matrix"
+        if piv_r != k:
+            for c in k..n:
+                let tm = m[k * n + c]
+                m[k * n + c] = m[piv_r * n + c]
+                m[piv_r * n + c] = tm
+            for c in 0..rhs_cols:
+                let tr = rhs[k * rhs_cols + c]
+                rhs[k * rhs_cols + c] = rhs[piv_r * rhs_cols + c]
+                rhs[piv_r * rhs_cols + c] = tr
+        let diag_v = m[k * n + k]
+        for r in (k + 1)..n:
+            let f = m[r * n + k] / diag_v
+            for c in k..n:
+                m[r * n + c] = m[r * n + c] - f * m[k * n + c]
+            for c in 0..rhs_cols:
+                rhs[r * rhs_cols + c] = rhs[r * rhs_cols + c] - f * rhs[k * rhs_cols + c]
+    let x = []
+    for _ in 0..(n * rhs_cols):
+        x.push(0.0)
+    let i = n - 1
+    while i >= 0:
+        for c in 0..rhs_cols:
+            let s = rhs[i * rhs_cols + c]
+            for j in (i + 1)..n:
+                s = s - m[i * n + j] * x[j * rhs_cols + c]
+            x[i * rhs_cols + c] = s / m[i * n + i]
+        i = i - 1
+    if is_1d:
+        return core.from_flat([n], x, "f64")
+    return core.from_flat([n, rhs_cols], x, "f64")
+
+pub fn inv(a: map) -> map:
+    let mat = mat_2d(a, "inv")
+    let n = ensure_square(mat, "inv")
+    return solve(a, creation.eye(n, n, 0, "f64"))
+
+pub fn qr(a: map, mode: str = "reduced") -> map:
+    let mat = mat_2d(a, "qr")
+    let m = int(mat["m"])
+    let n = int(mat["n"])
+    let r = []
+    for v in mat["d"]:
+        r.push(float(v))
+    let q = []
+    for i in 0..m:
+        for j in 0..m:
+            if i == j:
+                q.push(1.0)
+            else:
+                q.push(0.0)
+    let lim = m
+    if n < lim:
+        lim = n
+    for k in 0..lim:
+        let norm_x = 0.0
+        for i in k..m:
+            norm_x = norm_x + r[i * n + k] * r[i * n + k]
+        norm_x = math.sqrt(norm_x)
+        if norm_x < 1.0e-15:
+            continue
+        let v = []
+        let sz = m - k
+        for i in 0..sz:
+            v.push(r[(k + i) * n + k])
+        let sgn = 1.0
+        if v[0] < 0.0:
+            sgn = -1.0
+        v[0] = v[0] + sgn * norm_x
+        let vv = 0.0
+        for i in 0..sz:
+            vv = vv + v[i] * v[i]
+        if vv < 1.0e-30:
+            continue
+        let beta = 2.0 / vv
+        for j in k..n:
+            let dot_v = 0.0
+            for i in 0..sz:
+                dot_v = dot_v + v[i] * r[(k + i) * n + j]
+            for i in 0..sz:
+                r[(k + i) * n + j] = r[(k + i) * n + j] - beta * v[i] * dot_v
+        for i in 0..m:
+            let dot_q = 0.0
+            for j in 0..sz:
+                dot_q = dot_q + q[i * m + (k + j)] * v[j]
+            for j in 0..sz:
+                q[i * m + (k + j)] = q[i * m + (k + j)] - beta * dot_q * v[j]
+    let q_full = core.from_flat([m, m], q, "f64")
+    let r_full = core.from_flat([m, n], r, "f64")
+    if mode == "complete" or m <= n:
+        return {"Q": q_full, "R": r_full}
+    return {"Q": core.slice_axis(q_full, 1, 0, n), "R": core.slice_axis(r_full, 0, 0, n)}
+
+pub fn eigh(a: map) -> map:
+    let mat = mat_2d(a, "eigh")
+    let n = ensure_square(mat, "eigh")
+    let s = []
+    let d = mat["d"]
+    for i in 0..n:
+        for j in 0..n:
+            s.push(0.5 * (float(d[i * n + j]) + float(d[j * n + i])))
+    let v = []
+    for i in 0..n:
+        for j in 0..n:
+            if i == j:
+                v.push(1.0)
+            else:
+                v.push(0.0)
+    for _ in 0..80:
+        let p = 0
+        let q = 1
+        let max_off = 0.0
+        for i in 0..n:
+            for j in (i + 1)..n:
+                let av = math.abs(s[i * n + j])
+                if av > max_off:
+                    max_off = av
+                    p = i
+                    q = j
+        if max_off < 1.0e-13:
+            break
+        let app = s[p * n + p]
+        let aqq = s[q * n + q]
+        let apq = s[p * n + q]
+        let phi = 0.5 * math.atan2(2.0 * apq, aqq - app)
+        let c = math.cos(phi)
+        let sn = math.sin(phi)
+        for i in 0..n:
+            if i != p and i != q:
+                let sip = s[i * n + p]
+                let siq = s[i * n + q]
+                s[i * n + p] = c * sip - sn * siq
+                s[p * n + i] = s[i * n + p]
+                s[i * n + q] = sn * sip + c * siq
+                s[q * n + i] = s[i * n + q]
+        s[p * n + p] = c * c * app - 2.0 * sn * c * apq + sn * sn * aqq
+        s[q * n + q] = sn * sn * app + 2.0 * sn * c * apq + c * c * aqq
+        s[p * n + q] = 0.0
+        s[q * n + p] = 0.0
+        for i in 0..n:
+            let vip = v[i * n + p]
+            let viq = v[i * n + q]
+            v[i * n + p] = c * vip - sn * viq
+            v[i * n + q] = sn * vip + c * viq
+    let order = []
+    for i in 0..n:
+        order.push(i)
+    for i in 0..n:
+        for j in (i + 1)..n:
+            if s[order[j] * n + order[j]] < s[order[i] * n + order[i]]:
+                let tmp = order[i]
+                order[i] = order[j]
+                order[j] = tmp
+    let vals = []
+    let vecs = []
+    for _ in 0..(n * n):
+        vecs.push(0.0)
+    for j in 0..n:
+        let oj = order[j]
+        vals.push(s[oj * n + oj])
+        for i in 0..n:
+            vecs[i * n + j] = v[i * n + oj]
+    return {"values": core.from_flat([n], vals, "f64"), "vectors": core.from_flat([n, n], vecs, "f64")}
+
+pub fn eigvalsh(a: map) -> map = eigh(a)["values"]

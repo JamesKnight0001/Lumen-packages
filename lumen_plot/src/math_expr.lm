@@ -1,0 +1,560 @@
+# Safe recursive-descent mathematical expression parser, LaTeX input normalizer,
+# AST evaluator with depth/node guards (zero arbitrary code execution),
+# special mathematical functions (gamma, erf, sinc, heaviside), and complex arithmetic.
+
+import decimal
+import math
+
+pub fn to_f64(val) -> f64:
+    let t = type(val)
+    if t == "f64":
+        return val
+    if t == "i64":
+        return val * 1.0
+    return decimal.to_float(str(val))
+
+pub fn clamp_i(v: i64, lo: i64, hi: i64) -> i64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+pub fn clamp_f(v: f64, lo: f64, hi: f64) -> f64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+pub fn is_finite(x: f64) -> bool:
+    if math.isnan(x) or math.isinf(x):
+        return false
+    if math.abs(x) > 100000000000000000000.0:
+        return false
+    return true
+
+# --- Special Functions ---
+pub fn fn_sinc(x: f64) -> f64:
+    if math.abs(x) < 0.00000001:
+        return 1.0
+    return math.sin(x) / x
+
+pub fn fn_heaviside(x: f64) -> f64:
+    if x < 0.0:
+        return 0.0
+    if x == 0.0:
+        return 0.5
+    return 1.0
+
+# Abramowitz & Stegun 7.1.26 error function approximation (max error ~1.5e-7)
+pub fn fn_erf(x: f64) -> f64:
+    let sgn = 1.0
+    let ax = x
+    if x < 0.0:
+        sgn = -1.0
+        ax = -x
+    let t = 1.0 / (1.0 + 0.3275911 * ax)
+    let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-ax * ax)
+    return sgn * y
+
+# Lanczos approximation for Gamma(z)
+pub fn fn_gamma(z: f64) -> f64:
+    let pi = math.pi()
+    if z < 0.5:
+        let s = math.sin(pi * z)
+        if math.abs(s) < 0.000000000001:
+            return math.inf()
+        return pi / (s * fn_gamma(1.0 - z))
+    let p = [
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        0.000009984369578019572,
+        0.00000015056327351493116,
+    ]
+    let zm = z - 1.0
+    let x = 0.99999999999980993
+    for i in 0..len(p):
+        x = x + p[i] / (zm + (i + 1) * 1.0)
+    let t = zm + 7.5
+    return math.sqrt(2.0 * pi) * math.pow(t, zm + 0.5) * math.exp(-t) * x
+
+# --- Complex Arithmetic ([re, im]) ---
+pub fn c_new(re: f64, im: f64) -> list:
+    return [re, im]
+
+pub fn c_add(a: list, b: list) -> list:
+    return [a[0] + b[0], a[1] + b[1]]
+
+pub fn c_sub(a: list, b: list) -> list:
+    return [a[0] - b[0], a[1] - b[1]]
+
+pub fn c_mul(a: list, b: list) -> list:
+    return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+
+pub fn c_div(a: list, b: list) -> list:
+    let d = b[0] * b[0] + b[1] * b[1]
+    if d < 0.000000000000001:
+        return [math.inf(), math.inf()]
+    return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d]
+
+pub fn c_abs(a: list) -> f64:
+    return math.hypot(a[0], a[1])
+
+pub fn c_arg(a: list) -> f64:
+    return math.atan2(a[1], a[0])
+
+pub fn c_exp(a: list) -> list:
+    let er = math.exp(clamp_f(a[0], -700.0, 700.0))
+    return [er * math.cos(a[1]), er * math.sin(a[1])]
+
+pub fn c_log(a: list) -> list:
+    let r = c_abs(a)
+    if r <= 0.0:
+        return [-math.inf(), 0.0]
+    return [math.log(r), c_arg(a)]
+
+pub fn c_pow(a: list, p: f64) -> list:
+    let r = c_abs(a)
+    if r <= 0.0:
+        if p == 0.0:
+            return [1.0, 0.0]
+        return [0.0, 0.0]
+    let th = c_arg(a)
+    let rp = math.pow(r, p)
+    return [rp * math.cos(p * th), rp * math.sin(p * th)]
+
+pub fn c_sqrt(a: list) -> list:
+    return c_pow(a, 0.5)
+
+pub fn c_sin(a: list) -> list:
+    return [math.sin(a[0]) * math.cosh(a[1]), math.cos(a[0]) * math.sinh(a[1])]
+
+pub fn c_cos(a: list) -> list:
+    return [math.cos(a[0]) * math.cosh(a[1]), -math.sin(a[0]) * math.sinh(a[1])]
+
+# --- LaTeX Normalization & Lexer ---
+fn is_digit(ch: str) -> bool:
+    return "0123456789".find(ch) >= 0
+
+fn is_alpha(ch: str) -> bool:
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".find(ch) >= 0
+
+fn replace_latex_frac(s: str) -> str:
+    let cur = s
+    let guard = 0
+    while cur.contains("\\frac{") and guard < 24:
+        guard = guard + 1
+        let idx = cur.find("\\frac{")
+        let p = idx + 6
+        let depth = 1
+        while p < len(cur) and depth > 0:
+            let ch = cur[p:p + 1]
+            if ch == "{":
+                depth = depth + 1
+            elif ch == "}":
+                depth = depth - 1
+            p = p + 1
+        let num = cur[idx + 6:p - 1]
+        if p >= len(cur) or cur[p:p + 1] != "{":
+            break
+        let q = p + 1
+        depth = 1
+        while q < len(cur) and depth > 0:
+            let ch = cur[q:q + 1]
+            if ch == "{":
+                depth = depth + 1
+            elif ch == "}":
+                depth = depth - 1
+            q = q + 1
+        let den = cur[p + 1:q - 1]
+        cur = cur[0:idx] + "((" + num + ")/(" + den + "))" + cur[q:len(cur)]
+    return cur
+
+pub fn normalize_latex_expr(raw: str) -> str:
+    let s = raw.trim()
+    s = replace_latex_frac(s)
+    s = s.replace("\\left", "").replace("\\right", "")
+    s = s.replace("\\cdot", "*").replace("\\times", "*")
+    s = s.replace("\\sin", "sin").replace("\\cos", "cos").replace("\\tan", "tan")
+    s = s.replace("\\asin", "asin").replace("\\acos", "acos").replace("\\atan", "atan")
+    s = s.replace("\\sinh", "sinh").replace("\\cosh", "cosh").replace("\\tanh", "tanh")
+    s = s.replace("\\exp", "exp").replace("\\ln", "ln").replace("\\log", "log")
+    s = s.replace("\\sqrt", "sqrt").replace("\\abs", "abs")
+    s = s.replace("\\pi", "pi").replace("\\theta", "theta").replace("\\phi", "phi").replace("\\tau", "tau")
+    s = s.replace("\\le", "<=").replace("\\ge", ">=").replace("\\ne", "!=")
+    s = s.replace("{", "(").replace("}", ")")
+    return s
+
+fn is_known_func(name: str) -> bool:
+    let fns = [
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+        "sinh", "cosh", "tanh", "exp", "ln", "log", "log10", "log2",
+        "sqrt", "cbrt", "abs", "floor", "ceil", "round", "sign",
+        "min", "max", "clamp", "mod", "pow", "gamma", "erf", "sinc",
+        "heaviside", "piecewise",
+    ]
+    for f in fns:
+        if f == name:
+            return true
+    return false
+
+fn tokenize_raw(src: str) -> list:
+    let toks = []
+    let i = 0
+    let n = len(src)
+    while i < n:
+        let ch = src[i:i + 1]
+        if ch == " " or ch == "\t" or ch == "\n" or ch == "\r":
+            i = i + 1
+            continue
+        if is_digit(ch) or (ch == "." and i + 1 < n and is_digit(src[i + 1:i + 2])):
+            let st = i
+            let saw_dot = false
+            while i < n:
+                let c = src[i:i + 1]
+                if is_digit(c):
+                    i = i + 1
+                elif c == "." and not saw_dot:
+                    saw_dot = true
+                    i = i + 1
+                else:
+                    break
+            if i < n and (src[i:i + 1] == "e" or src[i:i + 1] == "E"):
+                let e_pos = i
+                i = i + 1
+                if i < n and (src[i:i + 1] == "+" or src[i:i + 1] == "-"):
+                    i = i + 1
+                let has_d = false
+                while i < n and is_digit(src[i:i + 1]):
+                    has_d = true
+                    i = i + 1
+                if not has_d:
+                    i = e_pos
+            let num_s = src[st:i]
+            toks.push({"k": "num", "v": to_f64(num_s)})
+            continue
+        if is_alpha(ch):
+            let st = i
+            while i < n and (is_alpha(src[i:i + 1]) or is_digit(src[i:i + 1])):
+                i = i + 1
+            toks.push({"k": "id", "v": src[st:i]})
+            continue
+        if i + 1 < n:
+            let two = src[i:i + 2]
+            if two == "<=" or two == ">=" or two == "==" or two == "!=" or two == "**":
+                if two == "**":
+                    toks.push({"k": "op", "v": "^"})
+                else:
+                    toks.push({"k": "op", "v": two})
+                i = i + 2
+                continue
+        if "+-*/^%<>(),".find(ch) >= 0:
+            if ch == "(" or ch == ")" or ch == ",":
+                toks.push({"k": ch, "v": ch})
+            else:
+                toks.push({"k": "op", "v": ch})
+            i = i + 1
+            continue
+        raise "lumen_plot: unexpected character '" + ch + "' in expression '" + src + "'"
+    return toks
+
+# Insert implicit multiplication tokens: 2x, 2sin(x), (x+1)(x-1), x(y+1), 2(x)
+fn insert_implicit_mul(raw: list) -> list:
+    let out = []
+    for i in 0..len(raw):
+        let tk = raw[i]
+        if i > 0:
+            let prev = raw[i - 1]
+            let pk = str(prev["k"])
+            let ck = str(tk["k"])
+            let prev_is_val = pk == "num" or pk == ")" or pk == "id"
+            let cur_is_start = ck == "id" or ck == "(" or ck == "num"
+            let is_func_call = pk == "id" and ck == "(" and is_known_func(str(prev["v"]))
+            if prev_is_val and cur_is_start and not is_func_call:
+                out.push({"k": "op", "v": "*"})
+        out.push(tk)
+    return out
+
+fn cur_tok(st: map) -> map:
+    let p = int(st["pos"])
+    let toks = st["toks"]
+    if p >= len(toks):
+        return {"k": "eof", "v": ""}
+    return toks[p]
+
+fn bump_node(st: map):
+    let nc = int(st["nodes"]) + 1
+    if nc > 2048:
+        raise "lumen_plot: expression AST exceeds node budget (2048)"
+    st["nodes"] = nc
+
+fn parse_cmp(st: map, depth: i64) -> map:
+    if depth > 64:
+        raise "lumen_plot: expression nesting depth exceeds limit (64)"
+    let node = parse_add(st, depth + 1)
+    while true:
+        let tk = cur_tok(st)
+        let v = str(tk["v"])
+        if str(tk["k"]) == "op" and (v == "<" or v == "<=" or v == ">" or v == ">=" or v == "==" or v == "!="):
+            st["pos"] = int(st["pos"]) + 1
+            let rhs = parse_add(st, depth + 1)
+            bump_node(st)
+            node = {"k": "bin", "op": v, "l": node, "r": rhs}
+        else:
+            break
+    return node
+
+fn parse_add(st: map, depth: i64) -> map:
+    let node = parse_mul(st, depth + 1)
+    while true:
+        let tk = cur_tok(st)
+        let v = str(tk["v"])
+        if str(tk["k"]) == "op" and (v == "+" or v == "-"):
+            st["pos"] = int(st["pos"]) + 1
+            let rhs = parse_mul(st, depth + 1)
+            bump_node(st)
+            node = {"k": "bin", "op": v, "l": node, "r": rhs}
+        else:
+            break
+    return node
+
+fn parse_mul(st: map, depth: i64) -> map:
+    let node = parse_unary(st, depth + 1)
+    while true:
+        let tk = cur_tok(st)
+        let v = str(tk["v"])
+        if str(tk["k"]) == "op" and (v == "*" or v == "/" or v == "%"):
+            st["pos"] = int(st["pos"]) + 1
+            let rhs = parse_unary(st, depth + 1)
+            bump_node(st)
+            node = {"k": "bin", "op": v, "l": node, "r": rhs}
+        else:
+            break
+    return node
+
+fn parse_unary(st: map, depth: i64) -> map:
+    if depth > 64:
+        raise "lumen_plot: expression nesting depth exceeds limit (64)"
+    let tk = cur_tok(st)
+    if str(tk["k"]) == "op" and str(tk["v"]) == "-":
+        st["pos"] = int(st["pos"]) + 1
+        let inner = parse_unary(st, depth + 1)
+        bump_node(st)
+        return {"k": "neg", "a": inner}
+    if str(tk["k"]) == "op" and str(tk["v"]) == "+":
+        st["pos"] = int(st["pos"]) + 1
+        return parse_unary(st, depth + 1)
+    return parse_pow(st, depth + 1)
+
+fn parse_pow(st: map, depth: i64) -> map:
+    let base = parse_primary(st, depth + 1)
+    let tk = cur_tok(st)
+    if str(tk["k"]) == "op" and str(tk["v"]) == "^":
+        st["pos"] = int(st["pos"]) + 1
+        let exp_n = parse_unary(st, depth + 1)
+        bump_node(st)
+        return {"k": "bin", "op": "^", "l": base, "r": exp_n}
+    return base
+
+fn parse_primary(st: map, depth: i64) -> map:
+    if depth > 64:
+        raise "lumen_plot: expression nesting depth exceeds limit (64)"
+    let tk = cur_tok(st)
+    let k = str(tk["k"])
+    if k == "num":
+        st["pos"] = int(st["pos"]) + 1
+        bump_node(st)
+        return {"k": "num", "v": to_f64(tk["v"])}
+    if k == "(":
+        st["pos"] = int(st["pos"]) + 1
+        let inner = parse_cmp(st, depth + 1)
+        let close = cur_tok(st)
+        if str(close["k"]) != ")":
+            raise "lumen_plot: missing closing ')' in expression"
+        st["pos"] = int(st["pos"]) + 1
+        return inner
+    if k == "id":
+        let name = str(tk["v"])
+        st["pos"] = int(st["pos"]) + 1
+        let nxt = cur_tok(st)
+        if str(nxt["k"]) == "(":
+            st["pos"] = int(st["pos"]) + 1
+            let args = []
+            if str(cur_tok(st)["k"]) != ")":
+                args.push(parse_cmp(st, depth + 1))
+                while str(cur_tok(st)["k"]) == ",":
+                    st["pos"] = int(st["pos"]) + 1
+                    args.push(parse_cmp(st, depth + 1))
+            if str(cur_tok(st)["k"]) != ")":
+                raise "lumen_plot: missing ')' after arguments to '" + name + "'"
+            st["pos"] = int(st["pos"]) + 1
+            bump_node(st)
+            return {"k": "call", "name": name, "args": args}
+        bump_node(st)
+        return {"k": "var", "name": name}
+    raise "lumen_plot: unexpected token '" + str(tk["v"]) + "' in expression"
+
+pub fn expr_parse(raw: str) -> map:
+    let clean = normalize_latex_expr(raw)
+    if len(clean) == 0:
+        raise "lumen_plot: empty mathematical expression"
+    let toks = insert_implicit_mul(tokenize_raw(clean))
+    let st = {"toks": toks, "pos": 0, "nodes": 0}
+    let ast = parse_cmp(st, 0)
+    if int(st["pos"]) < len(toks):
+        raise "lumen_plot: trailing token '" + str(toks[int(st["pos"])]["v"]) + "' in expression '" + raw + "'"
+    return {"source": raw, "ast": ast}
+
+fn eval_call(name: str, args: list) -> f64:
+    let n = len(args)
+    if name == "sin" and n >= 1:
+        return math.sin(args[0])
+    if name == "cos" and n >= 1:
+        return math.cos(args[0])
+    if name == "tan" and n >= 1:
+        return math.tan(args[0])
+    if name == "asin" and n >= 1:
+        return math.asin(args[0])
+    if name == "acos" and n >= 1:
+        return math.acos(args[0])
+    if name == "atan" and n >= 1:
+        return math.atan(args[0])
+    if name == "atan2" and n >= 2:
+        return math.atan2(args[0], args[1])
+    if name == "sinh" and n >= 1:
+        return math.sinh(args[0])
+    if name == "cosh" and n >= 1:
+        return math.cosh(args[0])
+    if name == "tanh" and n >= 1:
+        return math.tanh(args[0])
+    if name == "exp" and n >= 1:
+        return math.exp(clamp_f(args[0], -700.0, 700.0))
+    if (name == "ln" or name == "log") and n >= 1:
+        return math.log(args[0])
+    if name == "log10" and n >= 1:
+        return math.log10(args[0])
+    if name == "log2" and n >= 1:
+        return math.log2(args[0])
+    if name == "sqrt" and n >= 1:
+        return math.sqrt(args[0])
+    if name == "cbrt" and n >= 1:
+        return math.cbrt(args[0])
+    if name == "abs" and n >= 1:
+        return math.abs(args[0])
+    if name == "floor" and n >= 1:
+        return math.floor(args[0])
+    if name == "ceil" and n >= 1:
+        return math.ceil(args[0])
+    if name == "round" and n >= 1:
+        return math.round(args[0])
+    if name == "sign" and n >= 1:
+        return math.sign(args[0])
+    if name == "min" and n >= 2:
+        return math.min(args[0], args[1])
+    if name == "max" and n >= 2:
+        return math.max(args[0], args[1])
+    if name == "clamp" and n >= 3:
+        return clamp_f(args[0], args[1], args[2])
+    if name == "mod" and n >= 2:
+        return math.fmod(args[0], args[1])
+    if name == "pow" and n >= 2:
+        return math.pow(args[0], args[1])
+    if name == "gamma" and n >= 1:
+        return fn_gamma(args[0])
+    if name == "erf" and n >= 1:
+        return fn_erf(args[0])
+    if name == "sinc" and n >= 1:
+        return fn_sinc(args[0])
+    if name == "heaviside" and n >= 1:
+        return fn_heaviside(args[0])
+    if name == "piecewise" and n >= 3:
+        if args[0] != 0.0:
+            return args[1]
+        return args[2]
+    raise "lumen_plot: unknown function or wrong arity: " + name
+
+fn eval_node(node: map, vars: map) -> f64:
+    let k = str(node["k"])
+    if k == "num":
+        return to_f64(node["v"])
+    if k == "var":
+        let nm = str(node["name"])
+        if nm == "pi":
+            return math.pi()
+        if nm == "e":
+            return math.e()
+        if nm == "tau":
+            return math.tau()
+        if nm == "phi":
+            return 1.618033988749895
+        if nm == "inf":
+            return math.inf()
+        if vars.has(nm):
+            return to_f64(vars[nm])
+        raise "lumen_plot: undefined variable '" + nm + "'"
+    if k == "neg":
+        return -eval_node(node["a"], vars)
+    if k == "bin":
+        let op = str(node["op"])
+        let lv = eval_node(node["l"], vars)
+        let rv = eval_node(node["r"], vars)
+        if op == "+":
+            return lv + rv
+        if op == "-":
+            return lv - rv
+        if op == "*":
+            return lv * rv
+        if op == "/":
+            return lv / rv
+        if op == "%":
+            return math.fmod(lv, rv)
+        if op == "^":
+            return math.pow(lv, rv)
+        if op == "<":
+            if lv < rv:
+                return 1.0
+            return 0.0
+        if op == "<=":
+            if lv <= rv:
+                return 1.0
+            return 0.0
+        if op == ">":
+            if lv > rv:
+                return 1.0
+            return 0.0
+        if op == ">=":
+            if lv >= rv:
+                return 1.0
+            return 0.0
+        if op == "==":
+            if lv == rv:
+                return 1.0
+            return 0.0
+        if op == "!=":
+            if lv != rv:
+                return 1.0
+            return 0.0
+    if k == "call":
+        let ev_args = []
+        for a in node["args"]:
+            ev_args.push(eval_node(a, vars))
+        return eval_call(str(node["name"]), ev_args)
+    return 0.0
+
+pub fn expr_eval(parsed: map, vars: map) -> f64:
+    return eval_node(parsed["ast"], vars)
+
+pub fn expr_eval_xy(parsed: map, x: f64, y: f64) -> f64:
+    return eval_node(parsed["ast"], {"x": x, "y": y})
+
+pub fn expr_validate(raw: str) -> map:
+    try:
+        let p = expr_parse(raw)
+        return {"ok": true, "error": "", "expr": p}
+    catch e:
+        return {"ok": false, "error": str(e), "expr": {}}

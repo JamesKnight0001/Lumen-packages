@@ -1,0 +1,27 @@
+import lumen_requests as req
+
+fn main():
+    fn mock_fetch(method: str, full_url: str, hdrs: map, body: str, timeout_ms: i64) -> map:
+        let _ = method
+        let _ = hdrs
+        let _ = body
+        let _ = timeout_ms
+        if full_url.ends_with("/rss.xml"):
+            return {"status": 200, "headers": {"content-type": "application/xml"}, "set_cookies": [], "raw_body": "<rss><channel><title>Lumen Feed</title><item><title>Release 0.90</title><link>https://lumen.dev/090</link></item></channel></rss>"}
+        return {"status": 200, "headers": {"content-type": "text/html"}, "set_cookies": [], "raw_body": "<html><head><title>Lumen Store</title></head><body><h1>Featured</h1><ul><li class=\"item\"><a href=\"/p/1\">Widget A</a></li><li class=\"item\"><a href=\"/p/2\">Widget B</a></li></ul></body></html>"}
+
+    let sess = req.session_new({"transport": mock_fetch, "cache": req.cache_memory_new(32)})
+    let r = req.session_get(sess, "https://shop.lumen.dev/", nil)
+    let doc = req.resp_html(r)
+    let data = req.extract_schema(doc, {
+        "heading": {"css": "h1", "attr": "text"},
+        "products": {"css": "li.item a", "attr": "text", "all": true},
+        "links": {"css": "li.item a", "attr": "href", "all": true, "resolve_url": true},
+    }, r["url"])
+    let feed = req.parse_feed(req.session_get(sess, "https://shop.lumen.dev/rss.xml", nil)["body"])
+    print("heading=" + data["heading"])
+    print("products=" + str(len(data["products"])) + " first=" + data["products"][0])
+    print("link0=" + data["links"][0])
+    print("feed=" + feed["title"] + " items=" + str(len(feed["items"])))
+    print("md5_abc=" + req.md5_hex("abc"))
+    req.session_close(sess)

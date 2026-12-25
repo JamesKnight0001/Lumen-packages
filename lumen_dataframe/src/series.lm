@@ -1,0 +1,608 @@
+# Columnar nullable Series for lumen_dataframe v0.1.0.
+# Arrow/Polars-style validity bitmap (`valid: list[bool]`) distinguishes null from NaN.
+# Dense numeric Series (zero nulls) accelerate arithmetic and reductions via stdlib tensor.nd_*.
+
+import math
+import tensor
+import .schema
+import .index
+
+pub fn clone_list(xs: list) -> list:
+    let out = []
+    for x in xs:
+        out.push(x)
+    return out
+
+pub fn slice_list(xs: list, start_i: i64, stop_i: i64) -> list:
+    let n = len(xs)
+    let s = start_i
+    let e = stop_i
+    if s < 0:
+        s = 0
+    if e > n:
+        e = n
+    if e < s:
+        e = s
+    let out = []
+    let i = s
+    while i < e:
+        out.push(xs[i])
+        i = i + 1
+    return out
+
+pub fn make_series(name: str, dt: str, data: list, valid: list, idx_opt = nil, cats: list = [], ordered: bool = false) -> map:
+    let n = len(data)
+    if len(valid) != n:
+        raise "lumen_dataframe: Series data/valid length mismatch"
+    if n > schema.MAX_ROWS:
+        raise "lumen_dataframe: Series length " + str(n) + " exceeds MAX_ROWS"
+    let null_count = 0
+    let i = 0
+    while i < n:
+        if not valid[i]:
+            null_count = null_count + 1
+        i = i + 1
+    let idx = index.default_index(n)
+    if idx_opt != nil:
+        if index.index_len(idx_opt) != n:
+            raise "lumen_dataframe: Series index length mismatch"
+        idx = idx_opt
+    return {"kind": "series", "name": name, "dtype": dt, "data": data, "valid": valid, "null_count": null_count, "categories": cats, "ordered": ordered, "index": idx}
+
+pub fn make_categorical(name: str, values: list, categories_opt: list = [], ordered: bool = false, idx_opt = nil) -> map:
+    let cats = clone_list(categories_opt)
+    let cat_map = {}
+    let ci = 0
+    while ci < len(cats):
+        cat_map[cats[ci]] = ci
+        ci = ci + 1
+    let codes = []
+    let valid = []
+    for v in values:
+        if v == nil:
+            codes.push(-1)
+            valid.push(false)
+        else:
+            let s = str(v)
+            if not cat_map.has(s):
+                if len(categories_opt) > 0:
+                    codes.push(-1)
+                    valid.push(false)
+                else:
+                    cat_map[s] = len(cats)
+                    cats.push(s)
+                    codes.push(cat_map[s])
+                    valid.push(true)
+            else:
+                codes.push(cat_map[s])
+                valid.push(true)
+    return make_series(name, "categorical", codes, valid, idx_opt, cats, ordered)
+
+pub fn series(name: str, values: list, dt_raw: str = "", idx_opt = nil) -> map:
+    let dt = ""
+    if dt_raw == "":
+        dt = schema.infer_dtype_from_values(values)
+    else:
+        dt = schema.normalize_dtype(dt_raw)
+    if dt == "categorical":
+        return make_categorical(name, values, [], false, idx_opt)
+    let data = []
+    let valid = []
+    for v in values:
+        if v == nil:
+            data.push(nil)
+            valid.push(false)
+        else:
+            let cv = schema.cast_value(v, dt)
+            if cv == nil:
+                data.push(nil)
+                valid.push(false)
+            else:
+                data.push(cv)
+                valid.push(true)
+    return make_series(name, dt, data, valid, idx_opt, [], false)
+
+pub fn series_from_valid(name: str, dt_raw: str, data: list, valid: list, idx_opt = nil) -> map:
+    let dt = schema.normalize_dtype(dt_raw)
+    return make_series(name, dt, clone_list(data), clone_list(valid), idx_opt, [], false)
+
+pub fn series_empty(name: str, dt_raw: str = "f64") -> map:
+    let dt = schema.normalize_dtype(dt_raw)
+    return make_series(name, dt, [], [], index.default_index(0), [], false)
+
+pub fn series_range(name: str, start: i64, stop: i64, step: i64 = 1) -> map:
+    if step == 0:
+        raise "lumen_dataframe: series_range step cannot be 0"
+    let data = []
+    let valid = []
+    let v = start
+    if step > 0:
+        while v < stop:
+            data.push(v)
+            valid.push(true)
+            v = v + step
+    else:
+        while v > stop:
+            data.push(v)
+            valid.push(true)
+            v = v + step
+    return make_series(name, "i64", data, valid, nil, [], false)
+
+pub fn series_repeat(name: str, val, n: i64, dt_raw: str = "") -> map:
+    if n < 0:
+        raise "lumen_dataframe: repeat count cannot be negative"
+    let dt = dt_raw
+    if dt == "":
+        dt = schema.infer_dtype_from_values([val])
+    else:
+        dt = schema.normalize_dtype(dt)
+    let data = []
+    let valid = []
+    let i = 0
+    if val == nil:
+        while i < n:
+            data.push(nil)
+            valid.push(false)
+            i = i + 1
+    else:
+        let cv = schema.cast_value(val, dt)
+        while i < n:
+            data.push(cv)
+            valid.push(cv != nil)
+            i = i + 1
+    return make_series(name, dt, data, valid, nil, [], false)
+
+# --- Properties & Conversion ---
+
+pub fn s_name(s: map) -> str = s["name"]
+pub fn s_dtype(s: map) -> str = s["dtype"]
+pub fn s_len(s: map) -> i64 = len(s["data"])
+pub fn s_is_empty(s: map) -> bool = len(s["data"]) == 0
+pub fn s_null_count(s: map) -> i64 = s["null_count"]
+pub fn s_valid_count(s: map) -> i64 = len(s["data"]) - s["null_count"]
+pub fn s_has_nulls(s: map) -> bool = s["null_count"] > 0
+pub fn s_index(s: map) -> map = s["index"]
+pub fn s_nbytes(s: map) -> i64 = len(s["data"]) * schema.dtype_itemsize(s["dtype"])
+
+pub fn s_to_list(s: map) -> list:
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let cats = s["categories"]
+    let out = []
+    let i = 0
+    while i < len(data):
+        if not valid[i]:
+            out.push(nil)
+        else:
+            if dt == "categorical":
+                out.push(cats[data[i]])
+            else:
+                out.push(data[i])
+        i = i + 1
+    return out
+
+pub fn s_to_tensor(s: map):
+    let dt = s["dtype"]
+    if not schema.is_numeric_dtype(dt):
+        raise "lumen_dataframe: s_to_tensor requires numeric dtype, got " + dt
+    if s["null_count"] > 0:
+        raise "lumen_dataframe: s_to_tensor requires zero nulls (call fillna first)"
+    let n = len(s["data"])
+    if n == 0:
+        return tensor.nd_zeros([0], dt)
+    return tensor.nd_from_list([n], dt, s["data"])
+
+pub fn s_rename(s: map, new_name: str) -> map:
+    return make_series(new_name, s["dtype"], clone_list(s["data"]), clone_list(s["valid"]), s["index"], clone_list(s["categories"]), s["ordered"])
+
+pub fn s_copy(s: map) -> map:
+    return make_series(s["name"], s["dtype"], clone_list(s["data"]), clone_list(s["valid"]), s["index"], clone_list(s["categories"]), s["ordered"])
+
+pub fn s_set_index(s: map, idx: map) -> map:
+    return make_series(s["name"], s["dtype"], clone_list(s["data"]), clone_list(s["valid"]), idx, clone_list(s["categories"]), s["ordered"])
+
+pub fn s_reset_index(s: map) -> map:
+    return make_series(s["name"], s["dtype"], clone_list(s["data"]), clone_list(s["valid"]), index.default_index(len(s["data"])), clone_list(s["categories"]), s["ordered"])
+
+pub fn s_astype(s: map, target_raw: str) -> map:
+    let dt = schema.normalize_dtype(target_raw)
+    if dt == "categorical":
+        return make_categorical(s["name"], s_to_list(s), [], false, s["index"])
+    let src_dt = s["dtype"]
+    let raw = s_to_list(s)
+    if src_dt == "date" and dt == "datetime":
+        let data = []
+        let valid = []
+        for v in raw:
+            if v == nil:
+                data.push(nil)
+                valid.push(false)
+            else:
+                data.push(int(v) * 86400000)
+                valid.push(true)
+        return make_series(s["name"], "datetime", data, valid, s["index"], [], false)
+    if src_dt == "datetime" and dt == "date":
+        let data = []
+        let valid = []
+        for v in raw:
+            if v == nil:
+                data.push(nil)
+                valid.push(false)
+            else:
+                data.push(schema.floor_div_i64(int(v), 86400000))
+                valid.push(true)
+        return make_series(s["name"], "date", data, valid, s["index"], [], false)
+    if (src_dt == "date" or src_dt == "datetime" or src_dt == "duration") and dt == "str":
+        let data = []
+        let valid = []
+        for v in raw:
+            if v == nil:
+                data.push(nil)
+                valid.push(false)
+            else:
+                data.push(schema.format_cell(v, src_dt, 6))
+                valid.push(true)
+        return make_series(s["name"], "str", data, valid, s["index"], [], false)
+    return series(s["name"], raw, dt, s["index"])
+
+# --- Missing-value masks ---
+
+pub fn s_is_null(s: map) -> map:
+    let out = []
+    let valid_out = []
+    for ok in s["valid"]:
+        out.push(not ok)
+        valid_out.push(true)
+    return make_series(s["name"], "bool", out, valid_out, s["index"], [], false)
+
+pub fn s_is_not_null(s: map) -> map:
+    let out = []
+    let valid_out = []
+    for ok in s["valid"]:
+        out.push(ok)
+        valid_out.push(true)
+    return make_series(s["name"], "bool", out, valid_out, s["index"], [], false)
+
+pub fn s_is_nan(s: map) -> map:
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let out = []
+    let vout = []
+    let i = 0
+    while i < len(data):
+        out.push(dt == "f64" and valid[i] and schema.is_nan_val(data[i]))
+        vout.push(true)
+        i = i + 1
+    return make_series(s["name"], "bool", out, vout, s["index"], [], false)
+
+pub fn s_isna(s: map) -> map:
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let out = []
+    let vout = []
+    let i = 0
+    while i < len(data):
+        let miss = (not valid[i]) or (dt == "f64" and schema.is_nan_val(data[i]))
+        out.push(miss)
+        vout.push(true)
+        i = i + 1
+    return make_series(s["name"], "bool", out, vout, s["index"], [], false)
+
+pub fn s_iloc(s: map, pos: i64):
+    let n = len(s["data"])
+    let p = pos
+    if p < 0:
+        p = n + p
+    if p < 0 or p >= n:
+        raise "lumen_dataframe: Series iloc " + str(pos) + " out of bounds (len=" + str(n) + ")"
+    if not s["valid"][p]:
+        return nil
+    if s["dtype"] == "categorical":
+        return s["categories"][s["data"][p]]
+    return s["data"][p]
+
+pub fn s_get(s: map, label):
+    let locs = index.index_get_loc(s["index"], label)
+    if len(locs) == 0:
+        raise "lumen_dataframe: label not found in Series index: " + str(label)
+    if len(locs) == 1:
+        return s_iloc(s, locs[0])
+    return s_take(s, locs)
+
+pub fn s_slice(s: map, start_i: i64, stop_i: i64) -> map:
+    let nd = slice_list(s["data"], start_i, stop_i)
+    let nv = slice_list(s["valid"], start_i, stop_i)
+    let ni = index.index_slice(s["index"], start_i, stop_i)
+    return make_series(s["name"], s["dtype"], nd, nv, ni, clone_list(s["categories"]), s["ordered"])
+
+pub fn s_head(s: map, n: i64 = 5) -> map:
+    return s_slice(s, 0, n)
+
+pub fn s_tail(s: map, n: i64 = 5) -> map:
+    let ln = len(s["data"])
+    let st = ln - n
+    if st < 0:
+        st = 0
+    return s_slice(s, st, ln)
+
+pub fn s_take(s: map, positions: list) -> map:
+    let data = s["data"]
+    let valid = s["valid"]
+    let n = len(data)
+    let nd = []
+    let nv = []
+    let np_pos = []
+    for p_raw in positions:
+        let p = p_raw
+        if p < 0:
+            p = n + p
+        if p < 0 or p >= n:
+            raise "lumen_dataframe: take position " + str(p_raw) + " out of bounds"
+        nd.push(data[p])
+        nv.push(valid[p])
+        np_pos.push(p)
+    return make_series(s["name"], s["dtype"], nd, nv, index.index_take(s["index"], np_pos), clone_list(s["categories"]), s["ordered"])
+
+pub fn s_filter(s: map, mask: map) -> map:
+    let mdata = mask["data"]
+    let mvalid = mask["valid"]
+    if len(mdata) != len(s["data"]):
+        raise "lumen_dataframe: filter mask length mismatch"
+    let pos = []
+    let i = 0
+    while i < len(mdata):
+        if mvalid[i] and mdata[i] == true:
+            pos.push(i)
+        i = i + 1
+    return s_take(s, pos)
+
+pub fn s_where(s: map, cond: map, other = nil) -> map:
+    let n = len(s["data"])
+    if len(cond["data"]) != n:
+        raise "lumen_dataframe: where condition length mismatch"
+    let other_is_s = type(other) == "map" and other.has("kind") and other["kind"] == "series"
+    if other_is_s and len(other["data"]) != n:
+        raise "lumen_dataframe: where other Series length mismatch"
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let cats = s["categories"]
+    let out = []
+    let i = 0
+    while i < n:
+        let keep = cond["valid"][i] and cond["data"][i] == true
+        if keep:
+            if valid[i]:
+                if dt == "categorical":
+                    out.push(cats[data[i]])
+                else:
+                    out.push(data[i])
+            else:
+                out.push(nil)
+        else:
+            if other_is_s:
+                out.push(s_iloc(other, i))
+            else:
+                out.push(other)
+        i = i + 1
+    return series(s["name"], out, "", s["index"])
+
+pub fn s_clip(s: map, lo, hi) -> map:
+    let dt = s["dtype"]
+    if not schema.is_numeric_dtype(dt):
+        raise "lumen_dataframe: s_clip requires numeric Series"
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(s["data"]):
+        if not s["valid"][i]:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let v = s["data"][i]
+            if lo != nil and not schema.is_nan_val(v) and float(v) < float(lo):
+                v = schema.cast_value(lo, dt)
+            if hi != nil and not schema.is_nan_val(v) and float(v) > float(hi):
+                v = schema.cast_value(hi, dt)
+            nd.push(v)
+            nv.push(true)
+        i = i + 1
+    return make_series(s["name"], dt, nd, nv, s["index"], [], false)
+
+pub fn s_replace(s: map, mapping: map) -> map:
+    let raw = s_to_list(s)
+    let out = []
+    for v in raw:
+        if v == nil:
+            out.push(nil)
+        else:
+            let k = str(v)
+            if mapping.has(k):
+                out.push(mapping[k])
+            else:
+                out.push(v)
+    return series(s["name"], out, "", s["index"])
+
+pub fn s_map(s: map, fn_cb, out_dtype: str = "") -> map:
+    let raw = s_to_list(s)
+    let out = []
+    for v in raw:
+        if v == nil:
+            out.push(nil)
+        else:
+            out.push(fn_cb(v))
+    return series(s["name"], out, out_dtype, s["index"])
+
+# --- Missing-data operations ---
+
+pub fn s_dropna(s: map, nan_as_null: bool = true) -> map:
+    let data = s["data"]
+    let valid = s["valid"]
+    let dt = s["dtype"]
+    let pos = []
+    let i = 0
+    while i < len(data):
+        let miss = (not valid[i]) or (nan_as_null and dt == "f64" and schema.is_nan_val(data[i]))
+        if not miss:
+            pos.push(i)
+        i = i + 1
+    return s_take(s, pos)
+
+pub fn s_fillna(s: map, fill_val, nan_as_null: bool = true) -> map:
+    let dt = s["dtype"]
+    let raw = s_to_list(s)
+    let out = []
+    for v in raw:
+        let miss = v == nil or (nan_as_null and dt == "f64" and schema.is_nan_val(v))
+        if miss:
+            out.push(fill_val)
+        else:
+            out.push(v)
+    if fill_val != nil and schema.infer_dtype_from_values([fill_val]) == dt:
+        return series(s["name"], out, dt, s["index"])
+    if dt == "categorical":
+        let cats = clone_list(s["categories"])
+        if fill_val != nil and not schema.contains_str(cats, str(fill_val)):
+            cats.push(str(fill_val))
+        return make_categorical(s["name"], out, cats, s["ordered"], s["index"])
+    return series(s["name"], out, "", s["index"])
+
+pub fn s_fill_nan(s: map, fill_val) -> map:
+    if s["dtype"] != "f64":
+        return s_copy(s)
+    let data = s["data"]
+    let valid = s["valid"]
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < len(data):
+        if valid[i] and schema.is_nan_val(data[i]):
+            if fill_val == nil:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(float(fill_val))
+                nv.push(true)
+        else:
+            nd.push(data[i])
+            nv.push(valid[i])
+        i = i + 1
+    return make_series(s["name"], "f64", nd, nv, s["index"], [], false)
+
+pub fn s_ffill(s: map, limit: i64 = -1) -> map:
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let nd = []
+    let nv = []
+    let have = false
+    let last_idx = -1
+    let run = 0
+    let i = 0
+    while i < len(data):
+        let miss = (not valid[i]) or (dt == "f64" and schema.is_nan_val(data[i]))
+        if not miss:
+            nd.push(data[i])
+            nv.push(true)
+            last_idx = i
+            have = true
+            run = 0
+        else:
+            if have and (limit < 0 or run < limit):
+                nd.push(data[last_idx])
+                nv.push(true)
+                run = run + 1
+            else:
+                nd.push(nil)
+                nv.push(false)
+        i = i + 1
+    return make_series(s["name"], dt, nd, nv, s["index"], clone_list(s["categories"]), s["ordered"])
+
+pub fn s_bfill(s: map, limit: i64 = -1) -> map:
+    let dt = s["dtype"]
+    let data = s["data"]
+    let valid = s["valid"]
+    let n = len(data)
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        nd.push(nil)
+        nv.push(false)
+        i = i + 1
+    let have = false
+    let next_idx = -1
+    let run = 0
+    i = n - 1
+    while i >= 0:
+        let miss = (not valid[i]) or (dt == "f64" and schema.is_nan_val(data[i]))
+        if not miss:
+            nd[i] = data[i]
+            nv[i] = true
+            next_idx = i
+            have = true
+            run = 0
+        else:
+            if have and (limit < 0 or run < limit):
+                nd[i] = data[next_idx]
+                nv[i] = true
+                run = run + 1
+        i = i - 1
+    return make_series(s["name"], dt, nd, nv, s["index"], clone_list(s["categories"]), s["ordered"])
+
+pub fn s_interpolate(s: map, method: str = "linear") -> map:
+    if not schema.is_numeric_dtype(s["dtype"]):
+        raise "lumen_dataframe: interpolate requires numeric Series"
+    let n = len(s["data"])
+    let vals = []
+    let i = 0
+    while i < n:
+        if s["valid"][i] and not schema.is_nan_val(s["data"][i]):
+            vals.push(float(s["data"][i]))
+        else:
+            vals.push(nil)
+        i = i + 1
+    if method == "pad" or method == "ffill":
+        return s_ffill(s_astype(s, "f64"))
+    if method == "bfill":
+        return s_bfill(s_astype(s, "f64"))
+    if method == "zero":
+        return s_fillna(s_astype(s, "f64"), 0.0)
+    let known = []
+    i = 0
+    while i < n:
+        if vals[i] != nil:
+            known.push(i)
+        i = i + 1
+    if len(known) == 0:
+        return series(s["name"], vals, "f64", s["index"])
+    let out = clone_list(vals)
+    let k = 0
+    while k < len(known) - 1:
+        let i0 = known[k]
+        let i1 = known[k + 1]
+        let v0 = vals[i0]
+        let v1 = vals[i1]
+        let j = i0 + 1
+        while j < i1:
+            if method == "nearest":
+                if (j - i0) <= (i1 - j):
+                    out[j] = v0
+                else:
+                    out[j] = v1
+            else:
+                let t = float(j - i0) / float(i1 - i0)
+                out[j] = v0 + t * (v1 - v0)
+            j = j + 1
+        k = k + 1
+    # Pandas linear/nearest forward-fills trailing missing values after last valid
+    let last_k = known[len(known) - 1]
+    let j = last_k + 1
+    while j < n:
+        out[j] = vals[last_k]
+        j = j + 1
+    return series(s["name"], out, "f64", s["index"])
+
