@@ -1,0 +1,274 @@
+# Pure headless viewport geometry, coordinate inspection, input handling, and validation
+# for lumen_view. Zero OpenGL / Win32 calls — runs on all 4 backends (interp/vm/llvm/asm).
+
+import decimal
+import math
+import lumen_plot as lp
+
+pub const MAX_VIEW_DIM = 8192
+pub const MIN_ZOOM = 0.1
+pub const MAX_ZOOM = 32.0
+
+pub fn to_f64(val) -> f64:
+    let t = type(val)
+    if t == "f64":
+        return val
+    if t == "i64":
+        return val * 1.0
+    return decimal.to_float(str(val))
+
+pub fn clamp_f(v: f64, lo: f64, hi: f64) -> f64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+pub fn max_f(a: f64, b: f64) -> f64:
+    if a > b:
+        return a
+    return b
+
+pub fn min_f(a: f64, b: f64) -> f64:
+    if a < b:
+        return a
+    return b
+
+pub fn sanitize_title(raw: str, fallback: str) -> str:
+    if len(raw) == 0:
+        return fallback
+    if len(raw) > 200:
+        return raw[0:200]
+    return raw
+
+pub fn validate_rgba_buffer(buf: map):
+    if not buf.has("width") or not buf.has("height") or not buf.has("pixels"):
+        raise "lumen_view: RGBA buffer must have width, height, and pixels keys"
+    let w = int(buf["width"])
+    let h = int(buf["height"])
+    let px = buf["pixels"]
+    if type(px) != "list":
+        raise "lumen_view: pixels must be a list of RGBA bytes"
+    if w <= 0 or h <= 0 or w > MAX_VIEW_DIM or h > MAX_VIEW_DIM:
+        raise "lumen_view: invalid image dimensions " + str(w) + "x" + str(h)
+    let need = w * h * 4
+    if len(px) < need:
+        raise "lumen_view: pixel buffer truncated (" + str(len(px)) + " < " + str(need) + ")"
+
+pub fn detect_item_kind(obj: map) -> str:
+    if obj.has("axes") and type(obj["axes"]) == "list":
+        if not obj.has("width") or not obj.has("height"):
+            raise "lumen_view: lumen_plot figure missing width/height"
+        return "plot"
+    if obj.has("pixels") and obj.has("width") and obj.has("height"):
+        validate_rgba_buffer(obj)
+        return "image"
+    raise "lumen_view: expected a lumen_image/RGBA map or lumen_plot figure"
+
+pub fn view_state_new(title: str, mode: str, nearest: bool, item_count: i64) -> map:
+    return {
+        "title": sanitize_title(title, "Lumen View"),
+        "mode": mode,
+        "zoom": 1.0,
+        "fit_mode": true,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "nearest": nearest,
+        "show_crosshair": mode == "plot",
+        "show_checker": mode == "image",
+        "dragging": false,
+        "drag_start_x": 0.0,
+        "drag_start_y": 0.0,
+        "drag_pan_x0": 0.0,
+        "drag_pan_y0": 0.0,
+        "status": "",
+        "save_counter": 0,
+        "item_index": 0,
+        "item_count": item_count,
+        "dirty_tex": false,
+        "req_close": false,
+        "req_save_png": false,
+        "req_save_svg": false,
+        "req_save_html": false,
+        "req_rerender": false,
+        "req_prev": false,
+        "req_next": false,
+        "cursor_text": "Move cursor over canvas",
+        "hover_rgba": nil,
+    }
+
+pub fn viewport_reset(state: map):
+    state["zoom"] = 1.0
+    state["fit_mode"] = true
+    state["pan_x"] = 0.0
+    state["pan_y"] = 0.0
+
+pub fn viewport_set_actual_size(state: map):
+    state["fit_mode"] = false
+    state["zoom"] = 1.0
+    state["pan_x"] = 0.0
+    state["pan_y"] = 0.0
+
+pub fn viewport_zoom_by(state: map, factor: f64, anchor_x: f64, anchor_y: f64, vx: f64, vy: f64, vw: f64, vh: f64, img_w: i64, img_h: i64):
+    let before = compute_image_rect(vx, vy, vw, vh, img_w, img_h, state)
+    let cur_scale = to_f64(before["scale"])
+    let fit_s = compute_fit_scale(vw, vh, img_w, img_h)
+    let target_scale = clamp_f(cur_scale * factor, MIN_ZOOM * min_f(1.0, fit_s), MAX_ZOOM)
+    let actual_factor = target_scale / max_f(cur_scale, 0.00001)
+    let cx = vx + vw * 0.5
+    let cy = vy + vh * 0.5
+    let rel_x = anchor_x - (cx + to_f64(state["pan_x"]))
+    let rel_y = anchor_y - (cy + to_f64(state["pan_y"]))
+    state["fit_mode"] = false
+    state["zoom"] = clamp_f(target_scale, MIN_ZOOM, MAX_ZOOM)
+    state["pan_x"] = to_f64(state["pan_x"]) + rel_x * (1.0 - actual_factor)
+    state["pan_y"] = to_f64(state["pan_y"]) + rel_y * (1.0 - actual_factor)
+
+pub fn compute_fit_scale(vw: f64, vh: f64, img_w: i64, img_h: i64) -> f64:
+    let fw = max_f(1.0, img_w * 1.0)
+    let fh = max_f(1.0, img_h * 1.0)
+    let avail_w = max_f(16.0, vw - 24.0)
+    let avail_h = max_f(16.0, vh - 24.0)
+    return min_f(avail_w / fw, avail_h / fh)
+
+pub fn compute_image_rect(vx: f64, vy: f64, vw: f64, vh: f64, img_w: i64, img_h: i64, state: map) -> map:
+    let scale = to_f64(state["zoom"])
+    if state["fit_mode"] == true:
+        scale = compute_fit_scale(vw, vh, img_w, img_h)
+    let dw = (img_w * 1.0) * scale
+    let dh = (img_h * 1.0) * scale
+    let cx = vx + vw * 0.5 + to_f64(state["pan_x"])
+    let cy = vy + vh * 0.5 + to_f64(state["pan_y"])
+    return {
+        "x0": cx - dw * 0.5,
+        "y0": cy - dh * 0.5,
+        "x1": cx + dw * 0.5,
+        "y1": cy + dh * 0.5,
+        "scale": scale,
+        "dw": dw,
+        "dh": dh,
+    }
+
+pub fn viewport_apply_pan_zoom(state: map, hovered: bool, active: bool, lmb_down: bool, mx: f64, my: f64, wheel_y: f64, vx: f64, vy: f64, vw: f64, vh: f64, img_w: i64, img_h: i64):
+    if (hovered or active) and lmb_down:
+        if not state["dragging"]:
+            state["dragging"] = true
+            state["drag_start_x"] = mx
+            state["drag_start_y"] = my
+            state["drag_pan_x0"] = to_f64(state["pan_x"])
+            state["drag_pan_y0"] = to_f64(state["pan_y"])
+    if state["dragging"]:
+        if not lmb_down:
+            state["dragging"] = false
+        else:
+            state["pan_x"] = to_f64(state["drag_pan_x0"]) + (mx - to_f64(state["drag_start_x"]))
+            state["pan_y"] = to_f64(state["drag_pan_y0"]) + (my - to_f64(state["drag_start_y"]))
+    if hovered and math.abs(wheel_y) > 0.001:
+        let factor = 1.15
+        if wheel_y < 0.0:
+            factor = 1.0 / 1.15
+        viewport_zoom_by(state, factor, mx, my, vx, vy, vw, vh, img_w, img_h)
+
+pub fn screen_to_image_px(rect: map, img_w: i64, img_h: i64, mx: f64, my: f64) -> map:
+    let x0 = to_f64(rect["x0"])
+    let y0 = to_f64(rect["y0"])
+    let x1 = to_f64(rect["x1"])
+    let y1 = to_f64(rect["y1"])
+    if mx < x0 or mx >= x1 or my < y0 or my >= y1:
+        return {"inside": false, "px": -1, "py": -1}
+    let u = (mx - x0) / max_f(0.0001, x1 - x0)
+    let v = (my - y0) / max_f(0.0001, y1 - y0)
+    let px = int(math.floor(u * (img_w * 1.0)))
+    let py = int(math.floor(v * (img_h * 1.0)))
+    if px < 0:
+        px = 0
+    if px >= img_w:
+        px = img_w - 1
+    if py < 0:
+        py = 0
+    if py >= img_h:
+        py = img_h - 1
+    return {"inside": true, "px": px, "py": py}
+
+pub fn image_px_rgba(img: map, px: i64, py: i64) -> list:
+    let w = int(img["width"])
+    let h = int(img["height"])
+    if px < 0 or py < 0 or px >= w or py >= h:
+        return [0, 0, 0, 0]
+    let o = (py * w + px) * 4
+    let data = img["pixels"]
+    return [int(data[o]) & 255, int(data[o + 1]) & 255, int(data[o + 2]) & 255, int(data[o + 3]) & 255]
+
+fn fmt_coord(v: f64) -> str:
+    return lp.format_tick(v, "general")
+
+pub fn screen_to_plot_coords(rect: map, fig: map?, mx: f64, my: f64) -> map:
+    if fig == nil:
+        return {"inside": false, "ax_idx": -1, "x": 0.0, "y": 0.0, "is_3d": false}
+    let fw = to_f64(fig["width"])
+    let fh = to_f64(fig["height"])
+    let hit = screen_to_image_px(rect, int(fw), int(fh), mx, my)
+    if not hit["inside"]:
+        return {"inside": false, "ax_idx": -1, "x": 0.0, "y": 0.0, "is_3d": false}
+    let fx = to_f64(rect["x0"])
+    let fy = to_f64(rect["y0"])
+    let dw = max_f(0.0001, to_f64(rect["x1"]) - fx)
+    let dh = max_f(0.0001, to_f64(rect["y1"]) - fy)
+    let sx = ((mx - fx) / dw) * fw
+    let sy = ((my - fy) / dh) * fh
+    let ax_list = fig["axes"]
+    for i in 0..len(ax_list):
+        let ax = ax_list[i]
+        let r = ax["rect"]
+        let rx0 = to_f64(r[0])
+        let ry0 = to_f64(r[1])
+        let rx1 = rx0 + to_f64(r[2])
+        let ry1 = ry0 + to_f64(r[3])
+        if sx >= rx0 and sx <= rx1 and sy >= ry0 and sy <= ry1:
+            if ax.get("is_3d", false) == true:
+                return {"inside": true, "ax_idx": i, "x": sx, "y": sy, "is_3d": true}
+            let xl = ax["xlim"]
+            let yl = ax["ylim"]
+            let tx = (sx - rx0) / max_f(1.0, to_f64(r[2]))
+            let ty = 1.0 - (sy - ry0) / max_f(1.0, to_f64(r[3]))
+            if ax.get("invert_x", false) == true:
+                tx = 1.0 - tx
+            if ax.get("invert_y", false) == true:
+                ty = 1.0 - ty
+            let x0 = to_f64(xl[0])
+            let x1 = to_f64(xl[1])
+            let y0 = to_f64(yl[0])
+            let y1 = to_f64(yl[1])
+            let dx = x0 + tx * (x1 - x0)
+            let dy = y0 + ty * (y1 - y0)
+            if str(ax.get("xscale", "linear")) == "log" and x0 > 0.0 and x1 > 0.0:
+                dx = math.pow(10.0, math.log10(x0) + tx * (math.log10(x1) - math.log10(x0)))
+            if str(ax.get("yscale", "linear")) == "log" and y0 > 0.0 and y1 > 0.0:
+                dy = math.pow(10.0, math.log10(y0) + ty * (math.log10(y1) - math.log10(y0)))
+            return {"inside": true, "ax_idx": i, "x": dx, "y": dy, "is_3d": false}
+    return {"inside": false, "ax_idx": -1, "x": 0.0, "y": 0.0, "is_3d": false}
+
+pub fn format_cursor_readout(state: map, rect: map, raster: map, fig_opt: map?, mx: f64, my: f64):
+    if state["mode"] == "plot" and fig_opt != nil:
+        let info = screen_to_plot_coords(rect, fig_opt, mx, my)
+        state["hover_rgba"] = nil
+        if not info["inside"]:
+            let pxh = screen_to_image_px(rect, int(raster["width"]), int(raster["height"]), mx, my)
+            if pxh["inside"]:
+                state["cursor_text"] = "px=(" + str(pxh["px"]) + ", " + str(pxh["py"]) + ")"
+            else:
+                state["cursor_text"] = "Move cursor over plot"
+            return
+        if info["is_3d"] == true:
+            state["cursor_text"] = "3D axis #" + str(info["ax_idx"] + 1)
+            return
+        state["cursor_text"] = "x=" + fmt_coord(to_f64(info["x"])) + "  y=" + fmt_coord(to_f64(info["y"]))
+        return
+    let hit = screen_to_image_px(rect, int(raster["width"]), int(raster["height"]), mx, my)
+    if not hit["inside"]:
+        state["hover_rgba"] = nil
+        state["cursor_text"] = "Move cursor over image"
+        return
+    let rgba = image_px_rgba(raster, int(hit["px"]), int(hit["py"]))
+    state["hover_rgba"] = rgba
+    state["cursor_text"] = "px=(" + str(hit["px"]) + ", " + str(hit["py"]) + ")  RGBA(" + str(rgba[0]) + "," + str(rgba[1]) + "," + str(rgba[2]) + "," + str(rgba[3]) + ")"

@@ -1,0 +1,26 @@
+# Headless CI-safe demo for lumen_view (renders both a lumen_image and a lumen_plot
+# inside the full Dear ImGui viewer chrome using the software renderer).
+# For an interactive desktop window, run: lumen run examples\live_viewer.lm
+
+import math
+import imgui as ig
+import lumen_image as li
+import lumen_plot as lp
+import lumen_view as lv
+
+fn main():
+    let img = li.img_gradient_radial(128, 96, [40, 210, 255, 255], [20, 30, 70, 255])
+    let img_view = lv.render_viewer_headless(img, {"title": "Radial Gradient", "width": 640, "height": 420, "mouse_pos": [320.0, 210.0]})
+    let img_png = ig.to_png(img_view["fb"])
+
+    let fig = lp.figure_new(320, 220, lp.theme_dark())
+    lp.set_figure_title(fig, "sin(x) & cos(x)")
+    let ax = lp.add_subplot(fig, 1, 1, 1)
+    lp.plot_func(ax, math.sin, -3.14, 3.14, 60, "sin(x)", nil, 2.0)
+    lp.plot_func(ax, math.cos, -3.14, 3.14, 60, "cos(x)", nil, 2.0)
+    let plot_view = lv.render_viewer_headless(fig, {"title": "Trigonometry", "width": 640, "height": 420, "item_count": 2, "mouse_pos": [320.0, 210.0]})
+    let plot_png = ig.to_png(plot_view["fb"])
+
+    print("lumen_view demo OK (headless)")
+    print("  image viewer: vtx=" + str(img_view["draw_data"]["total_vtx"]) + " png_bytes=" + str(len(img_png)) + " fnv=" + str(img_view["fnv"]))
+    print("  plot viewer:  vtx=" + str(plot_view["draw_data"]["total_vtx"]) + " png_bytes=" + str(len(plot_png)) + " fnv=" + str(plot_view["fnv"]))

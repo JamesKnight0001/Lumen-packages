@@ -1,0 +1,21 @@
+[package]
+name = "lumen_view"
+version = "0.1.0"
+description = "Interactive desktop window viewer (Win32 + OpenGL3 via Dear ImGui) and headless software preview for lumen_image and lumen_plot with pan/zoom, pixel/data inspectors, gallery mode, and Save PNG/SVG/HTML"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["viewer", "window", "gui", "show", "image", "plot", "imgui", "opengl", "win32"]
+files = [
+    "src/lib.lm",
+    "src/gl_tex.lm",
+    "src/viewport.lm",
+    "src/ui.lm",
+]
+
+[dependencies]
+imgui = { path = "../imgui" }
+stb_rect_pack = { path = "../stb_rect_pack" }
+stb_truetype = { path = "../stb_truetype" }
+lumen_image = { path = "../lumen_image" }
+lumen_plot = { path = "../lumen_plot" }
