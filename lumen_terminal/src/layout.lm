@@ -1,0 +1,296 @@
+# Layout primitives: panels, rules, padding, alignment, columns, grid, badges,
+# callout cards, gradient banners, side-by-side views, and colored unified diffs
+# for lumen_terminal v0.1.0.
+
+import .color
+import .style
+import .cells
+import .box
+
+pub fn rule(title: str = "", align: str = "center", ch: str = "─", style_spec: str = "#3b4261", width: i64 = 72, color_sys: str = "truecolor") -> str:
+    let st = style.parse_style(style_spec)
+    let rch = ch
+    if len(rch) == 0:
+        rch = "─"
+    if title == "":
+        return style.render_styled(rch.repeat(width), st, color_sys)
+    let label = " " + title + " "
+    let lw = cells.cell_len(label)
+    if lw >= width:
+        return style.render_styled(label, st, color_sys)
+    let rem = width - lw
+    if align == "left":
+        let lp = 2
+        if lp > rem:
+            lp = rem
+        let rp = rem - lp
+        return style.render_styled(rch.repeat(lp), st, color_sys) + label + style.render_styled(rch.repeat(rp), st, color_sys)
+    if align == "right":
+        let rp = 2
+        if rp > rem:
+            rp = rem
+        let lp = rem - rp
+        return style.render_styled(rch.repeat(lp), st, color_sys) + label + style.render_styled(rch.repeat(rp), st, color_sys)
+    let lp = int(rem / 2)
+    let rp = rem - lp
+    return style.render_styled(rch.repeat(lp), st, color_sys) + label + style.render_styled(rch.repeat(rp), st, color_sys)
+
+pub fn panel(content: str, title: str = "", subtitle: str = "", box_name: str = "rounded", border_spec: str = "#7aa2f7", title_spec: str = "bold #c0caf5", width: i64 = 0, pad_v: i64 = 0, pad_h: i64 = 2, expand: bool = false, title_align: str = "left", color_sys: str = "truecolor") -> str:
+    let bx = box.box_get(box_name)
+    let b_st = style.parse_style(border_spec)
+    let t_st = style.parse_style(title_spec)
+    let raw_lines = content.split("\n")
+    let max_w = 0
+    for ln in raw_lines:
+        let lw = cells.cell_len(ln)
+        if lw > max_w:
+            max_w = lw
+    if title != "":
+        let tw = cells.cell_len(title) + 4
+        if tw > max_w + pad_h * 2:
+            max_w = tw - pad_h * 2
+    if subtitle != "":
+        let sw = cells.cell_len(subtitle) + 4
+        if sw > max_w + pad_h * 2:
+            max_w = sw - pad_h * 2
+    let inner_w = max_w + pad_h * 2
+    if width > 0:
+        if width - 2 >= 2:
+            inner_w = width - 2
+    else:
+        if expand and inner_w < 78:
+            inner_w = 78
+    let content_w = inner_w - pad_h * 2
+    if content_w < 1:
+        content_w = 1
+    let wrapped = cells.wrap_lines(content, content_w)
+    let out = []
+    # Top border with optional title
+    out.push(_border_with_label(bx["tl"], bx["th"], bx["tr"], inner_w, title, title_align, b_st, t_st, color_sys))
+    let side_l = style.render_styled(bx["rl"], b_st, color_sys)
+    let side_r = style.render_styled(bx["rr"], b_st, color_sys)
+    let empty_row = side_l + " ".repeat(inner_w) + side_r
+    let pv = 0
+    while pv < pad_v:
+        out.push(empty_row)
+        pv = pv + 1
+    let hpad = " ".repeat(pad_h)
+    for ln in wrapped:
+        out.push(side_l + hpad + cells.fit_cells(ln, content_w, "left", "…") + hpad + side_r)
+    pv = 0
+    while pv < pad_v:
+        out.push(empty_row)
+        pv = pv + 1
+    # Bottom border with optional subtitle
+    let sub_st = style.parse_style("italic #94a3b8")
+    out.push(_border_with_label(bx["bl"], bx["bh"], bx["br"], inner_w, subtitle, "right", b_st, sub_st, color_sys))
+    return "\n".join(out)
+
+fn _border_with_label(left_c: str, fill_c: str, right_c: str, inner_w: i64, label: str, align: str, b_st: map, l_st: map, color_sys: str) -> str:
+    if label == "":
+        return style.render_styled(left_c + fill_c.repeat(inner_w) + right_c, b_st, color_sys)
+    let txt = " " + label + " "
+    let tw = cells.cell_len(txt)
+    if tw > inner_w - 2:
+        txt = cells.truncate_cells(txt, inner_w - 2, "…")
+        tw = cells.cell_len(txt)
+    let rem = inner_w - tw
+    let lp = 1
+    if align == "center":
+        lp = int(rem / 2)
+    else:
+        if align == "right":
+            lp = rem - 1
+    if lp < 0:
+        lp = 0
+    let rp = rem - lp
+    if rp < 0:
+        rp = 0
+    return style.render_styled(left_c + fill_c.repeat(lp), b_st, color_sys) + style.render_styled(txt, l_st, color_sys) + style.render_styled(fill_c.repeat(rp) + right_c, b_st, color_sys)
+
+pub fn badge(label: str, fg: str = "#0f172a", bg: str = "#7aa2f7", color_sys: str = "truecolor") -> str:
+    return style.style_text(" " + label + " ", "bold " + fg + " on " + bg, color_sys)
+
+pub fn callout(kind: str, title: str, body: str, width: i64 = 72, color_sys: str = "truecolor") -> str:
+    let k = kind.trim().lower()
+    let icon = "ℹ"
+    let col_hex = "#38bdf8"
+    let tag = "INFO"
+    if k == "success" or k == "ok":
+        icon = "✔"
+        col_hex = "#34d399"
+        tag = "SUCCESS"
+    else:
+        if k == "warning" or k == "warn":
+            icon = "⚠"
+            col_hex = "#fbbf24"
+            tag = "WARNING"
+        else:
+            if k == "error" or k == "danger":
+                icon = "✖"
+                col_hex = "#fb7185"
+                tag = "ERROR"
+            else:
+                if k == "tip" or k == "note":
+                    icon = "✦"
+                    col_hex = "#a78bfa"
+                    tag = "TIP"
+    let rail = style.style_text("┃ ", "bold " + col_hex, color_sys)
+    let hdr = badge(icon + " " + tag, "#0f172a", col_hex, color_sys)
+    if title != "":
+        hdr = hdr + "  " + style.style_text(title, "bold " + col_hex, color_sys)
+    let lines = [rail + hdr]
+    for ln in cells.wrap_lines(body, width - 4):
+        lines.push(rail + ln)
+    return "\n".join(lines)
+
+pub fn gradient_banner(title: str, subtitle: str = "", stops: list = ["#38bdf8", "#818cf8", "#f472b6"], width: i64 = 66, color_sys: str = "truecolor") -> str:
+    let inner_w = width - 2
+    if inner_w < cells.cell_len(title) + 6:
+        inner_w = cells.cell_len(title) + 6
+    if subtitle != "" and inner_w < cells.cell_len(subtitle) + 6:
+        inner_w = cells.cell_len(subtitle) + 6
+    let top = _grad_line("╭" + "─".repeat(inner_w) + "╮", stops, color_sys)
+    let blank = _grad_line("│", stops, color_sys) + " ".repeat(inner_w) + _grad_line("│", [stops[len(stops) - 1]], color_sys)
+    let t_line = cells.pad_cells(title, inner_w, "center", " ")
+    let t_colored = style.gradient_text(t_line, stops, true, color_sys)
+    let row_t = _grad_line("│", [stops[0]], color_sys) + t_colored + _grad_line("│", [stops[len(stops) - 1]], color_sys)
+    let out = [top, blank, row_t]
+    if subtitle != "":
+        let s_line = cells.pad_cells(subtitle, inner_w, "center", " ")
+        out.push(_grad_line("│", [stops[0]], color_sys) + style.style_text(s_line, "italic #94a3b8", color_sys) + _grad_line("│", [stops[len(stops) - 1]], color_sys))
+    out.push(blank)
+    out.push(_grad_line("╰" + "─".repeat(inner_w) + "╯", stops, color_sys))
+    return "\n".join(out)
+
+fn _grad_line(s: str, stops: list, color_sys: str) -> str:
+    return style.gradient_text(s, stops, false, color_sys)
+
+pub fn side_by_side(blocks: list, gap: i64 = 3) -> str:
+    if len(blocks) == 0:
+        return ""
+    let split_blocks = []
+    let widths = []
+    let max_h = 0
+    for blk in blocks:
+        let lns = blk.split("\n")
+        if len(lns) > max_h:
+            max_h = len(lns)
+        let w = 0
+        for ln in lns:
+            let lw = cells.cell_len(ln)
+            if lw > w:
+                w = lw
+        split_blocks.push(lns)
+        widths.push(w)
+    let spacer = " ".repeat(gap)
+    let out = []
+    let r = 0
+    while r < max_h:
+        let row_parts = []
+        let bi = 0
+        while bi < len(split_blocks):
+            let lns = split_blocks[bi]
+            let txt = ""
+            if r < len(lns):
+                txt = lns[r]
+            row_parts.push(cells.pad_cells(txt, widths[bi], "left", " "))
+            bi = bi + 1
+        out.push(spacer.join(row_parts))
+        r = r + 1
+    return "\n".join(out)
+
+pub fn columns(items: list, max_width: i64 = 80, gap: i64 = 2) -> str:
+    if len(items) == 0:
+        return ""
+    let col_w = 0
+    for it in items:
+        for ln in it.split("\n"):
+            let lw = cells.cell_len(ln)
+            if lw > col_w:
+                col_w = lw
+    if col_w < 1:
+        col_w = 1
+    let per_row = int((max_width + gap) / (col_w + gap))
+    if per_row < 1:
+        per_row = 1
+    let rows_out = []
+    let i = 0
+    while i < len(items):
+        let group = []
+        let j = 0
+        while j < per_row and i + j < len(items):
+            group.push(items[i + j])
+            j = j + 1
+        rows_out.push(side_by_side(group, gap))
+        i = i + per_row
+    return "\n\n".join(rows_out)
+
+pub fn align_text(text: str, align: str = "left", width: i64 = 80) -> str:
+    let out = []
+    for ln in text.split("\n"):
+        out.push(cells.pad_cells(ln, width, align, " "))
+    return "\n".join(out)
+
+pub fn padding(text: str, top: i64 = 0, right: i64 = 0, bottom: i64 = 0, left: i64 = 0) -> str:
+    let lp = " ".repeat(left)
+    let rp = " ".repeat(right)
+    let out = []
+    let i = 0
+    while i < top:
+        out.push("")
+        i = i + 1
+    for ln in text.split("\n"):
+        out.push(lp + ln + rp)
+    i = 0
+    while i < bottom:
+        out.push("")
+        i = i + 1
+    return "\n".join(out)
+
+pub fn unified_diff(old_text: str, new_text: str, old_label: str = "before", new_label: str = "after", color_sys: str = "truecolor") -> str:
+    let a = old_text.split("\n")
+    let b = new_text.split("\n")
+    let out = [
+        style.style_text("--- " + old_label, "bold #fb7185", color_sys),
+        style.style_text("+++ " + new_label, "bold #34d399", color_sys),
+    ]
+    let i = 0
+    let j = 0
+    while i < len(a) or j < len(b):
+        if i < len(a) and j < len(b) and a[i] == b[j]:
+            out.push(style.style_text("  " + a[i], "#94a3b8", color_sys))
+            i = i + 1
+            j = j + 1
+        else:
+            let match_b = -1
+            let look = j + 1
+            while look < len(b) and look <= j + 4:
+                if i < len(a) and b[look] == a[i]:
+                    match_b = look
+                    break
+                look = look + 1
+            if match_b >= 0:
+                while j < match_b:
+                    out.push(style.style_text("+ " + b[j], "#34d399 on #052e16", color_sys))
+                    j = j + 1
+            else:
+                let match_a = -1
+                look = i + 1
+                while look < len(a) and look <= i + 4:
+                    if j < len(b) and a[look] == b[j]:
+                        match_a = look
+                        break
+                    look = look + 1
+                if match_a >= 0:
+                    while i < match_a:
+                        out.push(style.style_text("- " + a[i], "#fb7185 on #450a0a", color_sys))
+                        i = i + 1
+                else:
+                    if i < len(a):
+                        out.push(style.style_text("- " + a[i], "#fb7185 on #450a0a", color_sys))
+                        i = i + 1
+                    if j < len(b):
+                        out.push(style.style_text("+ " + b[j], "#34d399 on #052e16", color_sys))
+                        j = j + 1
+    return "\n".join(out)

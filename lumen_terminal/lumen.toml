@@ -1,0 +1,23 @@
+[package]
+name = "lumen_terminal"
+version = "0.1.0"
+description = "Professional pure-Lumen rich terminal formatting, ANSI truecolor styling, Rich markup, Unicode cell-width layout, tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners, HTML/SVG export, prompts, Windows kernel32 cffi raw console, and Textual-style double-buffered TUI primitives"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["terminal", "tui", "rich", "textual", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
+files = [
+    "src/lib.lm",
+    "src/color.lm",
+    "src/style.lm",
+    "src/cells.lm",
+    "src/box.lm",
+    "src/layout.lm",
+    "src/table.lm",
+    "src/widgets.lm",
+    "src/syntax.lm",
+    "src/markdown_term.lm",
+    "src/progress.lm",
+    "src/console.lm",
+    "src/tui.lm",
+]

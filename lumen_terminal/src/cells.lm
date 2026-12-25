@@ -1,0 +1,228 @@
+# Unicode UTF-8 decoding, wcwidth / East Asian Width, ANSI escape stripping,
+# and ANSI-preserving slice, pad, truncate, align, and word-wrap utilities
+# for lumen_terminal v0.1.0.
+
+import bytes
+
+pub fn utf8_decode_one(bs: list, pos: i64) -> map:
+    let b0 = bs[pos]
+    if b0 < 128:
+        return {"cp": b0, "len": 1}
+    if b0 >= 192 and b0 < 224 and pos + 1 < len(bs):
+        let cp = ((b0 & 31) << 6) | (bs[pos + 1] & 63)
+        return {"cp": cp, "len": 2}
+    if b0 >= 224 and b0 < 240 and pos + 2 < len(bs):
+        let cp = ((b0 & 15) << 12) | ((bs[pos + 1] & 63) << 6) | (bs[pos + 2] & 63)
+        return {"cp": cp, "len": 3}
+    if b0 >= 240 and b0 < 248 and pos + 3 < len(bs):
+        let cp = ((b0 & 7) << 18) | ((bs[pos + 1] & 63) << 12) | ((bs[pos + 2] & 63) << 6) | (bs[pos + 3] & 63)
+        return {"cp": cp, "len": 4}
+    return {"cp": 65533, "len": 1}
+
+pub fn cp_width(cp: i64) -> i64:
+    # Control chars
+    if cp == 0 or (cp > 0 and cp < 32) or (cp >= 127 and cp < 160):
+        return 0
+    # Zero-width joiner / variation selectors / combining marks
+    if cp == 8203 or cp == 8204 or cp == 8205 or cp == 65279:
+        return 0
+    if (cp >= 768 and cp <= 879) or (cp >= 65024 and cp <= 65039):
+        return 0
+    # Box drawing, arrows, braille, block elements, geometric shapes -> width 1
+    if cp >= 8592 and cp <= 10495:
+        return 1
+    # East Asian Wide / Fullwidth / CJK / Hangul / Emoji blocks
+    if (cp >= 4352 and cp <= 4447) or (cp >= 9001 and cp <= 9002):
+        return 2
+    if (cp >= 11904 and cp <= 40959) or (cp >= 44032 and cp <= 55203):
+        return 2
+    if (cp >= 63744 and cp <= 64255) or (cp >= 65040 and cp <= 65049):
+        return 2
+    if (cp >= 65072 and cp <= 65135) or (cp >= 65281 and cp <= 65376):
+        return 2
+    if (cp >= 65504 and cp <= 65510) or (cp >= 126976 and cp <= 131071):
+        return 2
+    if (cp >= 131072 and cp <= 262141):
+        return 2
+    return 1
+
+fn _is_esc_start(bs: list, i: i64) -> i64:
+    # Returns byte length of ANSI CSI or OSC sequence starting at i, or 0
+    if bs[i] != 27 or i + 1 >= len(bs):
+        return 0
+    let b1 = bs[i + 1]
+    if b1 == 91:
+        # CSI: ESC [ ... final byte 0x40..0x7E
+        let j = i + 2
+        while j < len(bs):
+            let bj = bs[j]
+            if bj >= 64 and bj <= 126:
+                return j - i + 1
+            j = j + 1
+        return len(bs) - i
+    if b1 == 93:
+        # OSC: ESC ] ... BEL (7) or ST (ESC \)
+        let j = i + 2
+        while j < len(bs):
+            if bs[j] == 7:
+                return j - i + 1
+            if bs[j] == 27 and j + 1 < len(bs) and bs[j + 1] == 92:
+                return j - i + 2
+            j = j + 1
+        return len(bs) - i
+    return 0
+
+pub fn strip_ansi(s: str) -> str:
+    let bs = bytes.from_str(s)
+    let out = []
+    let i = 0
+    let n = len(bs)
+    while i < n:
+        let el = _is_esc_start(bs, i)
+        if el > 0:
+            i = i + el
+            continue
+        out.push(bs[i])
+        i = i + 1
+    return bytes.to_str(out)
+
+pub fn has_ansi(s: str) -> bool:
+    let bs = bytes.from_str(s)
+    let i = 0
+    while i < len(bs):
+        if bs[i] == 27:
+            return true
+        i = i + 1
+    return false
+
+pub fn cell_len(s: str) -> i64:
+    let bs = bytes.from_str(s)
+    let w = 0
+    let i = 0
+    let n = len(bs)
+    while i < n:
+        let el = _is_esc_start(bs, i)
+        if el > 0:
+            i = i + el
+            continue
+        let dec = utf8_decode_one(bs, i)
+        w = w + cp_width(dec["cp"])
+        i = i + dec["len"]
+    return w
+
+pub fn tokenize_ansi(s: str) -> list:
+    # List of {"is_esc": bool, "text": str, "width": i64}
+    let bs = bytes.from_str(s)
+    let toks = []
+    let i = 0
+    let n = len(bs)
+    while i < n:
+        let el = _is_esc_start(bs, i)
+        if el > 0:
+            let eb = []
+            let k = i
+            while k < i + el:
+                eb.push(bs[k])
+                k = k + 1
+            toks.push({"is_esc": true, "text": bytes.to_str(eb), "width": 0})
+            i = i + el
+            continue
+        let dec = utf8_decode_one(bs, i)
+        let cb = []
+        let k = i
+        while k < i + dec["len"] and k < n:
+            cb.push(bs[k])
+            k = k + 1
+        toks.push({"is_esc": false, "text": bytes.to_str(cb), "width": cp_width(dec["cp"])})
+        i = i + dec["len"]
+    return toks
+
+pub fn truncate_cells(s: str, max_w: i64, ellipsis: str = "…") -> str:
+    if max_w <= 0:
+        return ""
+    if cell_len(s) <= max_w:
+        return s
+    let el_w = cell_len(ellipsis)
+    let target = max_w - el_w
+    if target < 0:
+        target = 0
+    let toks = tokenize_ansi(s)
+    let out = ""
+    let w = 0
+    let saw_esc = false
+    for tk in toks:
+        if tk["is_esc"]:
+            out = out + tk["text"]
+            saw_esc = true
+        else:
+            let cw = tk["width"]
+            if w + cw > target:
+                break
+            out = out + tk["text"]
+            w = w + cw
+    if saw_esc:
+        out = out + chr(27) + "[0m"
+    return out + ellipsis
+
+pub fn pad_cells(s: str, width: i64, align: str = "left", fill: str = " ") -> str:
+    let cur = cell_len(s)
+    if cur >= width:
+        return s
+    let need = width - cur
+    if align == "right":
+        return fill.repeat(need) + s
+    if align == "center":
+        let lp = int(need / 2)
+        let rp = need - lp
+        return fill.repeat(lp) + s + fill.repeat(rp)
+    return s + fill.repeat(need)
+
+pub fn fit_cells(s: str, width: i64, align: str = "left", ellipsis: str = "…") -> str:
+    let clipped = truncate_cells(s, width, ellipsis)
+    return pad_cells(clipped, width, align, " ")
+
+pub fn wrap_lines(s: str, max_w: i64) -> list:
+    if max_w <= 1:
+        return s.split("\n")
+    let out_lines = []
+    for raw_line in s.split("\n"):
+        if cell_len(raw_line) <= max_w:
+            out_lines.push(raw_line)
+            continue
+        let words = raw_line.split(" ")
+        let cur = ""
+        let cur_w = 0
+        for wd in words:
+            let ww = cell_len(wd)
+            if cur_w == 0:
+                if ww <= max_w:
+                    cur = wd
+                    cur_w = ww
+                else:
+                    # Hard-wrap oversized single token
+                    let toks = tokenize_ansi(wd)
+                    let chunk = ""
+                    let cw = 0
+                    for tk in toks:
+                        if tk["is_esc"]:
+                            chunk = chunk + tk["text"]
+                        else:
+                            if cw + tk["width"] > max_w and cw > 0:
+                                out_lines.push(chunk)
+                                chunk = tk["text"]
+                                cw = tk["width"]
+                            else:
+                                chunk = chunk + tk["text"]
+                                cw = cw + tk["width"]
+                    cur = chunk
+                    cur_w = cw
+            else:
+                if cur_w + 1 + ww <= max_w:
+                    cur = cur + " " + wd
+                    cur_w = cur_w + 1 + ww
+                else:
+                    out_lines.push(cur)
+                    cur = wd
+                    cur_w = ww
+        out_lines.push(cur)
+    return out_lines

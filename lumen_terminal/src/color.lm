@@ -1,0 +1,406 @@
+# Color system, truecolor/256/16 conversion, named CSS/ANSI palette,
+# WCAG contrast math, gradients, and terminal color-depth detection
+# for lumen_terminal v0.1.0 (modeled after Rich / Textual, MIT).
+
+import math
+import os
+import io
+
+pub fn rgb(r: i64, g: i64, b: i64) -> map:
+    return {"kind": "rgb", "r": _clamp_u8(r), "g": _clamp_u8(g), "b": _clamp_u8(b), "code": -1}
+
+pub fn color_ansi(code: i64) -> map:
+    if code < 0 or code > 255:
+        raise "lumen_terminal: ANSI color code must be in 0..255, got " + str(code)
+    let r = ansi_to_rgb(code)
+    return {"kind": "ansi256", "r": r["r"], "g": r["g"], "b": r["b"], "code": code}
+
+fn _clamp_u8(v: i64) -> i64:
+    if v < 0:
+        return 0
+    if v > 255:
+        return 255
+    return v
+
+fn _hex_digit(ch: str) -> i64:
+    let c = ord(ch)
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 65 and c <= 70:
+        return c - 55
+    if c >= 97 and c <= 102:
+        return c - 87
+    return -1
+
+fn _hex_pair(s: str, off: i64) -> i64:
+    let hi = _hex_digit(s[off])
+    let lo = _hex_digit(s[off + 1])
+    if hi < 0 or lo < 0:
+        raise "lumen_terminal: invalid hex color '#" + s + "'"
+    return hi * 16 + lo
+
+pub fn parse_color(raw: str) -> map:
+    let s = raw.trim().lower()
+    if s == "" or s == "default" or s == "none":
+        return {"kind": "default", "r": 0, "g": 0, "b": 0, "code": -1}
+    if s.starts_with("#"):
+        let h = s[1:len(s)]
+        if len(h) == 3:
+            let r = _hex_digit(h[0])
+            let g = _hex_digit(h[1])
+            let b = _hex_digit(h[2])
+            if r < 0 or g < 0 or b < 0:
+                raise "lumen_terminal: invalid hex color '" + raw + "'"
+            return rgb(r * 17, g * 17, b * 17)
+        if len(h) == 6:
+            return rgb(_hex_pair(h, 0), _hex_pair(h, 2), _hex_pair(h, 4))
+        raise "lumen_terminal: hex color must be #RGB or #RRGGBB, got '" + raw + "'"
+    if s.starts_with("rgb(") and s.ends_with(")"):
+        let inner = s[4:len(s) - 1]
+        let parts = inner.split(",")
+        if len(parts) != 3:
+            raise "lumen_terminal: rgb() expects 3 components, got '" + raw + "'"
+        return rgb(_parse_int_strict(parts[0].trim()), _parse_int_strict(parts[1].trim()), _parse_int_strict(parts[2].trim()))
+    if s.starts_with("color(") and s.ends_with(")"):
+        return color_ansi(_parse_int_strict(s[6:len(s) - 1].trim()))
+    # Check standard named colors (ANSI + curated CSS/Rich palette)
+    let named = _named_hex(s)
+    if named != "":
+        return parse_color(named)
+    let ansi_id = _named_ansi16(s)
+    if ansi_id >= 0:
+        return color_ansi(ansi_id)
+    raise "lumen_terminal: unknown color '" + raw + "'"
+
+pub fn parse_color_opt(raw: str):
+    if raw.trim() == "":
+        return nil
+    return parse_color(raw)
+
+fn _parse_int_strict(s: str) -> i64:
+    if len(s) == 0:
+        raise "lumen_terminal: empty integer"
+    let i = 0
+    let neg = false
+    if s[0] == "-":
+        neg = true
+        i = 1
+    let acc = 0
+    while i < len(s):
+        let ch = ord(s[i])
+        if ch < 48 or ch > 57:
+            raise "lumen_terminal: invalid integer '" + s + "'"
+        acc = acc * 10 + (ch - 48)
+        i = i + 1
+    if neg:
+        return -acc
+    return acc
+
+fn _named_ansi16(name: str) -> i64:
+    if name == "black":
+        return 0
+    if name == "red":
+        return 1
+    if name == "green":
+        return 2
+    if name == "yellow":
+        return 3
+    if name == "blue":
+        return 4
+    if name == "magenta":
+        return 5
+    if name == "cyan":
+        return 6
+    if name == "white":
+        return 7
+    if name == "bright_black" or name == "grey" or name == "gray":
+        return 8
+    if name == "bright_red":
+        return 9
+    if name == "bright_green":
+        return 10
+    if name == "bright_yellow":
+        return 11
+    if name == "bright_blue":
+        return 12
+    if name == "bright_magenta":
+        return 13
+    if name == "bright_cyan":
+        return 14
+    if name == "bright_white":
+        return 15
+    return -1
+
+fn _named_hex(name: str) -> str:
+    if name == "slate":
+        return "#64748b"
+    if name == "zinc":
+        return "#71717a"
+    if name == "muted":
+        return "#94a3b8"
+    if name == "silver":
+        return "#cbd5e1"
+    if name == "charcoal":
+        return "#1e293b"
+    if name == "obsidian":
+        return "#0f172a"
+    if name == "orange":
+        return "#fb923c"
+    if name == "amber":
+        return "#fbbf24"
+    if name == "gold":
+        return "#facc15"
+    if name == "lime":
+        return "#84cc16"
+    if name == "emerald":
+        return "#10b981"
+    if name == "teal":
+        return "#14b8a6"
+    if name == "sky":
+        return "#38bdf8"
+    if name == "indigo":
+        return "#818cf8"
+    if name == "violet":
+        return "#a78bfa"
+    if name == "purple":
+        return "#c084fc"
+    if name == "pink":
+        return "#f472b6"
+    if name == "rose":
+        return "#fb7185"
+    if name == "coral":
+        return "#ff7f50"
+    if name == "crimson":
+        return "#dc143c"
+    if name == "salmon":
+        return "#fa8072"
+    if name == "mint":
+        return "#34d399"
+    if name == "aqua":
+        return "#00ffff"
+    if name == "turquoise":
+        return "#40e0d0"
+    if name == "navy":
+        return "#000080"
+    if name == "maroon":
+        return "#800000"
+    if name == "olive":
+        return "#808000"
+    if name == "plum":
+        return "#dda0dd"
+    if name == "orchid":
+        return "#da70d6"
+    if name == "peach":
+        return "#fab387"
+    if name == "lavender":
+        return "#b4befe"
+    if name == "ice":
+        return "#e0f2fe"
+    if name == "cream":
+        return "#fef3c7"
+    return ""
+
+# --- xterm-256 & ANSI-16 tables / quantization (Rich algorithm) ---
+
+fn _cube_val(i: i64) -> i64:
+    if i == 0:
+        return 0
+    return 55 + i * 40
+
+pub fn ansi_to_rgb(code: i64) -> map:
+    let std16 = [
+        [12, 12, 12], [197, 15, 31], [19, 161, 14], [193, 156, 0],
+        [0, 55, 218], [136, 23, 152], [58, 150, 221], [204, 204, 204],
+        [118, 118, 118], [231, 72, 86], [22, 198, 12], [249, 241, 165],
+        [59, 120, 255], [180, 0, 158], [97, 214, 214], [242, 242, 242],
+    ]
+    if code >= 0 and code < 16:
+        let c = std16[code]
+        return {"r": c[0], "g": c[1], "b": c[2]}
+    if code >= 16 and code < 232:
+        let idx = code - 16
+        let r = _cube_val(int(idx / 36))
+        let g = _cube_val(int((idx % 36) / 6))
+        let b = _cube_val(idx % 6)
+        return {"r": r, "g": g, "b": b}
+    let gray = 8 + (code - 232) * 10
+    return {"r": gray, "g": gray, "b": gray}
+
+fn _nearest_cube(v: i64) -> i64:
+    if v < 48:
+        return 0
+    if v < 115:
+        return 1
+    return int((v - 35) / 40)
+
+fn _dist_sq(r1: i64, g1: i64, b1: i64, r2: i64, g2: i64, b2: i64) -> i64:
+    let dr = r1 - r2
+    let dg = g1 - g2
+    let db = b1 - b2
+    return dr * dr * 2 + dg * dg * 4 + db * db * 3
+
+pub fn rgb_to_256(r: i64, g: i64, b: i64) -> i64:
+    let ri = _nearest_cube(r)
+    let gi = _nearest_cube(g)
+    let bi = _nearest_cube(b)
+    let cube_idx = 16 + 36 * ri + 6 * gi + bi
+    let cr = _cube_val(ri)
+    let cg = _cube_val(gi)
+    let cb = _cube_val(bi)
+    let cube_d = _dist_sq(r, g, b, cr, cg, cb)
+    let avg = int((r + g + b) / 3)
+    let g_idx = 0
+    if avg > 238:
+        g_idx = 23
+    else:
+        if avg > 8:
+            g_idx = int((avg - 3) / 10)
+    let gv = 8 + g_idx * 10
+    let gray_d = _dist_sq(r, g, b, gv, gv, gv)
+    if gray_d < cube_d:
+        return 232 + g_idx
+    return cube_idx
+
+pub fn rgb_to_16(r: i64, g: i64, b: i64) -> i64:
+    let best = 0
+    let best_d = 999999999
+    let i = 0
+    while i < 16:
+        let c = ansi_to_rgb(i)
+        let d = _dist_sq(r, g, b, c["r"], c["g"], c["b"])
+        if d < best_d:
+            best_d = d
+            best = i
+        i = i + 1
+    return best
+
+pub fn color_to_hex(c: map) -> str:
+    let digits = "0123456789abcdef"
+    let r = c["r"]
+    let g = c["g"]
+    let b = c["b"]
+    return "#" + digits[int(r / 16)] + digits[r % 16] + digits[int(g / 16)] + digits[g % 16] + digits[int(b / 16)] + digits[b % 16]
+
+pub fn color_to_sgr(c: map, is_bg: bool, color_sys: str) -> str:
+    if c["kind"] == "default" or color_sys == "none":
+        return ""
+    if c["kind"] == "ansi256" and color_sys != "standard":
+        let code = c["code"]
+        if code < 8:
+            if is_bg:
+                return str(40 + code)
+            return str(30 + code)
+        if code < 16:
+            if is_bg:
+                return str(100 + code - 8)
+            return str(90 + code - 8)
+        if is_bg:
+            return "48;5;" + str(code)
+        return "38;5;" + str(code)
+    let r = c["r"]
+    let g = c["g"]
+    let b = c["b"]
+    if color_sys == "truecolor":
+        if is_bg:
+            return "48;2;" + str(r) + ";" + str(g) + ";" + str(b)
+        return "38;2;" + str(r) + ";" + str(g) + ";" + str(b)
+    if color_sys == "256":
+        let code = rgb_to_256(r, g, b)
+        if is_bg:
+            return "48;5;" + str(code)
+        return "38;5;" + str(code)
+    let code = rgb_to_16(r, g, b)
+    if code < 8:
+        if is_bg:
+            return str(40 + code)
+        return str(30 + code)
+    if is_bg:
+        return str(100 + code - 8)
+    return str(90 + code - 8)
+
+# --- Gradients, Blending & WCAG Contrast ---
+
+pub fn color_lerp(a: map, b: map, t_in: f64) -> map:
+    let t = t_in
+    if t < 0.0:
+        t = 0.0
+    if t > 1.0:
+        t = 1.0
+    let r = int(float(a["r"]) + t * float(b["r"] - a["r"]) + 0.5)
+    let g = int(float(a["g"]) + t * float(b["g"] - a["g"]) + 0.5)
+    let bl = int(float(a["b"]) + t * float(b["b"] - a["b"]) + 0.5)
+    return rgb(r, g, bl)
+
+pub fn sample_gradient(stops: list, t_in: f64) -> map:
+    if len(stops) == 0:
+        return rgb(255, 255, 255)
+    if len(stops) == 1:
+        return stops[0]
+    let t = t_in
+    if t <= 0.0:
+        return stops[0]
+    if t >= 1.0:
+        return stops[len(stops) - 1]
+    let segs = float(len(stops) - 1)
+    let scaled = t * segs
+    let idx = int(math.floor(scaled))
+    if idx >= len(stops) - 1:
+        idx = len(stops) - 2
+    return color_lerp(stops[idx], stops[idx + 1], scaled - float(idx))
+
+fn _rel_lum_chan(v: i64) -> f64:
+    let s = float(v) / 255.0
+    if s <= 0.03928:
+        return s / 12.92
+    return math.pow((s + 0.055) / 1.055, 2.4)
+
+pub fn relative_luminance(c: map) -> f64:
+    return 0.2126 * _rel_lum_chan(c["r"]) + 0.7152 * _rel_lum_chan(c["g"]) + 0.0722 * _rel_lum_chan(c["b"])
+
+pub fn contrast_ratio(a: map, b: map) -> f64:
+    let la = relative_luminance(a)
+    let lb = relative_luminance(b)
+    if la < lb:
+        let tmp = la
+        la = lb
+        lb = tmp
+    return (la + 0.05) / (lb + 0.05)
+
+pub fn auto_fg_for_bg(bg: map) -> map:
+    if relative_luminance(bg) > 0.35:
+        return rgb(15, 23, 42)
+    return rgb(248, 250, 252)
+
+pub fn detect_color_system() -> str:
+    let no_col = os.getenv("NO_COLOR")
+    if no_col != nil and no_col != "":
+        return "none"
+    let force_col = os.getenv("FORCE_COLOR")
+    if force_col != nil and force_col != "":
+        if force_col == "0":
+            return "none"
+        if force_col == "1":
+            return "standard"
+        if force_col == "2":
+            return "256"
+        return "truecolor"
+    let cterm = os.getenv("COLORTERM")
+    if cterm != nil:
+        let cl = cterm.lower()
+        if cl == "truecolor" or cl == "24bit":
+            return "truecolor"
+    let wt = os.getenv("WT_SESSION")
+    if wt != nil and wt != "":
+        return "truecolor"
+    let term = os.getenv("TERM")
+    if term != nil:
+        let tl = term.lower()
+        if tl == "dumb":
+            return "none"
+        if tl.contains("256color"):
+            return "256"
+    if io.isatty(1):
+        if os.platform() == "windows":
+            return "truecolor"
+        return "256"
+    return "none"

@@ -1,0 +1,456 @@
+# Rich text styles, SGR/OSC-8 rendering, Rich markup parser (`[bold cyan]...[/]`),
+# and curated designer themes (Tokyo Night, Catppuccin Mocha, Dracula, Nord, Gruvbox)
+# for lumen_terminal v0.1.0.
+
+import .color
+
+pub fn esc() -> str:
+    return chr(27)
+
+pub fn style_null() -> map:
+    return {
+        "kind": "style",
+        "fg": nil,
+        "bg": nil,
+        "bold": false,
+        "dim": false,
+        "italic": false,
+        "underline": false,
+        "double_underline": false,
+        "blink": false,
+        "reverse": false,
+        "conceal": false,
+        "strike": false,
+        "overline": false,
+        "link": "",
+    }
+
+pub fn style_is_empty(st: map) -> bool:
+    if st["fg"] != nil or st["bg"] != nil or st["link"] != "":
+        return false
+    if st["bold"] or st["dim"] or st["italic"] or st["underline"] or st["double_underline"]:
+        return false
+    if st["blink"] or st["reverse"] or st["conceal"] or st["strike"] or st["overline"]:
+        return false
+    return true
+
+pub fn parse_style(spec: str) -> map:
+    let st = style_null()
+    let trimmed = spec.trim()
+    if trimmed == "" or trimmed == "none":
+        return st
+    let toks = trimmed.split(" ")
+    let i = 0
+    while i < len(toks):
+        let tok = toks[i].trim()
+        if tok == "":
+            i = i + 1
+            continue
+        let low = tok.lower()
+        if low == "on":
+            if i + 1 < len(toks):
+                st["bg"] = color.parse_color(toks[i + 1])
+                i = i + 2
+                continue
+            raise "lumen_terminal: 'on' in style requires a background color"
+        if low == "link":
+            if i + 1 < len(toks):
+                st["link"] = toks[i + 1]
+                i = i + 2
+                continue
+            raise "lumen_terminal: 'link' in style requires a URL"
+        if low == "bold" or low == "b":
+            st["bold"] = true
+        else:
+            if low == "dim" or low == "d":
+                st["dim"] = true
+            else:
+                if low == "italic" or low == "i":
+                    st["italic"] = true
+                else:
+                    if low == "underline" or low == "u":
+                        st["underline"] = true
+                    else:
+                        if low == "uu" or low == "double_underline":
+                            st["double_underline"] = true
+                        else:
+                            if low == "blink":
+                                st["blink"] = true
+                            else:
+                                if low == "reverse" or low == "r":
+                                    st["reverse"] = true
+                                else:
+                                    if low == "conceal":
+                                        st["conceal"] = true
+                                    else:
+                                        if low == "strike" or low == "s":
+                                            st["strike"] = true
+                                        else:
+                                            if low == "overline" or low == "o":
+                                                st["overline"] = true
+                                            else:
+                                                if low.starts_with("link="):
+                                                    st["link"] = tok[5:len(tok)]
+                                                else:
+                                                    st["fg"] = color.parse_color(tok)
+        i = i + 1
+    return st
+
+pub fn style_merge(base: map, over: map) -> map:
+    let fg = base["fg"]
+    if over["fg"] != nil:
+        fg = over["fg"]
+    let bg = base["bg"]
+    if over["bg"] != nil:
+        bg = over["bg"]
+    let lnk = base["link"]
+    if over["link"] != "":
+        lnk = over["link"]
+    return {
+        "kind": "style",
+        "fg": fg,
+        "bg": bg,
+        "bold": base["bold"] or over["bold"],
+        "dim": base["dim"] or over["dim"],
+        "italic": base["italic"] or over["italic"],
+        "underline": base["underline"] or over["underline"],
+        "double_underline": base["double_underline"] or over["double_underline"],
+        "blink": base["blink"] or over["blink"],
+        "reverse": base["reverse"] or over["reverse"],
+        "conceal": base["conceal"] or over["conceal"],
+        "strike": base["strike"] or over["strike"],
+        "overline": base["overline"] or over["overline"],
+        "link": lnk,
+    }
+
+pub fn style_to_sgr_codes(st: map, color_sys: str) -> str:
+    if color_sys == "none":
+        return ""
+    let codes = []
+    if st["bold"]:
+        codes.push("1")
+    if st["dim"]:
+        codes.push("2")
+    if st["italic"]:
+        codes.push("3")
+    if st["underline"]:
+        codes.push("4")
+    if st["blink"]:
+        codes.push("5")
+    if st["reverse"]:
+        codes.push("7")
+    if st["conceal"]:
+        codes.push("8")
+    if st["strike"]:
+        codes.push("9")
+    if st["double_underline"]:
+        codes.push("21")
+    if st["overline"]:
+        codes.push("53")
+    if st["fg"] != nil:
+        let fs = color.color_to_sgr(st["fg"], false, color_sys)
+        if fs != "":
+            codes.push(fs)
+    if st["bg"] != nil:
+        let bs = color.color_to_sgr(st["bg"], true, color_sys)
+        if bs != "":
+            codes.push(bs)
+    return ";".join(codes)
+
+pub fn render_styled(text: str, st: map, color_sys: str = "truecolor") -> str:
+    if len(text) == 0 or color_sys == "none" or style_is_empty(st):
+        return text
+    let e = esc()
+    let sgr = style_to_sgr_codes(st, color_sys)
+    let out = text
+    if sgr != "":
+        out = e + "[" + sgr + "m" + out + e + "[0m"
+    if st["link"] != "":
+        out = e + "]8;;" + st["link"] + e + "\\" + out + e + "]8;;" + e + "\\"
+    return out
+
+pub fn style_text(text: str, spec: str, color_sys: str = "truecolor") -> str:
+    return render_styled(text, parse_style(spec), color_sys)
+
+# --- Gradient Text ---
+
+pub fn gradient_text(text: str, hex_stops: list, bold: bool = false, color_sys: str = "truecolor") -> str:
+    if color_sys == "none" or len(text) == 0 or len(hex_stops) == 0:
+        return text
+    let stops = []
+    for hs in hex_stops:
+        stops.push(color.parse_color(hs))
+    let chars = _utf8_chars(text)
+    let n = len(chars)
+    if n == 0:
+        return text
+    let out = ""
+    let i = 0
+    while i < n:
+        let ch = chars[i]
+        if ch == "\n" or ch == "\r":
+            out = out + ch
+        else:
+            let t = 0.0
+            if n > 1:
+                t = float(i) / float(n - 1)
+            let c = color.sample_gradient(stops, t)
+            let st = style_null()
+            st["fg"] = c
+            st["bold"] = bold
+            out = out + render_styled(ch, st, color_sys)
+        i = i + 1
+    return out
+
+fn _utf8_chars(s: str) -> list:
+    let out = []
+    let i = 0
+    let n = len(s)
+    while i < n:
+        let b = ord(s[i])
+        let w = 1
+        if b >= 240:
+            w = 4
+        else:
+            if b >= 224:
+                w = 3
+            else:
+                if b >= 192:
+                    w = 2
+        if i + w > n:
+            w = n - i
+        out.push(s[i:i + w])
+        i = i + w
+    return out
+
+# --- Rich Markup Parser (`[bold #7aa2f7]Hello [italic]World[/][/]`) ---
+
+pub fn parse_markup(raw: str, theme: map = {}) -> list:
+    # Returns list of {"text": str, "style": Style} spans
+    let spans = []
+    let stack = [style_null()]
+    let buf = ""
+    let i = 0
+    let n = len(raw)
+    while i < n:
+        let ch = raw[i]
+        if ch == "\\" and i + 1 < n and raw[i + 1] == "[":
+            buf = buf + "["
+            i = i + 2
+            continue
+        if ch == "[":
+            let close = raw.find("]", i + 1)
+            if close < 0:
+                buf = buf + ch
+                i = i + 1
+                continue
+            let tag = raw[i + 1:close].trim()
+            if tag == "":
+                buf = buf + "[]"
+                i = close + 1
+                continue
+            if len(buf) > 0:
+                spans.push({"text": buf, "style": stack[len(stack) - 1]})
+                buf = ""
+            if tag == "/":
+                if len(stack) > 1:
+                    stack.pop()
+            else:
+                if tag.starts_with("/"):
+                    if len(stack) > 1:
+                        stack.pop()
+                else:
+                    let spec = tag
+                    if theme.has(tag):
+                        spec = theme[tag]
+                    let over = _try_parse_markup_tag(spec)
+                    if over["ok"]:
+                        stack.push(style_merge(stack[len(stack) - 1], over["style"]))
+                    else:
+                        buf = buf + "[" + tag + "]"
+            i = close + 1
+            continue
+        buf = buf + ch
+        i = i + 1
+    if len(buf) > 0:
+        spans.push({"text": buf, "style": stack[len(stack) - 1]})
+    return spans
+
+fn _try_parse_markup_tag(spec: str) -> map:
+    try:
+        return {"ok": true, "style": parse_style(spec)}
+    catch _:
+        return {"ok": false, "style": style_null()}
+
+pub fn render_markup(raw: str, color_sys: str = "truecolor", theme: map = {}) -> str:
+    let spans = parse_markup(raw, theme)
+    let out = ""
+    for sp in spans:
+        out = out + render_styled(sp["text"], sp["style"], color_sys)
+    return out
+
+pub fn strip_markup(raw: str) -> str:
+    let spans = parse_markup(raw, {})
+    let out = ""
+    for sp in spans:
+        out = out + sp["text"]
+    return out
+
+# --- Designer Themes ---
+
+pub fn theme_tokyo_night() -> map:
+    return {
+        "name": "tokyo_night",
+        "bg": "#1a1b26",
+        "surface": "#24283b",
+        "fg": "#c0caf5",
+        "muted": "#565f89",
+        "accent": "#7aa2f7",
+        "accent2": "#bb9af7",
+        "border": "#3b4261",
+        "title": "bold #7aa2f7",
+        "subtitle": "italic #7dcfff",
+        "header": "bold #c0caf5 on #24283b",
+        "info": "bold #7dcfff",
+        "success": "bold #9ece6a",
+        "warning": "bold #e0af68",
+        "error": "bold #f7768e",
+        "tip": "bold #bb9af7",
+        "row_alt": "on #1f2335",
+        "syn_kw": "bold #bb9af7",
+        "syn_type": "#2ac3de",
+        "syn_fn": "#7aa2f7",
+        "syn_str": "#9ece6a",
+        "syn_num": "#ff9e64",
+        "syn_comment": "italic #565f89",
+        "syn_op": "#89ddff",
+        "syn_dec": "#e0af68",
+    }
+
+pub fn theme_catppuccin() -> map:
+    return {
+        "name": "catppuccin_mocha",
+        "bg": "#1e1e2e",
+        "surface": "#313244",
+        "fg": "#cdd6f4",
+        "muted": "#6c7086",
+        "accent": "#89b4fa",
+        "accent2": "#cba6f7",
+        "border": "#45475a",
+        "title": "bold #cba6f7",
+        "subtitle": "italic #89dceb",
+        "header": "bold #cdd6f4 on #313244",
+        "info": "bold #89dceb",
+        "success": "bold #a6e3a1",
+        "warning": "bold #f9e2af",
+        "error": "bold #f38ba8",
+        "tip": "bold #f5c2e7",
+        "row_alt": "on #24273a",
+        "syn_kw": "bold #cba6f7",
+        "syn_type": "#f9e2af",
+        "syn_fn": "#89b4fa",
+        "syn_str": "#a6e3a1",
+        "syn_num": "#fab387",
+        "syn_comment": "italic #6c7086",
+        "syn_op": "#94e2d5",
+        "syn_dec": "#f5c2e7",
+    }
+
+pub fn theme_dracula() -> map:
+    return {
+        "name": "dracula",
+        "bg": "#282a36",
+        "surface": "#44475a",
+        "fg": "#f8f8f2",
+        "muted": "#6272a4",
+        "accent": "#bd93f9",
+        "accent2": "#ff79c6",
+        "border": "#6272a4",
+        "title": "bold #ff79c6",
+        "subtitle": "italic #8be9fd",
+        "header": "bold #f8f8f2 on #44475a",
+        "info": "bold #8be9fd",
+        "success": "bold #50fa7b",
+        "warning": "bold #f1fa8c",
+        "error": "bold #ff5555",
+        "tip": "bold #bd93f9",
+        "row_alt": "on #2d303e",
+        "syn_kw": "bold #ff79c6",
+        "syn_type": "#8be9fd",
+        "syn_fn": "#50fa7b",
+        "syn_str": "#f1fa8c",
+        "syn_num": "#bd93f9",
+        "syn_comment": "italic #6272a4",
+        "syn_op": "#ff79c6",
+        "syn_dec": "#ffb86c",
+    }
+
+pub fn theme_nord() -> map:
+    return {
+        "name": "nord",
+        "bg": "#2e3440",
+        "surface": "#3b4252",
+        "fg": "#eceff4",
+        "muted": "#616e88",
+        "accent": "#88c0d0",
+        "accent2": "#81a1c1",
+        "border": "#4c566a",
+        "title": "bold #88c0d0",
+        "subtitle": "italic #8fbcbb",
+        "header": "bold #eceff4 on #3b4252",
+        "info": "bold #81a1c1",
+        "success": "bold #a3be8c",
+        "warning": "bold #ebcb8b",
+        "error": "bold #bf616a",
+        "tip": "bold #b48ead",
+        "row_alt": "on #333a47",
+        "syn_kw": "bold #81a1c1",
+        "syn_type": "#8fbcbb",
+        "syn_fn": "#88c0d0",
+        "syn_str": "#a3be8c",
+        "syn_num": "#b48ead",
+        "syn_comment": "italic #616e88",
+        "syn_op": "#81a1c1",
+        "syn_dec": "#d08770",
+    }
+
+pub fn theme_gruvbox() -> map:
+    return {
+        "name": "gruvbox",
+        "bg": "#282828",
+        "surface": "#3c3836",
+        "fg": "#ebdbb2",
+        "muted": "#928374",
+        "accent": "#fe8019",
+        "accent2": "#fabd2f",
+        "border": "#504945",
+        "title": "bold #fabd2f",
+        "subtitle": "italic #83a598",
+        "header": "bold #ebdbb2 on #3c3836",
+        "info": "bold #83a598",
+        "success": "bold #b8bb26",
+        "warning": "bold #fabd2f",
+        "error": "bold #fb4934",
+        "tip": "bold #d3869b",
+        "row_alt": "on #32302f",
+        "syn_kw": "bold #fb4934",
+        "syn_type": "#fabd2f",
+        "syn_fn": "#b8bb26",
+        "syn_str": "#b8bb26",
+        "syn_num": "#d3869b",
+        "syn_comment": "italic #928374",
+        "syn_op": "#fe8019",
+        "syn_dec": "#8ec07c",
+    }
+
+pub fn theme_get(name: str) -> map:
+    let n = name.trim().lower()
+    if n == "catppuccin" or n == "catppuccin_mocha":
+        return theme_catppuccin()
+    if n == "dracula":
+        return theme_dracula()
+    if n == "nord":
+        return theme_nord()
+    if n == "gruvbox":
+        return theme_gruvbox()
+    return theme_tokyo_night()

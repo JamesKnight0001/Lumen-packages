@@ -1,0 +1,144 @@
+# Lumen Terminal v0.1.0 — Rich/Textual-caliber terminal styling, layout,
+# tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners,
+# HTML/SVG screenshot export, prompts, Windows kernel32 cffi raw console,
+# and double-buffered TUI primitives (zero external dependencies).
+
+import .color
+import .style
+import .cells
+import .box
+import .layout
+import .table
+import .widgets
+import .syntax
+import .markdown_term
+import .progress
+import .console
+import .tui
+
+# --- Color & Themes ---
+pub fn rgb(r: i64, g: i64, b: i64) -> map = color.rgb(r, g, b)
+pub fn color_ansi(code: i64) -> map = color.color_ansi(code)
+pub fn parse_color(raw: str) -> map = color.parse_color(raw)
+pub fn rgb_to_256(r: i64, g: i64, b: i64) -> i64 = color.rgb_to_256(r, g, b)
+pub fn rgb_to_16(r: i64, g: i64, b: i64) -> i64 = color.rgb_to_16(r, g, b)
+pub fn color_to_hex(c: map) -> str = color.color_to_hex(c)
+pub fn color_lerp(a: map, b: map, t: f64) -> map = color.color_lerp(a, b, t)
+pub fn sample_gradient(stops: list, t: f64) -> map = color.sample_gradient(stops, t)
+pub fn contrast_ratio(a: map, b: map) -> f64 = color.contrast_ratio(a, b)
+pub fn auto_fg_for_bg(bg: map) -> map = color.auto_fg_for_bg(bg)
+pub fn detect_color_system() -> str = color.detect_color_system()
+
+# --- Styles, Markup & Gradient Text ---
+pub fn style_null() -> map = style.style_null()
+pub fn parse_style(spec: str) -> map = style.parse_style(spec)
+pub fn style_merge(base: map, over: map) -> map = style.style_merge(base, over)
+pub fn render_styled(text: str, st: map, color_sys: str = "truecolor") -> str = style.render_styled(text, st, color_sys)
+pub fn style_text(text: str, spec: str, color_sys: str = "truecolor") -> str = style.style_text(text, spec, color_sys)
+pub fn gradient_text(text: str, hex_stops: list, bold: bool = false, color_sys: str = "truecolor") -> str = style.gradient_text(text, hex_stops, bold, color_sys)
+pub fn parse_markup(raw: str, theme: map = {}) -> list = style.parse_markup(raw, theme)
+pub fn render_markup(raw: str, color_sys: str = "truecolor", theme: map = {}) -> str = style.render_markup(raw, color_sys, theme)
+pub fn strip_markup(raw: str) -> str = style.strip_markup(raw)
+pub fn theme_get(name: str) -> map = style.theme_get(name)
+pub fn theme_tokyo_night() -> map = style.theme_tokyo_night()
+pub fn theme_catppuccin() -> map = style.theme_catppuccin()
+pub fn theme_dracula() -> map = style.theme_dracula()
+pub fn theme_nord() -> map = style.theme_nord()
+pub fn theme_gruvbox() -> map = style.theme_gruvbox()
+
+# --- Unicode Cells & ANSI Text Surgery ---
+pub fn cp_width(cp: i64) -> i64 = cells.cp_width(cp)
+pub fn strip_ansi(s: str) -> str = cells.strip_ansi(s)
+pub fn has_ansi(s: str) -> bool = cells.has_ansi(s)
+pub fn cell_len(s: str) -> i64 = cells.cell_len(s)
+pub fn truncate_cells(s: str, max_w: i64, ellipsis: str = "…") -> str = cells.truncate_cells(s, max_w, ellipsis)
+pub fn pad_cells(s: str, width: i64, align: str = "left", fill: str = " ") -> str = cells.pad_cells(s, width, align, fill)
+pub fn fit_cells(s: str, width: i64, align: str = "left", ellipsis: str = "…") -> str = cells.fit_cells(s, width, align, ellipsis)
+pub fn wrap_lines(s: str, max_w: i64) -> list = cells.wrap_lines(s, max_w)
+
+# --- Boxes & Layout ---
+pub fn box_get(name: str) -> map = box.box_get(name)
+pub fn rule(title: str = "", align: str = "center", ch: str = "─", style_spec: str = "#3b4261", width: i64 = 72, color_sys: str = "truecolor") -> str = layout.rule(title, align, ch, style_spec, width, color_sys)
+pub fn panel(content: str, title: str = "", subtitle: str = "", box_name: str = "rounded", border_spec: str = "#7aa2f7", title_spec: str = "bold #c0caf5", width: i64 = 0, pad_v: i64 = 0, pad_h: i64 = 2, expand: bool = false, title_align: str = "left", color_sys: str = "truecolor") -> str = layout.panel(content, title, subtitle, box_name, border_spec, title_spec, width, pad_v, pad_h, expand, title_align, color_sys)
+pub fn badge(label: str, fg: str = "#0f172a", bg: str = "#7aa2f7", color_sys: str = "truecolor") -> str = layout.badge(label, fg, bg, color_sys)
+pub fn callout(kind: str, title: str, body: str, width: i64 = 72, color_sys: str = "truecolor") -> str = layout.callout(kind, title, body, width, color_sys)
+pub fn gradient_banner(title: str, subtitle: str = "", stops: list = ["#38bdf8", "#818cf8", "#f472b6"], width: i64 = 66, color_sys: str = "truecolor") -> str = layout.gradient_banner(title, subtitle, stops, width, color_sys)
+pub fn side_by_side(blocks: list, gap: i64 = 3) -> str = layout.side_by_side(blocks, gap)
+pub fn columns(items: list, max_width: i64 = 80, gap: i64 = 2) -> str = layout.columns(items, max_width, gap)
+pub fn align_text(text: str, align: str = "left", width: i64 = 80) -> str = layout.align_text(text, align, width)
+pub fn padding(text: str, top: i64 = 0, right: i64 = 0, bottom: i64 = 0, left: i64 = 0) -> str = layout.padding(text, top, right, bottom, left)
+pub fn unified_diff(old_t: str, new_t: str, old_lbl: str = "before", new_lbl: str = "after", color_sys: str = "truecolor") -> str = layout.unified_diff(old_t, new_t, old_lbl, new_lbl, color_sys)
+
+# --- Tables ---
+pub fn table_new(title: str = "", caption: str = "", box_name: str = "rounded", show_header: bool = true, show_footer: bool = false, show_lines: bool = false, border_spec: str = "#3b4261", header_spec: str = "bold #7aa2f7", title_spec: str = "bold italic #c0caf5", row_styles: list = [], max_width: i64 = 0, pad_h: i64 = 1) -> map = table.table_new(title, caption, box_name, show_header, show_footer, show_lines, border_spec, header_spec, title_spec, row_styles, max_width, pad_h)
+pub fn table_add_column(tbl: map, header: str, justify: str = "left", style_spec: str = "", footer: str = "", min_width: i64 = 0, max_width: i64 = 0, no_wrap: bool = false) = table.table_add_column(tbl, header, justify, style_spec, footer, min_width, max_width, no_wrap)
+pub fn table_add_row(tbl: map, cells_list: list, row_style: str = "") = table.table_add_row(tbl, cells_list, row_style)
+pub fn table_add_section(tbl: map) = table.table_add_section(tbl)
+pub fn table_render(tbl: map, color_sys: str = "truecolor") -> str = table.table_render(tbl, color_sys)
+pub fn kv_table(pairs: list, title: str = "", box_name: str = "rounded", color_sys: str = "truecolor") -> str = table.kv_table(pairs, title, box_name, color_sys)
+
+# --- Trees, Charts, Inspector & Tracebacks ---
+pub fn tree_new(label: str, guide_spec: str = "#475569", label_spec: str = "bold #7aa2f7") -> map = widgets.tree_new(label, guide_spec, label_spec)
+pub fn tree_add(parent: map, label: str) -> map = widgets.tree_add(parent, label)
+pub fn tree_render(root: map, color_sys: str = "truecolor") -> str = widgets.tree_render(root, color_sys)
+pub fn sparkline(values: list, fg_low: str = "#38bdf8", fg_high: str = "#f472b6", color_sys: str = "truecolor") -> str = widgets.sparkline(values, fg_low, fg_high, color_sys)
+pub fn bar_fractional(frac: f64, width: i64, fill_hex: str = "#7aa2f7", track_hex: str = "#24283b", color_sys: str = "truecolor") -> str = widgets.bar_fractional(frac, width, fill_hex, track_hex, color_sys)
+pub fn bar_chart(labels: list, values: list, bar_w: i64 = 36, fg_low: str = "#38bdf8", fg_high: str = "#a78bfa", show_vals: bool = true, color_sys: str = "truecolor") -> str = widgets.bar_chart(labels, values, bar_w, fg_low, fg_high, show_vals, color_sys)
+pub fn meter(label: str, value: f64, max_val: f64 = 100.0, width: i64 = 24, color_sys: str = "truecolor") -> str = widgets.meter(label, value, max_val, width, color_sys)
+pub fn pretty_data(val, max_depth: i64 = 6, indent: i64 = 2, theme: str = "tokyo_night", color_sys: str = "truecolor") -> str = widgets.pretty_data(val, max_depth, indent, theme, color_sys)
+pub fn render_error(title: str, msg: str, file_path: str = "", line_no: i64 = 0, src_lines: list = [], ctx: i64 = 2, hint: str = "", color_sys: str = "truecolor") -> str = widgets.render_error(title, msg, file_path, line_no, src_lines, ctx, hint, color_sys)
+
+# --- Syntax & Markdown ---
+pub fn highlight(code: str, lang: str = "lumen", theme: str = "tokyo_night", line_nums: bool = true, start_ln: i64 = 1, hl_lines: list = [], color_sys: str = "truecolor") -> str = syntax.highlight(code, lang, theme, line_nums, start_ln, hl_lines, color_sys)
+pub fn syntax_panel(code: str, lang: str = "lumen", title: str = "", theme: str = "tokyo_night", line_nums: bool = true, hl_lines: list = [], width: i64 = 0, color_sys: str = "truecolor") -> str = syntax.syntax_panel(code, lang, title, theme, line_nums, hl_lines, width, color_sys)
+pub fn render_markdown(md: str, width: i64 = 78, theme: str = "tokyo_night", color_sys: str = "truecolor") -> str = markdown_term.render_markdown(md, width, theme, color_sys)
+
+# --- Progress, Spinners & Step Checklist ---
+pub fn spinner_frames(name: str = "dots") -> list = progress.spinner_frames(name)
+pub fn spinner_frame(name: str, tick: i64, spec: str = "bold #7aa2f7", color_sys: str = "truecolor") -> str = progress.spinner_frame(name, tick, spec, color_sys)
+pub fn progress_new(spinner: str = "dots", bar_w: i64 = 32, fg_low: str = "#38bdf8", fg_high: str = "#a78bfa") -> map = progress.progress_new(spinner, bar_w, fg_low, fg_high)
+pub fn progress_add_task(p: map, desc: str, total: f64 = 100.0, done: f64 = 0.0) -> i64 = progress.progress_add_task(p, desc, total, done)
+pub fn progress_update(p: map, id: i64, done: f64, desc: str = "") = progress.progress_update(p, id, done, desc)
+pub fn progress_advance(p: map, id: i64, delta: f64 = 1.0) = progress.progress_advance(p, id, delta)
+pub fn progress_render_bar(done: f64, total: f64, width: i64 = 32, fg_low: str = "#38bdf8", fg_high: str = "#a78bfa", tick: i64 = 0, color_sys: str = "truecolor") -> str = progress.progress_render_bar(done, total, width, fg_low, fg_high, tick, color_sys)
+pub fn progress_render(p: map, elapsed_s: f64 = -1.0, color_sys: str = "truecolor") -> str = progress.progress_render(p, elapsed_s, color_sys)
+pub fn step_tracker(steps: list, color_sys: str = "truecolor") -> str = progress.step_tracker(steps, color_sys)
+
+# --- Console, Prompts, Export & Windows cffi ---
+pub fn console_new(w: i64 = 0, h: i64 = 0, color_sys: str = "", theme: str = "tokyo_night", record: bool = false) -> map = console.console_new(w, h, color_sys, theme, record)
+pub fn console_print(con: map, text: str) = console.console_print(con, text)
+pub fn console_record(con: map, text: str) = console.console_record(con, text)
+pub fn console_export_text(con: map) -> str = console.console_export_text(con)
+pub fn console_export_html(con: map, title: str = "Lumen Terminal") -> str = console.console_export_html(con, title)
+pub fn console_export_svg(con: map, title: str = "Lumen Terminal") -> str = console.console_export_svg(con, title)
+pub fn prompt_text(q: str, dflt: str = "", color_sys: str = "truecolor") -> str = console.prompt_text(q, dflt, color_sys)
+pub fn prompt_confirm(q: str, dflt: bool = true, color_sys: str = "truecolor") -> bool = console.prompt_confirm(q, dflt, color_sys)
+pub fn prompt_select(q: str, choices: list, dflt: i64 = 0, color_sys: str = "truecolor") -> str = console.prompt_select(q, choices, dflt, color_sys)
+pub fn win_console_open() -> map = console.win_console_open()
+pub fn win_enable_vt(drv: map) -> bool = console.win_enable_vt(drv)
+pub fn win_set_raw_input(drv: map, raw: bool) -> bool = console.win_set_raw_input(drv, raw)
+pub fn win_term_size(drv: map) -> map = console.win_term_size(drv)
+pub fn win_poll_event(drv: map) -> map = console.win_poll_event(drv)
+pub fn win_console_close(drv: map) = console.win_console_close(drv)
+
+# --- Textual-Style TUI ---
+pub fn screen_new(w: i64, h: i64, bg: str = "#1a1b26", fg: str = "#c0caf5") -> map = tui.screen_new(w, h, bg, fg)
+pub fn screen_put(scr: map, x: i64, y: i64, ch: str, fg: str = "", bg: str = "", bold: bool = false) = tui.screen_put(scr, x, y, ch, fg, bg, bold)
+pub fn screen_write(scr: map, x: i64, y: i64, text: str, fg: str = "", bg: str = "", bold: bool = false, max_w: i64 = 0) = tui.screen_write(scr, x, y, text, fg, bg, bold, max_w)
+pub fn screen_draw_box(scr: map, x: i64, y: i64, rw: i64, rh: i64, box_name: str, fg: str, bg: str, title: str = "", tfg: str = "") = tui.screen_draw_box(scr, x, y, rw, rh, box_name, fg, bg, title, tfg)
+pub fn screen_to_plain(scr: map) -> str = tui.screen_to_plain(scr)
+pub fn screen_diff_ansi(prev: map, next: map, color_sys: str = "truecolor") -> str = tui.screen_diff_ansi(prev, next, color_sys)
+pub fn w_header(title: str, subtitle: str = "") -> map = tui.w_header(title, subtitle)
+pub fn w_footer(bindings: list) -> map = tui.w_footer(bindings)
+pub fn w_tabs(labels: list, active: i64 = 0) -> map = tui.w_tabs(labels, active)
+pub fn w_input(label: str, val: str = "", placeholder: str = "") -> map = tui.w_input(label, val, placeholder)
+pub fn w_button(label: str, id: str = "") -> map = tui.w_button(label, id)
+pub fn w_checkbox(label: str, checked: bool = false) -> map = tui.w_checkbox(label, checked)
+pub fn w_list(title: str, items: list, sel: i64 = 0) -> map = tui.w_list(title, items, sel)
+pub fn w_static(title: str, text: str) -> map = tui.w_static(title, text)
+pub fn w_modal(title: str, msg: str, open: bool = false) -> map = tui.w_modal(title, msg, open)
+pub fn app_new(title: str, w: i64 = 80, h: i64 = 24, theme: str = "tokyo_night") -> map = tui.app_new(title, w, h, theme)
+pub fn app_add(app: map, w_def: map, x: i64, y: i64, rw: i64, rh: i64, focusable: bool = true) = tui.app_add(app, w_def, x, y, rw, rh, focusable)
+pub fn app_render_screen(app: map) -> map = tui.app_render_screen(app)
+pub fn app_step(app: map, key: str) -> str = tui.app_step(app, key)
+pub fn app_run_live(app: map, max_frames: i64 = 0, color_sys: str = "truecolor") = tui.app_run_live(app, max_frames, color_sys)

@@ -1,0 +1,233 @@
+# Publication-grade Tables (Rich table.py caliber) for lumen_terminal v0.1.0.
+# Supports 16 box styles, title/caption/header/footer/sections, zebra striping,
+# ANSI + wide CJK cell width accuracy, proportional width fitting, and multi-line cells.
+
+import .style
+import .cells
+import .box
+
+pub fn table_new(title: str = "", caption: str = "", box_name: str = "rounded", show_header: bool = true, show_footer: bool = false, show_lines: bool = false, border_spec: str = "#3b4261", header_spec: str = "bold #7aa2f7", title_spec: str = "bold italic #c0caf5", row_styles: list = [], max_width: i64 = 0, pad_h: i64 = 1) -> map:
+    return {
+        "kind": "table",
+        "title": title,
+        "caption": caption,
+        "box": box_name,
+        "show_header": show_header,
+        "show_footer": show_footer,
+        "show_lines": show_lines,
+        "border_spec": border_spec,
+        "header_spec": header_spec,
+        "title_spec": title_spec,
+        "row_styles": row_styles,
+        "max_width": max_width,
+        "pad_h": pad_h,
+        "columns": [],
+        "rows": [],
+    }
+
+pub fn table_add_column(tbl: map, header: str, justify: str = "left", style_spec: str = "", footer: str = "", min_width: i64 = 0, max_width: i64 = 0, no_wrap: bool = false):
+    tbl["columns"].push({
+        "header": header,
+        "justify": justify,
+        "style": style_spec,
+        "footer": footer,
+        "min_width": min_width,
+        "max_width": max_width,
+        "no_wrap": no_wrap,
+    })
+
+pub fn table_add_row(tbl: map, cells_list: list, row_style: str = ""):
+    let strs = []
+    for c in cells_list:
+        strs.push(str(c))
+    tbl["rows"].push({"kind": "row", "cells": strs, "style": row_style})
+
+pub fn table_add_section(tbl: map):
+    tbl["rows"].push({"kind": "section", "cells": [], "style": ""})
+
+fn _h_border(left_c: str, mid_c: str, right_c: str, fill_c: str, widths: list, pad_h: i64, b_st: map, color_sys: str) -> str:
+    if fill_c == "" and left_c == "" and right_c == "":
+        return ""
+    let segs = []
+    for w in widths:
+        segs.push(fill_c.repeat(w + pad_h * 2))
+    return style.render_styled(left_c + mid_c.join(segs) + right_c, b_st, color_sys)
+
+fn _measure_col_widths(tbl: map) -> list:
+    let cols = tbl["columns"]
+    let ncols = len(cols)
+    let widths = []
+    let ci = 0
+    while ci < ncols:
+        let col = cols[ci]
+        let w = 0
+        if tbl["show_header"]:
+            for ln in col["header"].split("\n"):
+                let lw = cells.cell_len(ln)
+                if lw > w:
+                    w = lw
+        if tbl["show_footer"]:
+            for ln in col["footer"].split("\n"):
+                let lw = cells.cell_len(ln)
+                if lw > w:
+                    w = lw
+        for r in tbl["rows"]:
+            if r["kind"] == "row" and ci < len(r["cells"]):
+                for ln in r["cells"][ci].split("\n"):
+                    let lw = cells.cell_len(ln)
+                    if lw > w:
+                        w = lw
+        if col["min_width"] > w:
+            w = col["min_width"]
+        if col["max_width"] > 0 and w > col["max_width"]:
+            w = col["max_width"]
+        if w < 1:
+            w = 1
+        widths.push(w)
+        ci = ci + 1
+    # Proportional shrink if total exceeds max_width
+    let limit = tbl["max_width"]
+    if limit > 0 and ncols > 0:
+        let overhead = ncols + 1 + ncols * tbl["pad_h"] * 2
+        let avail = limit - overhead
+        if avail < ncols:
+            avail = ncols
+        let total = 0
+        for w in widths:
+            total = total + w
+        while total > avail:
+            let max_i = 0
+            let k = 1
+            while k < ncols:
+                if widths[k] > widths[max_i]:
+                    max_i = k
+                k = k + 1
+            if widths[max_i] <= 3:
+                break
+            widths[max_i] = widths[max_i] - 1
+            total = total - 1
+    return widths
+
+pub fn table_render(tbl: map, color_sys: str = "truecolor") -> str:
+    let cols = tbl["columns"]
+    let ncols = len(cols)
+    if ncols == 0:
+        return ""
+    let bx = box.box_get(tbl["box"])
+    let b_st = style.parse_style(tbl["border_spec"])
+    let h_st = style.parse_style(tbl["header_spec"])
+    let t_st = style.parse_style(tbl["title_spec"])
+    let pad_h = tbl["pad_h"]
+    let hpad = " ".repeat(pad_h)
+    let widths = _measure_col_widths(tbl)
+    let total_w = ncols + 1 + ncols * pad_h * 2
+    for w in widths:
+        total_w = total_w + w
+    let out = []
+    if tbl["title"] != "":
+        out.push(cells.pad_cells(style.render_styled(tbl["title"], t_st, color_sys), total_w, "center", " "))
+    let top_l = _h_border(bx["tl"], bx["tm"], bx["tr"], bx["th"], widths, pad_h, b_st, color_sys)
+    if top_l != "":
+        out.push(top_l)
+    let rl = style.render_styled(bx["rl"], b_st, color_sys)
+    let rs = style.render_styled(bx["rs"], b_st, color_sys)
+    let rr = style.render_styled(bx["rr"], b_st, color_sys)
+    if tbl["show_header"]:
+        let hdr_cells = []
+        let ci = 0
+        while ci < ncols:
+            hdr_cells.push(cols[ci]["header"])
+            ci = ci + 1
+        for row_ln in _render_logical_row(hdr_cells, cols, widths, hpad, rl, rs, rr, h_st, true, color_sys):
+            out.push(row_ln)
+        let sep_h = _h_border(bx["hl"], bx["hs"], bx["hr"], bx["hh"], widths, pad_h, b_st, color_sys)
+        if sep_h != "":
+            out.push(sep_h)
+    let r_styles = tbl["row_styles"]
+    let data_idx = 0
+    let ri = 0
+    while ri < len(tbl["rows"]):
+        let r = tbl["rows"][ri]
+        if r["kind"] == "section":
+            let mid_l = _h_border(bx["ml"], bx["ms"], bx["mr"], bx["mh"], widths, pad_h, b_st, color_sys)
+            if mid_l != "":
+                out.push(mid_l)
+        else:
+            let base_st = style.style_null()
+            if len(r_styles) > 0:
+                base_st = style.parse_style(r_styles[data_idx % len(r_styles)])
+            if r["style"] != "":
+                base_st = style.style_merge(base_st, style.parse_style(r["style"]))
+            for row_ln in _render_logical_row(r["cells"], cols, widths, hpad, rl, rs, rr, base_st, false, color_sys):
+                out.push(row_ln)
+            data_idx = data_idx + 1
+            if tbl["show_lines"] and ri + 1 < len(tbl["rows"]) and tbl["rows"][ri + 1]["kind"] == "row":
+                let mid_l = _h_border(bx["ml"], bx["ms"], bx["mr"], bx["mh"], widths, pad_h, b_st, color_sys)
+                if mid_l != "":
+                    out.push(mid_l)
+        ri = ri + 1
+    if tbl["show_footer"]:
+        let mid_f = _h_border(bx["hl"], bx["hs"], bx["hr"], bx["hh"], widths, pad_h, b_st, color_sys)
+        if mid_f != "":
+            out.push(mid_f)
+        let foot_cells = []
+        let ci = 0
+        while ci < ncols:
+            foot_cells.push(cols[ci]["footer"])
+            ci = ci + 1
+        for row_ln in _render_logical_row(foot_cells, cols, widths, hpad, rl, rs, rr, h_st, true, color_sys):
+            out.push(row_ln)
+    let bot_l = _h_border(bx["bl"], bx["bm"], bx["br"], bx["bh"], widths, pad_h, b_st, color_sys)
+    if bot_l != "":
+        out.push(bot_l)
+    if tbl["caption"] != "":
+        out.push(cells.pad_cells(style.style_text(tbl["caption"], "italic #64748b", color_sys), total_w, "center", " "))
+    return "\n".join(out)
+
+fn _render_logical_row(row_cells: list, cols: list, widths: list, hpad: str, rl: str, rs: str, rr: str, row_st: map, is_hdr: bool, color_sys: str) -> list:
+    let ncols = len(cols)
+    let col_lines = []
+    let max_h = 1
+    let ci = 0
+    while ci < ncols:
+        let raw = ""
+        if ci < len(row_cells):
+            raw = row_cells[ci]
+        let wrapped = []
+        if cols[ci]["no_wrap"]:
+            for ln in raw.split("\n"):
+                wrapped.push(cells.truncate_cells(ln, widths[ci], "…"))
+        else:
+            wrapped = cells.wrap_lines(raw, widths[ci])
+        if len(wrapped) > max_h:
+            max_h = len(wrapped)
+        col_lines.push(wrapped)
+        ci = ci + 1
+    let lines_out = []
+    let li = 0
+    while li < max_h:
+        let parts = []
+        ci = 0
+        while ci < ncols:
+            let txt = ""
+            if li < len(col_lines[ci]):
+                txt = col_lines[ci][li]
+            let st = row_st
+            if not is_hdr and cols[ci]["style"] != "":
+                st = style.style_merge(row_st, style.parse_style(cols[ci]["style"]))
+            let fitted = cells.fit_cells(txt, widths[ci], cols[ci]["justify"], "…")
+            if not style.style_is_empty(st) and not cells.has_ansi(txt):
+                fitted = style.render_styled(fitted, st, color_sys)
+            parts.push(hpad + fitted + hpad)
+            ci = ci + 1
+        lines_out.push(rl + rs.join(parts) + rr)
+        li = li + 1
+    return lines_out
+
+pub fn kv_table(pairs: list, title: str = "", box_name: str = "rounded", color_sys: str = "truecolor") -> str:
+    let t = table_new(title, "", box_name, false, false, false, "#3b4261", "", "bold #7aa2f7", ["", "on #1f2335"])
+    table_add_column(t, "key", "right", "bold #7dcfff")
+    table_add_column(t, "value", "left", "#c0caf5")
+    for p in pairs:
+        table_add_row(t, [p[0], p[1]])
+    return table_render(t, color_sys)

@@ -1,0 +1,186 @@
+# Comprehensive tests for lumen_terminal v0.1.0.
+# Cell widths cross-verified against Python rich 15.0.0 (`cell_len('hi')=2`, `'你好'=4`, `'世界a'=5`).
+
+import math
+import lumen_terminal as term
+
+fn assert_eq(actual, expected, label: str):
+    if actual != expected:
+        raise "FAIL " + label + ": expected " + str(expected) + ", got " + str(actual)
+
+fn assert_true(cond: bool, label: str):
+    if not cond:
+        raise "FAIL " + label
+
+@test
+fn test_color_contrast_and_markup():
+    let c = term.parse_color("#38bdf8")
+    assert_eq(c["r"], 56, "hex r")
+    assert_eq(c["g"], 189, "hex g")
+    assert_eq(c["b"], 248, "hex b")
+    assert_eq(term.color_to_hex(c), "#38bdf8", "hex roundtrip")
+    assert_eq(term.color_to_hex(term.parse_color("#f0a")), "#ff00aa", "short hex")
+    let c256 = term.rgb_to_256(255, 0, 0)
+    assert_true(c256 >= 16 and c256 <= 231, "rgb_to_256 cube")
+    let c16 = term.rgb_to_16(255, 0, 0)
+    assert_true(c16 == 1 or c16 == 9, "rgb_to_16 red")
+
+    # WCAG contrast: black vs white = 21:1
+    let cr = term.contrast_ratio(term.rgb(0, 0, 0), term.rgb(255, 255, 255))
+    assert_true(math.abs(cr - 21.0) < 0.05, "wcag bw 21:1")
+    assert_eq(term.color_to_hex(term.auto_fg_for_bg(term.rgb(255, 255, 255))), "#0f172a", "dark fg on white")
+    assert_eq(term.color_to_hex(term.auto_fg_for_bg(term.rgb(10, 10, 15))), "#f8fafc", "light fg on black")
+
+    # Nested Rich markup + escaping + stripping
+    let raw = "[bold #7aa2f7]Hello [italic]World[/][/] \\[literal]"
+    assert_eq(term.strip_markup(raw), "Hello World [literal]", "strip_markup")
+    let rendered = term.render_markup(raw, "truecolor")
+    assert_true(term.has_ansi(rendered), "markup emits ansi")
+    assert_eq(term.strip_ansi(rendered), "Hello World [literal]", "markup ansi strip")
+    assert_eq(term.render_markup(raw, "none"), "Hello World [literal]", "markup none mode")
+
+    # Invalid color raises
+    let bad = false
+    try:
+        let _ = term.parse_color("#zzzzzz")
+    catch _:
+        bad = true
+    assert_true(bad, "invalid hex raises")
+
+@test
+fn test_unicode_cells_wrapping_and_truncation():
+    # Verified directly against Python rich 15.0.0 cell_len()
+    assert_eq(term.cell_len("hi"), 2, "ascii cells")
+    assert_eq(term.cell_len("你好"), 4, "cjk cells")
+    assert_eq(term.cell_len("世界a"), 5, "mixed cjk+ascii cells")
+
+    let styled = term.style_text("你好世界", "bold #f472b6", "truecolor")
+    assert_eq(term.cell_len(styled), 8, "ansi-ignored cell_len")
+    assert_eq(term.strip_ansi(term.truncate_cells(styled, 5, "…")), "你好…", "cjk truncate")
+    assert_eq(term.cell_len(term.pad_cells(styled, 12, "right", " ")), 12, "ansi pad width")
+
+    let wrapped = term.wrap_lines("alpha beta gamma delta", 11)
+    assert_eq(len(wrapped), 2, "wrap lines count")
+    assert_eq(wrapped[0], "alpha beta", "wrap line 0")
+    assert_eq(wrapped[1], "gamma delta", "wrap line 1")
+
+@test
+fn test_tables_layout_widgets_syntax_and_markdown():
+    # Table with CJK + header + footer + zebra + width cap
+    let tbl = term.table_new("Demo", "Footer note", "rounded", true, true, false, "#3b4261", "bold", "bold", ["", "on #1f2335"], 60, 1)
+    term.table_add_column(tbl, "Name", "left", "", "Sum")
+    term.table_add_column(tbl, "Score", "right", "", "100")
+    term.table_add_row(tbl, ["你好", "40"])
+    term.table_add_row(tbl, ["Alice", "60"])
+    let tr = term.strip_ansi(term.table_render(tbl, "truecolor"))
+    assert_true(tr.contains("╭"), "rounded box top")
+    assert_true(tr.contains("你好"), "table cjk")
+    assert_true(tr.contains("Sum"), "table footer")
+
+    # Verify all 16 box styles resolve cleanly
+    for bn in ["square", "rounded", "heavy", "heavy_head", "double", "double_edge", "minimal", "minimal_heavy_head", "minimal_double_head", "simple", "simple_head", "horizontals", "ascii", "ascii2", "markdown", "none"]:
+        let _ = term.box_get(bn)
+
+    # Panel, callout, diff, tree, charts, traceback, pretty_data
+    let p = term.strip_ansi(term.panel("line 1\nline 2", "Title", "Sub", "rounded"))
+    assert_true(p.contains("Title") and p.contains("Sub"), "panel title/sub")
+    assert_true(term.strip_ansi(term.callout("error", "Boom", "Bad input")).contains("ERROR"), "callout error")
+    let diff = term.strip_ansi(term.unified_diff("a\nb\nc", "a\nB\nc\nd"))
+    assert_true(diff.contains("- b") and diff.contains("+ B") and diff.contains("+ d"), "unified diff")
+
+    let root = term.tree_new("root")
+    let ch = term.tree_add(root, "child1")
+    term.tree_add(ch, "leaf")
+    term.tree_add(root, "child2")
+    let tree_s = term.strip_ansi(term.tree_render(root))
+    assert_true(tree_s.contains("├── child1") and tree_s.contains("└── child2"), "tree guides")
+
+    assert_eq(term.cell_len(term.sparkline([0, 1, 2, 3, 4])), 5, "sparkline len")
+    assert_true(term.strip_ansi(term.meter("CPU", 80.0)).contains("80%"), "meter pct")
+    assert_true(term.strip_ansi(term.render_error("TypeError", "bad", "a.lm", 2, ["x", "y", "z"], 1, "check type")).contains("Traceback"), "traceback")
+    assert_true(term.strip_ansi(term.pretty_data({"k": [1, true, nil]})).contains("null"), "pretty_data")
+
+    # Syntax highlighting (12 langs smoke)
+    let hl = term.syntax_panel("fn main():\n    let x = 42 # hi\n    print(\"ok\")", "lumen", "demo.lm", "dracula", true, [2])
+    assert_true(term.has_ansi(hl), "syntax emits ansi")
+    assert_true(term.strip_ansi(hl).contains("▸2 │"), "syntax highlight marker")
+    for lg in ["python", "rust", "js", "json", "toml", "yaml", "sql", "bash", "html", "css", "cpp"]:
+        let _ = term.highlight("x = 1", lg, "nord", false)
+
+    # Markdown renderer
+    let md = "# Title\n\n> Quote\n\n- [x] Done\n- [ ] Todo\n\n| A | B |\n| --- | ---: |\n| hi | 1 |\n\n```python\ndef f(): return 1\n```"
+    let mdr = term.strip_ansi(term.render_markdown(md, 72))
+    assert_true(mdr.contains("✔ Done") and mdr.contains("○ Todo") and mdr.contains("PYTHON"), "markdown elements")
+
+@test
+fn test_progress_export_and_tui():
+    # Progress & spinners
+    let prog = term.progress_new("dots2", 20)
+    let id = term.progress_add_task(prog, "Build", 100.0, 50.0)
+    let pr = term.strip_ansi(term.progress_render(prog, 2.0))
+    assert_true(pr.contains("50%") and pr.contains("eta 2s"), "progress pct+eta")
+    term.progress_advance(prog, id, 50.0)
+    assert_true(term.strip_ansi(term.progress_render(prog, 4.0)).contains("done"), "progress done")
+    let _ = term.progress_render_bar(0.0, 0.0, 16, "#38bdf8", "#f472b6", 5)
+
+    # Console recording + HTML / SVG export
+    let con = term.console_new(80, 24, "truecolor", "catppuccin", true)
+    term.console_record(con, term.style_text("Hello <SVG>", "bold #89b4fa", "truecolor"))
+    assert_eq(term.console_export_text(con), "Hello <SVG>", "export text")
+    let html = term.console_export_html(con, "Test Term")
+    assert_true(html.contains("#89b4fa") and html.contains("&lt;SVG&gt;"), "export html")
+    let svg = term.console_export_svg(con, "Test Term")
+    assert_true(svg.contains("<svg") and svg.contains("#89b4fa") and svg.contains("&lt;SVG&gt;"), "export svg")
+
+    # Double-buffered TUI + minimal ANSI delta + widget interactions
+    let app = term.app_new("Demo", 60, 16, "tokyo_night")
+    let tabs = term.w_tabs(["A", "B", "C"], 0)
+    let lst = term.w_list("Items", ["one", "two", "three"], 0)
+    let inp = term.w_input("Name", "", "type here")
+    let cb = term.w_checkbox("Enable", false)
+    let btn = term.w_button("Submit", "go")
+    let mdl = term.w_modal("Info", "Saved!", true)
+    term.app_add(app, term.w_header("Header"), 0, 0, 60, 1, false)
+    term.app_add(app, tabs, 0, 1, 60, 1, true)
+    term.app_add(app, lst, 0, 2, 24, 6, true)
+    term.app_add(app, inp, 25, 2, 30, 3, true)
+    term.app_add(app, cb, 25, 6, 20, 1, true)
+    term.app_add(app, btn, 25, 8, 16, 1, true)
+    term.app_add(app, mdl, 0, 0, 60, 16, true)
+
+    assert_eq(term.app_step(app, "tab"), "focus", "tab skips non-focusable header")
+    assert_eq(term.app_step(app, "right"), "changed", "tabs right")
+    assert_eq(tabs["active"], 1, "tab active 1")
+    let _ = term.app_step(app, "tab")
+    let _ = term.app_step(app, "down")
+    assert_eq(lst["selected"], 1, "list down")
+    let _ = term.app_step(app, "tab")
+    let _ = term.app_step(app, "H")
+    let _ = term.app_step(app, "i")
+    let _ = term.app_step(app, "!")
+    let _ = term.app_step(app, "backspace")
+    assert_eq(inp["value"], "Hi", "input typing + backspace")
+    let _ = term.app_step(app, "tab")
+    let _ = term.app_step(app, " ")
+    assert_eq(cb["checked"], true, "checkbox toggle")
+    let _ = term.app_step(app, "tab")
+    assert_eq(term.app_step(app, "enter"), "pressed", "button press")
+    assert_eq(btn["pressed_count"], 1, "button count")
+    let _ = term.app_step(app, "tab")
+    assert_eq(term.app_step(app, "esc"), "closed", "modal esc close")
+
+    let s1 = term.app_render_screen(app)
+    assert_true(term.screen_to_plain(s1).contains("▸ two"), "tui rendered list")
+    # Zero delta when nothing changed
+    assert_eq(term.screen_diff_ansi(s1, s1, "truecolor"), "", "diff identical empty")
+    # Minimal delta when 1 cell changes
+    let s2 = term.app_render_screen(app)
+    term.screen_put(s2, 2, 0, "X", "#ff0000", "#1a1b26", true)
+    let delta = term.screen_diff_ansi(s1, s2, "truecolor")
+    assert_true(len(delta) > 0 and len(delta) < 80, "diff minimal")
+
+    # Windows cffi driver safe open/close (graceful when non-interactive/piped)
+    let drv = term.win_console_open()
+    let sz = term.win_term_size(drv)
+    assert_true(sz["width"] > 0 and sz["height"] > 0, "win_term_size safe")
+    term.win_console_close(drv)

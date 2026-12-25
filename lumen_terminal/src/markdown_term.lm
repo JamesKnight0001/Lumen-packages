@@ -1,0 +1,186 @@
+# Terminal Markdown renderer (Rich markdown.py caliber) for lumen_terminal v0.1.0.
+# Renders headings, inline formatting (bold/italic/strike/code/OSC-8 links),
+# fenced code blocks (via syntax.lm), blockquotes, lists/tasks, rules, and GFM tables.
+
+import .style
+import .cells
+import .layout
+import .table
+import .syntax
+
+fn _render_inline(text: str, theme: map, color_sys: str) -> str:
+    let out = ""
+    let i = 0
+    let n = len(text)
+    while i < n:
+        let ch = text[i]
+        # Inline code `...`
+        if ch == "`":
+            let end_c = text.find("`", i + 1)
+            if end_c > i:
+                out = out + style.style_text(" " + text[i + 1:end_c] + " ", "#f472b6 on #24283b", color_sys)
+                i = end_c + 1
+                continue
+        # Bold **...**
+        if ch == "*" and i + 1 < n and text[i + 1] == "*":
+            let end_b = text.find("**", i + 2)
+            if end_b > i + 1:
+                out = out + style.style_text(text[i + 2:end_b], "bold #f8fafc", color_sys)
+                i = end_b + 2
+                continue
+        # Strike ~~...~~
+        if ch == "~" and i + 1 < n and text[i + 1] == "~":
+            let end_s = text.find("~~", i + 2)
+            if end_s > i + 1:
+                out = out + style.style_text(text[i + 2:end_s], "strike #64748b", color_sys)
+                i = end_s + 2
+                continue
+        # Italic *...*
+        if ch == "*":
+            let end_i = text.find("*", i + 1)
+            if end_i > i:
+                out = out + style.style_text(text[i + 1:end_i], "italic #e2e8f0", color_sys)
+                i = end_i + 1
+                continue
+        # Link [label](url)
+        if ch == "[":
+            let cb = text.find("]", i + 1)
+            if cb > i and cb + 1 < n and text[cb + 1] == "(":
+                let cp = text.find(")", cb + 2)
+                if cp > cb + 1:
+                    let lbl = text[i + 1:cb]
+                    let url = text[cb + 2:cp]
+                    let st = style.parse_style("underline #7dcfff")
+                    st["link"] = url
+                    out = out + style.render_styled(lbl, st, color_sys)
+                    i = cp + 1
+                    continue
+        out = out + ch
+        i = i + 1
+    return out
+
+fn _is_table_sep(line: str) -> bool:
+    let t = line.trim()
+    if not t.contains("|") or not t.contains("-"):
+        return false
+    let i = 0
+    while i < len(t):
+        let ch = t[i]
+        if ch != "|" and ch != "-" and ch != ":" and ch != " ":
+            return false
+        i = i + 1
+    return true
+
+fn _split_pipe_row(line: str) -> list:
+    let t = line.trim()
+    if t.starts_with("|"):
+        t = t[1:len(t)]
+    if t.ends_with("|"):
+        t = t[0:len(t) - 1]
+    let out = []
+    for p in t.split("|"):
+        out.push(p.trim())
+    return out
+
+pub fn render_markdown(md: str, width: i64 = 78, theme_name: str = "tokyo_night", color_sys: str = "truecolor") -> str:
+    let theme = style.theme_get(theme_name)
+    let lines = md.split("\n")
+    let out = []
+    let i = 0
+    let n = len(lines)
+    while i < n:
+        let raw = lines[i]
+        let tr = raw.trim()
+        # Fenced code block
+        if tr.starts_with("```"):
+            let lang = tr[3:len(tr)].trim()
+            if lang == "":
+                lang = "text"
+            let code_lines = []
+            i = i + 1
+            while i < n and not lines[i].trim().starts_with("```"):
+                code_lines.push(lines[i])
+                i = i + 1
+            if i < n:
+                i = i + 1
+            out.push(syntax.syntax_panel("\n".join(code_lines), lang, lang.upper(), theme_name, true, [], width, color_sys))
+            continue
+        # Horizontal rule
+        if tr == "---" or tr == "***" or tr == "___":
+            out.push(layout.rule("", "center", "─", theme["border"], width, color_sys))
+            i = i + 1
+            continue
+        # Headings
+        if tr.starts_with("#"):
+            let lvl = 0
+            while lvl < len(tr) and tr[lvl] == "#":
+                lvl = lvl + 1
+            if lvl <= 6 and lvl < len(tr) and tr[lvl] == " ":
+                let htxt = tr[lvl + 1:len(tr)].trim()
+                if lvl == 1:
+                    out.push(layout.panel(style.gradient_text(htxt, ["#38bdf8", "#818cf8", "#f472b6"], true, color_sys), "", "", "heavy", theme["accent"], "", width, 0, 2, false, "left", color_sys))
+                else:
+                    if lvl == 2:
+                        out.push(style.style_text("▌ " + htxt, theme["title"], color_sys))
+                        out.push(layout.rule("", "left", "─", theme["accent"], cells.cell_len(htxt) + 4, color_sys))
+                    else:
+                        out.push(style.style_text("#".repeat(lvl) + " " + htxt, "bold #7dcfff", color_sys))
+                i = i + 1
+                continue
+        # GFM pipe table
+        if tr.contains("|") and i + 1 < n and _is_table_sep(lines[i + 1]):
+            let hdrs = _split_pipe_row(tr)
+            let seps = _split_pipe_row(lines[i + 1])
+            let tbl = table.table_new("", "", "rounded", true, false, false, theme["border"], theme["header"], theme["title"], ["", theme["row_alt"]], width, 1)
+            let ci = 0
+            while ci < len(hdrs):
+                let jst = "left"
+                if ci < len(seps):
+                    let sp = seps[ci]
+                    if sp.starts_with(":") and sp.ends_with(":"):
+                        jst = "center"
+                    else:
+                        if sp.ends_with(":"):
+                            jst = "right"
+                table.table_add_column(tbl, hdrs[ci], jst)
+                ci = ci + 1
+            i = i + 2
+            while i < n and lines[i].trim().contains("|"):
+                let row_raw = _split_pipe_row(lines[i])
+                let styled_row = []
+                for cell in row_raw:
+                    styled_row.push(_render_inline(cell, theme, color_sys))
+                table.table_add_row(tbl, styled_row)
+                i = i + 1
+            out.push(table.table_render(tbl, color_sys))
+            continue
+        # Blockquote
+        if tr.starts_with("> "):
+            let body = _render_inline(tr[2:len(tr)], theme, color_sys)
+            out.push(style.style_text("┃ ", "bold " + theme["accent2"], color_sys) + style.style_text(body, "italic #cbd5e1", color_sys))
+            i = i + 1
+            continue
+        # Task / bullet list
+        if tr.starts_with("- [x] ") or tr.starts_with("- [X] "):
+            out.push("  " + style.style_text("✔", theme["success"], color_sys) + " " + _render_inline(tr[6:len(tr)], theme, color_sys))
+            i = i + 1
+            continue
+        if tr.starts_with("- [ ] "):
+            out.push("  " + style.style_text("○", theme["muted"], color_sys) + " " + _render_inline(tr[6:len(tr)], theme, color_sys))
+            i = i + 1
+            continue
+        if tr.starts_with("- ") or tr.starts_with("* "):
+            out.push("  " + style.style_text("•", theme["accent"], color_sys) + " " + _render_inline(tr[2:len(tr)], theme, color_sys))
+            i = i + 1
+            continue
+        # Blank line
+        if tr == "":
+            out.push("")
+            i = i + 1
+            continue
+        # Wrapped paragraph
+        let inl = _render_inline(tr, theme, color_sys)
+        for wl in cells.wrap_lines(inl, width):
+            out.push(wl)
+        i = i + 1
+    return "\n".join(out)

@@ -234,6 +234,15 @@
       "files": ["src/lib.lm", "src/calendar.lm", "src/schema.lm", "src/index.lm", "src/series.lm", "src/series_ops.lm", "src/series_stats.lm", "src/acc_str.lm", "src/acc_dt_cat.lm", "src/dataframe.lm", "src/df_ops.lm", "src/groupby_window.lm", "src/joins_reshape.lm", "src/expr_lazy.lm", "src/io_text.lm", "src/parquet_codec.lm", "src/io_parquet.lm", "src/format_plot.lm"],
       "sha256": "348cb6d8c52aff9b927181ce6aeaf840defe73e919dcecbea28bab524fc849e3",
       "keywords": ["dataframe", "series", "pandas", "polars", "parquet", "csv", "sqlite", "groupby", "join", "lazy", "analytics", "timeseries"]
+    },
+    {
+      "name": "lumen_terminal",
+      "version": "0.1.0",
+      "description": "Professional pure-Lumen rich terminal formatting, ANSI truecolor styling, Rich markup, Unicode cell-width layout, tables, trees, charts, syntax highlighting, Markdown rendering, progress/spinners, HTML/SVG export, prompts, Windows kernel32 cffi raw console, and Textual-style double-buffered TUI primitives",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/color.lm", "src/style.lm", "src/cells.lm", "src/box.lm", "src/layout.lm", "src/table.lm", "src/widgets.lm", "src/syntax.lm", "src/markdown_term.lm", "src/progress.lm", "src/console.lm", "src/tui.lm"],
+      "sha256": "309651128e15870c58d142699b2f3c8bc814aa6571d42a599c3d23082e4fc144",
+      "keywords": ["terminal", "tui", "rich", "textual", "ansi", "color", "table", "syntax", "markdown", "progress", "spinner", "cli"]
     }
   ]
 }
