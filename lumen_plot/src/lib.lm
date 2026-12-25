@@ -5,6 +5,7 @@
 import .math_expr
 import .colormaps
 import .canvas
+import .vector_font
 import .mathtext
 import .axes
 import .data_io
@@ -64,6 +65,7 @@ pub fn math_measure(tex: str, scale: i64 = 1) -> map = mathtext.math_measure(tex
 # --- Figure, Axes & Layout ---
 pub fn figure_new(width: i64, height: i64, theme_opt: map? = nil) -> map = axes.figure_new(width, height, theme_opt)
 pub fn set_figure_title(fig: map, title: str) = axes.set_figure_title(fig, title)
+pub fn set_figure_subtitle(fig: map, subtitle: str) = axes.set_figure_subtitle(fig, subtitle)
 pub fn add_subplot(fig: map, rows: i64, cols: i64, index_1based: i64) -> map = axes.add_subplot(fig, rows, cols, index_1based)
 pub fn add_subplot_rect(fig: map, rx: f64, ry: f64, rw: f64, rh: f64) -> map = axes.add_subplot_rect(fig, rx, ry, rw, rh)
 pub fn add_subplot_3d(fig: map, rows: i64, cols: i64, index_1based: i64) -> map = axes.add_subplot_3d(fig, rows, cols, index_1based)
@@ -186,6 +188,8 @@ pub fn plot_annotate(ax: map, x: f64, y: f64, text: str, color_opt: list? = nil)
 pub fn set_camera(ax: map, azim_deg: f64, elev_deg: f64, distance: f64 = 4.2, ortho: bool = true) = plot3d.set_camera(ax, azim_deg, elev_deg, distance, ortho)
 pub fn set_camera_options(ax: map, show_walls: bool, show_triad: bool) = plot3d.set_camera_options(ax, show_walls, show_triad)
 pub fn set_aspect_3d(ax: map, preserve: bool) = plot3d.set_aspect_3d(ax, preserve)
+pub fn set_floor_contours(ax: map, enabled: bool) = plot3d.set_floor_contours(ax, enabled)
+pub fn mesh3d_set_supports(series: map, supports: list) = plot3d.mesh3d_set_supports(series, supports)
 pub fn plot_surface(ax: map, fn_cb, xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64 = 32, ny: i64 = 32, cmap: str = "viridis", show_mesh: bool = true) -> map = plot3d.plot_surface(ax, fn_cb, xmin, xmax, ymin, ymax, nx, ny, cmap, show_mesh)
 pub fn plot_parametric_surface(ax: map, p_fn, u0: f64, u1: f64, v0: f64, v1: f64, nu: i64 = 24, nv: i64 = 24, cmap: str = "viridis", show_mesh: bool = true) -> map = plot3d.plot_parametric_surface(ax, p_fn, u0, u1, v0, v1, nu, nv, cmap, show_mesh)
 pub fn plot_line3d(ax: map, xs: list, ys: list, zs: list, color_opt: list? = nil, width: f64 = 1.6) -> map = plot3d.plot_line3d(ax, xs, ys, zs, color_opt, width)

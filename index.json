@@ -202,10 +202,10 @@
     {
       "name": "lumen_plot",
       "version": "0.1.0",
-      "description": "Pure-Lumen 2D/3D mathematical graphing, scientific visualization, ODE/PDE phase portraits, complex domain coloring, LaTeX-style math typesetting, statistical & engineering charts, real-time streaming, animation, and PNG/BMP/SVG/EPS/PGF/PDF/HTML export",
+      "description": "Pure-Lumen 2D/3D mathematical graphing, scientific visualization, proportional vector typography, Gouraud/Blinn-Phong 3D surfaces, ODE/PDE phase portraits, complex domain coloring, LaTeX-style math typesetting, statistical & engineering charts, real-time streaming, animation, and PNG/BMP/SVG/EPS/PGF/PDF/HTML export",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/math_expr.lm", "src/colormaps.lm", "src/canvas.lm", "src/mathtext.lm", "src/axes.lm", "src/data_io.lm", "src/calculus.lm", "src/stats.lm", "src/plot2d.lm", "src/plot3d.lm", "src/engineering.lm", "src/render_raster.lm", "src/render_svg_export.lm", "src/interactive_html.lm", "src/realtime_anim.lm"],
-      "sha256": "42c19c2a29a23c359448f590367ea6c7617473ded1bd0fd207e0acd823b92b0e",
+      "files": ["src/lib.lm", "src/math_expr.lm", "src/colormaps.lm", "src/canvas.lm", "src/vector_font.lm", "src/mathtext.lm", "src/axes.lm", "src/data_io.lm", "src/calculus.lm", "src/stats.lm", "src/plot2d.lm", "src/plot3d.lm", "src/engineering.lm", "src/render_3d.lm", "src/render_raster.lm", "src/render_svg_export.lm", "src/interactive_html.lm", "src/realtime_anim.lm"],
+      "sha256": "9b6d584183eb59c942f3428a367ce934e4d3e2a10de2de2195b62cf001615cdf",
       "keywords": ["plot", "graph", "math", "3d", "surface", "scientific", "chart", "svg", "latex", "visualization", "ode", "complex"]
     }
   ]

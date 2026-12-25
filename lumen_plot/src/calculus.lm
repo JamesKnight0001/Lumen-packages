@@ -399,12 +399,18 @@ pub fn mandelbrot_grid(xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64, ny: 
             let zr = 0.0
             let zi = 0.0
             let it = 0
-            while it < max_iter and zr * zr + zi * zi <= 4.0:
+            while it < max_iter and zr * zr + zi * zi <= 256.0:
                 let nzr = zr * zr - zi * zi + cx
                 zi = 2.0 * zr * zi + cy
                 zr = nzr
                 it = it + 1
-            row.push((it * 1.0) / (max_iter * 1.0))
+            if it >= max_iter:
+                row.push(0.0)
+            else:
+                let mag2 = math.max(zr * zr + zi * zi, 1.0001)
+                let nu = math.log(math.log(math.sqrt(mag2))) / math.log(2.0)
+                let smooth = ((it * 1.0) + 1.0 - nu) / (max_iter * 1.0)
+                row.push(math_expr.clamp_f(math.pow(math.max(smooth, 0.0), 0.72), 0.0, 1.0))
         grid.push(row)
     return {"grid": grid, "rows": h, "cols": w, "bounds": [xmin, xmax, ymin, ymax]}
 

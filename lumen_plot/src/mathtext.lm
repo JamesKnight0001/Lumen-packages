@@ -1,11 +1,12 @@
-# Built-in crisp 5x7 bitmap ASCII + vector-stroke math/Greek glyphs,
 # LaTeX-style math AST parser (\frac, ^, _, \sqrt, \sum, \int, Greek symbols),
-# Unicode converter (UTF-8 safe via bytes.buf_*), raster renderer, and SVG renderer.
+# UTF-8 safe Unicode converter, smooth proportional vector-font raster renderer
+# (bold, italic, arbitrary rotation), accurate measurement, and SVG math exporter.
 
 import bytes
 import math
 import .math_expr
 import .canvas
+import .vector_font
 
 fn utf8_from_cp(cp: i64) -> str:
     let buf = bytes.buf_new()
@@ -26,112 +27,6 @@ fn utf8_from_cp(cp: i64) -> str:
     let res = bytes.to_str(bytes.buf_to_bytes(buf))
     bytes.buf_free(buf)
     return res
-
-fn glyph_cols(ch: str) -> list:
-    let g = {
-        "A": [0x7E, 0x11, 0x11, 0x11, 0x7E],
-        "B": [0x7F, 0x49, 0x49, 0x49, 0x36],
-        "C": [0x3E, 0x41, 0x41, 0x41, 0x22],
-        "D": [0x7F, 0x41, 0x41, 0x22, 0x1C],
-        "E": [0x7F, 0x49, 0x49, 0x49, 0x41],
-        "F": [0x7F, 0x09, 0x09, 0x09, 0x01],
-        "G": [0x3E, 0x41, 0x49, 0x49, 0x7A],
-        "H": [0x7F, 0x08, 0x08, 0x08, 0x7F],
-        "I": [0x00, 0x41, 0x7F, 0x41, 0x00],
-        "J": [0x20, 0x40, 0x41, 0x3F, 0x01],
-        "K": [0x7F, 0x08, 0x14, 0x22, 0x41],
-        "L": [0x7F, 0x40, 0x40, 0x40, 0x40],
-        "M": [0x7F, 0x02, 0x0C, 0x02, 0x7F],
-        "N": [0x7F, 0x04, 0x08, 0x10, 0x7F],
-        "O": [0x3E, 0x41, 0x41, 0x41, 0x3E],
-        "P": [0x7F, 0x09, 0x09, 0x09, 0x06],
-        "Q": [0x3E, 0x41, 0x51, 0x21, 0x5E],
-        "R": [0x7F, 0x09, 0x19, 0x29, 0x46],
-        "S": [0x46, 0x49, 0x49, 0x49, 0x31],
-        "T": [0x01, 0x01, 0x7F, 0x01, 0x01],
-        "U": [0x3F, 0x40, 0x40, 0x40, 0x3F],
-        "V": [0x1F, 0x20, 0x40, 0x20, 0x1F],
-        "W": [0x3F, 0x40, 0x38, 0x40, 0x3F],
-        "X": [0x63, 0x14, 0x08, 0x14, 0x63],
-        "Y": [0x07, 0x08, 0x70, 0x08, 0x07],
-        "Z": [0x61, 0x51, 0x49, 0x45, 0x43],
-        "a": [0x20, 0x54, 0x54, 0x54, 0x78],
-        "b": [0x7F, 0x48, 0x44, 0x44, 0x38],
-        "c": [0x38, 0x44, 0x44, 0x44, 0x20],
-        "d": [0x38, 0x44, 0x44, 0x48, 0x7F],
-        "e": [0x38, 0x54, 0x54, 0x54, 0x18],
-        "f": [0x08, 0x7E, 0x09, 0x01, 0x02],
-        "g": [0x08, 0x14, 0x54, 0x54, 0x3C],
-        "h": [0x7F, 0x08, 0x04, 0x04, 0x78],
-        "i": [0x00, 0x44, 0x7D, 0x40, 0x00],
-        "j": [0x20, 0x40, 0x44, 0x3D, 0x00],
-        "k": [0x7F, 0x10, 0x28, 0x44, 0x00],
-        "l": [0x00, 0x41, 0x7F, 0x40, 0x00],
-        "m": [0x7C, 0x04, 0x18, 0x04, 0x78],
-        "n": [0x7C, 0x08, 0x04, 0x04, 0x78],
-        "o": [0x38, 0x44, 0x44, 0x44, 0x38],
-        "p": [0x7C, 0x14, 0x14, 0x14, 0x08],
-        "q": [0x08, 0x14, 0x14, 0x18, 0x7C],
-        "r": [0x7C, 0x08, 0x04, 0x04, 0x08],
-        "s": [0x48, 0x54, 0x54, 0x54, 0x20],
-        "t": [0x04, 0x3F, 0x44, 0x40, 0x20],
-        "u": [0x3C, 0x40, 0x40, 0x20, 0x7C],
-        "v": [0x1C, 0x20, 0x40, 0x20, 0x1C],
-        "w": [0x3C, 0x40, 0x30, 0x40, 0x3C],
-        "x": [0x44, 0x28, 0x10, 0x28, 0x44],
-        "y": [0x0C, 0x50, 0x50, 0x50, 0x3C],
-        "z": [0x44, 0x64, 0x54, 0x4C, 0x44],
-        "0": [0x3E, 0x51, 0x49, 0x45, 0x3E],
-        "1": [0x00, 0x42, 0x7F, 0x40, 0x00],
-        "2": [0x42, 0x61, 0x51, 0x49, 0x46],
-        "3": [0x21, 0x41, 0x45, 0x4B, 0x31],
-        "4": [0x18, 0x14, 0x12, 0x7F, 0x10],
-        "5": [0x27, 0x45, 0x45, 0x45, 0x39],
-        "6": [0x3C, 0x4A, 0x49, 0x49, 0x30],
-        "7": [0x01, 0x71, 0x09, 0x05, 0x03],
-        "8": [0x36, 0x49, 0x49, 0x49, 0x36],
-        "9": [0x06, 0x49, 0x49, 0x29, 0x1E],
-        ".": [0x00, 0x60, 0x60, 0x00, 0x00],
-        ",": [0x00, 0x80, 0x70, 0x30, 0x00],
-        ":": [0x00, 0x36, 0x36, 0x00, 0x00],
-        ";": [0x00, 0x80, 0x76, 0x36, 0x00],
-        "!": [0x00, 0x00, 0x5F, 0x00, 0x00],
-        "?": [0x02, 0x01, 0x51, 0x09, 0x06],
-        "-": [0x08, 0x08, 0x08, 0x08, 0x08],
-        "+": [0x08, 0x08, 0x3E, 0x08, 0x08],
-        "=": [0x14, 0x14, 0x14, 0x14, 0x14],
-        "*": [0x14, 0x08, 0x3E, 0x08, 0x14],
-        "/": [0x20, 0x10, 0x08, 0x04, 0x02],
-        "(": [0x00, 0x1C, 0x22, 0x41, 0x00],
-        ")": [0x00, 0x41, 0x22, 0x1C, 0x00],
-        "[": [0x00, 0x7F, 0x41, 0x41, 0x00],
-        "]": [0x00, 0x41, 0x41, 0x7F, 0x00],
-        "<": [0x08, 0x14, 0x22, 0x41, 0x00],
-        ">": [0x00, 0x41, 0x22, 0x14, 0x08],
-        "_": [0x40, 0x40, 0x40, 0x40, 0x40],
-        "^": [0x04, 0x02, 0x01, 0x02, 0x04],
-        "%": [0x23, 0x13, 0x08, 0x64, 0x62],
-        "#": [0x14, 0x7F, 0x14, 0x7F, 0x14],
-        "@": [0x32, 0x49, 0x79, 0x41, 0x3E],
-        "|": [0x00, 0x00, 0x7F, 0x00, 0x00],
-        "~": [0x08, 0x04, 0x08, 0x10, 0x08],
-        "'": [0x00, 0x05, 0x03, 0x00, 0x00],
-        "\"": [0x00, 0x07, 0x00, 0x07, 0x00],
-        "pi_sym": [0x04, 0x7C, 0x04, 0x7C, 0x44],
-        "theta_sym": [0x3E, 0x49, 0x49, 0x49, 0x3E],
-        "alpha_sym": [0x38, 0x44, 0x44, 0x38, 0x44],
-        "beta_sym": [0x7E, 0x49, 0x49, 0x36, 0x00],
-        "sigma_sym": [0x38, 0x44, 0x44, 0x2C, 0x04],
-        "sum_sym": [0x63, 0x55, 0x49, 0x41, 0x63],
-        "int_sym": [0x40, 0x40, 0x7F, 0x01, 0x01],
-        "inf_sym": [0x18, 0x24, 0x18, 0x24, 0x18],
-        "sqrt_sym": [0x10, 0x20, 0x40, 0x3E, 0x01],
-        "pm_sym": [0x44, 0x44, 0x5F, 0x44, 0x44],
-        "deg_sym": [0x06, 0x09, 0x09, 0x06, 0x00],
-    }
-    if g.has(ch):
-        return g[ch]
-    return [0x00, 0x00, 0x00, 0x00, 0x00]
 
 fn sym_codepoint(cmd: str) -> i64:
     let m = {
@@ -186,7 +81,14 @@ fn raster_sym_key(cmd: str) -> str:
         "theta": "theta_sym",
         "alpha": "alpha_sym",
         "beta": "beta_sym",
+        "gamma": "gamma_sym",
         "sigma": "sigma_sym",
+        "Delta": "Delta_sym",
+        "mu": "mu_sym",
+        "omega": "omega_sym",
+        "lambda": "lambda_sym",
+        "tau": "tau_sym",
+        "phi": "phi_sym",
         "sum": "sum_sym",
         "Sigma": "sum_sym",
         "int": "int_sym",
@@ -195,8 +97,14 @@ fn raster_sym_key(cmd: str) -> str:
         "sqrt": "sqrt_sym",
         "pm": "pm_sym",
         "deg": "deg_sym",
-        "times": "x",
-        "cdot": ".",
+        "times": "times_sym",
+        "cdot": "cdot_sym",
+        "le": "le_sym",
+        "ge": "ge_sym",
+        "ne": "ne_sym",
+        "to": "to_sym",
+        "nabla": "nabla_sym",
+        "partial": "partial_sym",
     }
     if m.has(cmd):
         return str(m[cmd])
@@ -204,7 +112,6 @@ fn raster_sym_key(cmd: str) -> str:
         return cmd[0:1]
     return " "
 
-# Read a braced group {...} or single character
 fn read_group(s: str, st: map) -> str:
     let p = int(st["pos"])
     let n = len(s)
@@ -290,97 +197,98 @@ pub fn math_to_unicode(tex: str) -> str:
             out = out + "_" + str(tk["val"])
     return out
 
-fn blit_cols(cvs: map, gx: i64, gy: i64, cols: list, sc: i64, rgba: list):
-    for col in 0..5:
-        let bits = int(cols[col])
-        for row in 0..7:
-            if ((bits >> row) & 1) != 0:
-                for sy in 0..sc:
-                    for sx in 0..sc:
-                        canvas.canvas_pixel_blend(cvs, gx + col * sc + sx, gy + row * sc + sy, rgba, 1.0)
+fn size_from_scale(scale: i64) -> f64:
+    if scale <= 1:
+        return 11.5
+    if scale == 2:
+        return 18.0
+    if scale == 3:
+        return 24.0
+    return scale * 8.5
 
-pub fn math_measure(tex: str, scale: i64) -> map:
-    let sc = math_expr.clamp_i(scale, 1, 8)
-    let adv = 6 * sc
+fn measure_tex_px(tex: str, sz: f64) -> f64:
     let toks = math_parse(tex)
-    let w = 0
+    let w = 0.0
     for tk in toks:
         let k = str(tk["k"])
-        if k == "ch" or k == "sym":
-            w = w + adv
+        if k == "ch":
+            let gd = vector_font.glyph_def(str(tk["val"]))
+            w = w + (math_expr.to_f64(gd["adv"]) + 0.055) * sz
+        elif k == "sym":
+            let gd = vector_font.glyph_def(raster_sym_key(str(tk["val"])))
+            w = w + (math_expr.to_f64(gd["adv"]) + 0.055) * sz
         elif k == "sup" or k == "sub":
-            let sub_sc = math_expr.clamp_i(sc - 1, 1, 6)
-            w = w + len(str(tk["val"])) * 6 * sub_sc
+            w = w + vector_font.measure_str_px(str(tk["val"]), sz * 0.66)
         elif k == "frac":
-            let nw = math_measure(str(tk["num"]), math_expr.clamp_i(sc - 1, 1, 6))["width"]
-            let dw = math_measure(str(tk["den"]), math_expr.clamp_i(sc - 1, 1, 6))["width"]
-            w = w + math_expr.clamp_i(int(math.max(nw, dw)) + 4, adv, 2000)
+            let nw = measure_tex_px(str(tk["num"]), sz * 0.72)
+            let dw = measure_tex_px(str(tk["den"]), sz * 0.72)
+            w = w + math.max(nw, dw) + sz * 0.45
         elif k == "sqrt":
-            w = w + adv + math_measure(str(tk["val"]), sc)["width"]
-    return {"width": w, "height": 7 * sc + 2}
+            w = w + sz * 0.52 + measure_tex_px(str(tk["val"]), sz) + sz * 0.14
+    return w
 
-pub fn math_draw_raster(cvs: map, x: i64, y: i64, tex: str, rgba: list, scale: i64, align: str):
-    let sc = math_expr.clamp_i(scale, 1, 8)
-    let adv = 6 * sc
-    let mw = int(math_measure(tex, sc)["width"])
+pub fn math_measure(tex: str, scale: i64) -> map:
+    let sz = size_from_scale(scale)
+    return {"width": int(math.ceil(measure_tex_px(tex, sz))), "height": int(math.ceil(sz * 1.15))}
+
+fn draw_tex_px(cvs: map, x: f64, y: f64, tex: str, rgba: list, sz: f64, bold: bool, align: str):
+    let mw = measure_tex_px(tex, sz)
     let cx = x
     if align == "center":
-        cx = x - mw / 2
+        cx = x - mw * 0.5
     elif align == "right":
         cx = x - mw
     let toks = math_parse(tex)
     for tk in toks:
         let k = str(tk["k"])
         if k == "ch":
-            blit_cols(cvs, cx, y, glyph_cols(str(tk["val"])), sc, rgba)
-            cx = cx + adv
+            cx = cx + vector_font.draw_sym_key(cvs, cx, y, str(tk["val"]), sz, rgba, bold, false)
         elif k == "sym":
-            blit_cols(cvs, cx, y, glyph_cols(raster_sym_key(str(tk["val"]))), sc, rgba)
-            cx = cx + adv
+            cx = cx + vector_font.draw_sym_key(cvs, cx, y, raster_sym_key(str(tk["val"])), sz, rgba, bold, false)
         elif k == "sup":
-            let sub_sc = math_expr.clamp_i(sc - 1, 1, 6)
             let s = str(tk["val"])
+            let ssz = sz * 0.66
             for i in 0..len(s):
-                blit_cols(cvs, cx, y - 3 * sub_sc, glyph_cols(s[i:i + 1]), sub_sc, rgba)
-                cx = cx + 6 * sub_sc
+                cx = cx + vector_font.draw_sym_key(cvs, cx, y - sz * 0.28, s[i:i + 1], ssz, rgba, bold, false)
         elif k == "sub":
-            let sub_sc = math_expr.clamp_i(sc - 1, 1, 6)
             let s = str(tk["val"])
+            let ssz = sz * 0.66
             for i in 0..len(s):
-                blit_cols(cvs, cx, y + 4 * sub_sc, glyph_cols(s[i:i + 1]), sub_sc, rgba)
-                cx = cx + 6 * sub_sc
+                cx = cx + vector_font.draw_sym_key(cvs, cx, y + sz * 0.36, s[i:i + 1], ssz, rgba, bold, false)
         elif k == "frac":
-            let sub_sc = math_expr.clamp_i(sc - 1, 1, 6)
-            let nw = int(math_measure(str(tk["num"]), sub_sc)["width"])
-            let dw = int(math_measure(str(tk["den"]), sub_sc)["width"])
-            let bw = int(math.max(nw, dw)) + 4
-            math_draw_raster(cvs, cx + bw / 2, y - 4 * sub_sc, str(tk["num"]), rgba, sub_sc, "center")
-            canvas.canvas_fill_rect(cvs, cx, y + 3 * sc, bw, math_expr.clamp_i(sc / 2, 1, 2), rgba)
-            math_draw_raster(cvs, cx + bw / 2, y + 4 * sc + 1, str(tk["den"]), rgba, sub_sc, "center")
-            cx = cx + bw
+            let ssz = sz * 0.72
+            let nw = measure_tex_px(str(tk["num"]), ssz)
+            let dw = measure_tex_px(str(tk["den"]), ssz)
+            let bw = math.max(nw, dw) + sz * 0.35
+            draw_tex_px(cvs, cx + bw * 0.5, y - sz * 0.42, str(tk["num"]), rgba, ssz, bold, "center")
+            let bar_y = y + sz * 0.43
+            canvas.canvas_line_aa(cvs, cx + 1.0, bar_y, cx + bw - 1.0, bar_y, rgba, math.max(sz * 0.08, 1.0))
+            draw_tex_px(cvs, cx + bw * 0.5, y + sz * 0.50, str(tk["den"]), rgba, ssz, bold, "center")
+            cx = cx + bw + sz * 0.10
         elif k == "sqrt":
-            blit_cols(cvs, cx, y, glyph_cols("sqrt_sym"), sc, rgba)
-            cx = cx + adv
-            let iw = int(math_measure(str(tk["val"]), sc)["width"])
-            canvas.canvas_fill_rect(cvs, cx - 1, y - 1, iw + 2, 1, rgba)
-            math_draw_raster(cvs, cx, y, str(tk["val"]), rgba, sc, "left")
-            cx = cx + iw
+            cx = cx + vector_font.draw_sym_key(cvs, cx, y, "sqrt_sym", sz, rgba, bold, false)
+            let iw = measure_tex_px(str(tk["val"]), sz)
+            let top_y = y + sz * 0.04
+            canvas.canvas_line_aa(cvs, cx - sz * 0.06, top_y, cx + iw + sz * 0.08, top_y, rgba, math.max(sz * 0.08, 1.0))
+            draw_tex_px(cvs, cx, y + sz * 0.05, str(tk["val"]), rgba, sz, bold, "left")
+            cx = cx + iw + sz * 0.14
+
+pub fn math_draw_raster(cvs: map, x: i64, y: i64, tex: str, rgba: list, scale: i64, align: str):
+    let sz = size_from_scale(scale)
+    draw_tex_px(cvs, x * 1.0, y * 1.0, tex, rgba, sz, scale >= 2, align)
+
+pub fn text_draw_styled(cvs: map, x: f64, y: f64, s: str, rgba: list, sz: f64, bold: bool, italic: bool, align: str, angle_deg: f64):
+    if angle_deg == 0.0 and (s.contains("\\") or s.contains("^") or s.contains("_") or s.contains("$")):
+        draw_tex_px(cvs, x, y, s, rgba, sz, bold, align)
+        return
+    let disp = s
+    if s.contains("\\") or s.contains("$"):
+        disp = math_to_unicode(s)
+    vector_font.draw_str_rot(cvs, x, y, disp, sz, rgba, bold, italic, align, angle_deg)
 
 pub fn text_draw_raster(cvs: map, x: i64, y: i64, s: str, rgba: list, scale: i64, align: str):
-    if s.contains("\\") or s.contains("^") or s.contains("_") or s.contains("$"):
-        math_draw_raster(cvs, x, y, s, rgba, scale, align)
-        return
-    let sc = math_expr.clamp_i(scale, 1, 8)
-    let adv = 6 * sc
-    let w = len(s) * adv
-    let cx = x
-    if align == "center":
-        cx = x - w / 2
-    elif align == "right":
-        cx = x - w
-    for i in 0..len(s):
-        blit_cols(cvs, cx, y, glyph_cols(s[i:i + 1]), sc, rgba)
-        cx = cx + adv
+    let sz = size_from_scale(scale)
+    text_draw_styled(cvs, x * 1.0, y * 1.0, s, rgba, sz, scale >= 2, false, align, 0.0)
 
 pub fn svg_escape(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
@@ -390,4 +298,4 @@ pub fn math_to_svg(x: f64, y: f64, tex: str, fill_css: str, font_size: f64, anch
     let xf = ""
     if math.abs(rotate_deg) > 0.01:
         xf = " transform=\"rotate(" + str(rotate_deg) + " " + str(x) + " " + str(y) + ")\""
-    return "<text x=\"" + str(x) + "\" y=\"" + str(y) + "\" fill=\"" + fill_css + "\" font-family=\"DejaVu Sans, Segoe UI, sans-serif\" font-size=\"" + str(font_size) + "\" text-anchor=\"" + anchor + "\"" + xf + ">" + svg_escape(uni) + "</text>"
+    return "<text x=\"" + str(x) + "\" y=\"" + str(y) + "\" fill=\"" + fill_css + "\" font-family=\"Inter, DejaVu Sans, Segoe UI, system-ui, sans-serif\" font-size=\"" + str(font_size) + "\" text-anchor=\"" + anchor + "\"" + xf + ">" + svg_escape(uni) + "</text>"

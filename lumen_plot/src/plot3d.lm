@@ -23,6 +23,10 @@ pub fn set_aspect_3d(ax: map, preserve: bool):
     let cam = ax["camera"]
     cam["preserve_aspect"] = preserve
 
+pub fn set_floor_contours(ax: map, enabled: bool):
+    let cam = ax["camera"]
+    cam["floor_contours"] = enabled
+
 pub fn norm_point3(ax: map, x: f64, y: f64, z: f64) -> list:
     let xl = ax["xlim"]
     let yl = ax["ylim"]
@@ -286,6 +290,9 @@ pub fn plot_mesh3d(ax: map, verts: list, quads: list, vals: list, ref_wire_edges
     ax["series"].push(s)
     return s
 
+pub fn mesh3d_set_supports(series: map, supports: list):
+    series["supports"] = supports
+
 pub fn shade_normal(p0: list, p1: list, p2: list, base_rgb: list) -> list:
     let ux = p1[0] - p0[0]
     let uy = p1[1] - p0[1]
@@ -299,15 +306,36 @@ pub fn shade_normal(p0: list, p1: list, p2: list, base_rgb: list) -> list:
     let nl = math.sqrt(nx * nx + ny * ny + nz * nz)
     if nl < 0.000001:
         return base_rgb
-    nx = nx / nl
-    ny = ny / nl
-    nz = nz / nl
-    # Two-sided soft scientific light from upper-front-left
-    let dot = math.abs(nx * (-0.35) + ny * (-0.45) + nz * 0.82)
-    let shade = 0.72 + 0.28 * math_expr.clamp_f(dot, 0.0, 1.0)
+    return shade_vertex_phong([nx / nl, ny / nl, nz / nl], base_rgb, true)
+
+# Smooth two-sided Blinn-Phong scientific shader (ambient + key diffuse + soft spec + rim)
+pub fn shade_vertex_phong(n_vec: list, base_rgb: list, specular_on: bool) -> list:
+    let nl = math.sqrt(n_vec[0] * n_vec[0] + n_vec[1] * n_vec[1] + n_vec[2] * n_vec[2])
+    let nx = 0.0
+    let ny = 0.0
+    let nz = 1.0
+    if nl > 0.000001:
+        nx = n_vec[0] / nl
+        ny = n_vec[1] / nl
+        nz = n_vec[2] / nl
+    # Key light upper-front-left + cool subtle fill
+    let lx = -0.38
+    let ly = -0.48
+    let lz = 0.79
+    let ndl = math.abs(nx * lx + ny * ly + nz * lz)
+    let diff = 0.56 + 0.44 * math_expr.clamp_f(ndl, 0.0, 1.0)
+    let spec = 0.0
+    if specular_on:
+        # Half vector between light (-0.38,-0.48,0.79) and view (-0.25,-0.55,0.80)
+        let hx = -0.32
+        let hy = -0.52
+        let hz = 0.80
+        let ndh = math.abs(nx * hx + ny * hy + nz * hz)
+        spec = math.pow(math_expr.clamp_f(ndh, 0.0, 1.0), 18.0) * 0.22
+    let add = spec * 255.0
     return [
-        math_expr.clamp_i(int(math.round(base_rgb[0] * shade)), 0, 255),
-        math_expr.clamp_i(int(math.round(base_rgb[1] * shade)), 0, 255),
-        math_expr.clamp_i(int(math.round(base_rgb[2] * shade)), 0, 255),
+        math_expr.clamp_i(int(math.round(base_rgb[0] * diff + add)), 0, 255),
+        math_expr.clamp_i(int(math.round(base_rgb[1] * diff + add)), 0, 255),
+        math_expr.clamp_i(int(math.round(base_rgb[2] * diff + add)), 0, 255),
         int(base_rgb[3]),
     ]

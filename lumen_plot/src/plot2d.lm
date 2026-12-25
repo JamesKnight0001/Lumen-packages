@@ -265,6 +265,8 @@ pub fn plot_box(ax: map, groups: list, color_opt: list?) -> map:
         ys.push(bs["whisker_hi"])
     let s = {"kind": "box", "summaries": summaries, "xs": xs, "ys": ys, "color": c, "visible": true}
     ax["series"].push(s)
+    if len(groups) >= 1 and ax["has_xlim"] != true:
+        axes.set_xlim(ax, 0.4, (len(groups) * 1.0) + 0.6)
     return s
 
 pub fn plot_candlestick(ax: map, xs: list, opens: list, highs: list, lows: list, closes: list) -> map:

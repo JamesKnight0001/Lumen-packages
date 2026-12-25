@@ -97,7 +97,21 @@ pub fn beam_deflection_mesh(length: f64, width: f64, depth: f64, nx: i64, max_de
     quads.push([0, 1, 2, 3])
     let last = segs * 4
     quads.push([last, last + 1, last + 2, last + 3])
-    return {"verts": verts, "quads": quads, "vals": vals, "ref_edges": ref_edges, "max_u": max_deflect}
+    let supports = [
+        [0.0, -hw * 0.55, -0.18],
+        [0.0, hw * 0.55, -0.18],
+        [length, -hw * 0.55, -0.18],
+        [length, hw * 0.55, -0.18],
+    ]
+    return {
+        "verts": verts,
+        "quads": quads,
+        "vals": vals,
+        "ref_edges": ref_edges,
+        "supports": supports,
+        "max_u": max_deflect,
+        "callout": {"pos": [length * 0.5, 0.0, -max_deflect], "label": "Max u = " + str(math.round(max_deflect * 100.0) / 100.0) + " mm"},
+    }
 
 pub fn shear_moment_data(length: f64, uniform_load: f64, n_pts: i64) -> map:
     let xs = []

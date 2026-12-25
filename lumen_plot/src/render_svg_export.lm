@@ -37,7 +37,10 @@ pub fn render_figure_svg(fig: map) -> str:
     ]
     let ftitle = str(fig["title"])
     if len(ftitle) > 0:
-        parts.push(mathtext.math_to_svg(w * 0.5, 24.0, ftitle, colormaps.rgba_to_css(theme["fg"]), 16.0, "middle", 0.0))
+        parts.push("<text x=\"" + str(w * 0.5) + "\" y=\"24\" fill=\"" + colormaps.rgba_to_css(theme["fg"]) + "\" font-family=\"Inter, DejaVu Sans, Segoe UI, system-ui, sans-serif\" font-size=\"18\" font-weight=\"700\" text-anchor=\"middle\">" + mathtext.svg_escape(mathtext.math_to_unicode(ftitle)) + "</text>")
+    let fsub = str(fig.get("subtitle", ""))
+    if len(fsub) > 0:
+        parts.push("<text x=\"" + str(w * 0.5) + "\" y=\"42\" fill=\"" + colormaps.rgba_to_css(theme["muted"]) + "\" font-family=\"Inter, DejaVu Sans, Segoe UI, system-ui, sans-serif\" font-size=\"12\" text-anchor=\"middle\">" + mathtext.svg_escape(mathtext.math_to_unicode(fsub)) + "</text>")
 
     let clip_id = 0
     for ax in fig["axes"]:
@@ -113,14 +116,14 @@ pub fn render_figure_svg(fig: map) -> str:
                     let ys = s["ys"]
                     for i in 0..len(xs):
                         pts.push(axes.data_to_screen(ax, math_expr.to_f64(xs[i]), math_expr.to_f64(ys[i])))
-                    parts.push("<polyline fill=\"none\" stroke=\"" + colormaps.rgba_to_css(s["color"]) + "\" stroke-width=\"" + str(s["width"]) + "\"" + dash_attr(str(s["style"])) + " points=\"" + pts_to_svg(pts) + "\"/>")
+                    parts.push("<polyline fill=\"none\" stroke=\"" + colormaps.rgba_to_css(s["color"]) + "\" stroke-width=\"" + str(s["width"]) + "\" stroke-linecap=\"round\" stroke-linejoin=\"round\"" + dash_attr(str(s["style"])) + " points=\"" + pts_to_svg(pts) + "\"/>")
                 elif k == "segments":
                     let col = colormaps.rgba_to_css(s["color"])
                     for seg in s["segments"]:
                         let pts = []
                         for p in seg:
                             pts.push(axes.data_to_screen(ax, math_expr.to_f64(p[0]), math_expr.to_f64(p[1])))
-                        parts.push("<polyline fill=\"none\" stroke=\"" + col + "\" stroke-width=\"" + str(s["width"]) + "\" points=\"" + pts_to_svg(pts) + "\"/>")
+                        parts.push("<polyline fill=\"none\" stroke=\"" + col + "\" stroke-width=\"" + str(s["width"]) + "\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"" + pts_to_svg(pts) + "\"/>")
                 elif k == "scatter":
                     let col = colormaps.rgba_to_css(s["color"])
                     let ms = math_expr.to_f64(s.get("marker_size", 4.0))
