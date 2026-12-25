@@ -219,12 +219,12 @@
     },
     {
       "name": "lumen_numpy",
-      "version": "0.1.0",
-      "description": "Pure-Lumen NumPy-compatible N-D array library backed by stdlib tensor.nd_* (broadcasting, slicing, masking, ufuncs, axis reductions, LU/QR/Cholesky/SVD/eigh/lstsq, FFT/RFFT/FFT2, deterministic RNG, einsum)",
+      "version": "0.2.0",
+      "description": "Comprehensive pure-Lumen NumPy 2.x-compatible N-D array library backed by stdlib tensor.nd_* (13 dtypes incl. bool & c128, broadcasting, N-D slicing, setops, ufuncs, bitwise, nan-stats, histograms, interp, full linalg incl. eig/SVD/matrix_exp/tensorsolve, Bluestein complex FFT, polynomials, rich RNG, ellipsis einsum & tensordot, and spec-compliant .npy/.npz/loadtxt/savetxt I/O)",
       "entry": "src/lib.lm",
-      "files": ["src/lib.lm", "src/core.lm", "src/shape_ops.lm", "src/ops.lm", "src/linalg.lm", "src/fft.lm", "src/random.lm", "src/einsum.lm"],
-      "sha256": "d6472663f395a981e0bdb8a0b0a29afd65daf095aae816f61d7c321cfd17be3d",
-      "keywords": ["numpy", "array", "ndarray", "tensor", "linalg", "svd", "fft", "einsum", "scientific", "math"]
+      "files": ["src/lib.lm", "src/core.lm", "src/dtypes.lm", "src/creation.lm", "src/shape_ops.lm", "src/ops.lm", "src/stats_signal.lm", "src/linalg.lm", "src/linalg_decomp.lm", "src/fft.lm", "src/random.lm", "src/polynomial.lm", "src/einsum.lm", "src/io.lm"],
+      "sha256": "c2db0f55e0cddefb48101ca805032795360015cba3f0bb90cba2d2e93f2567f6",
+      "keywords": ["numpy", "array", "ndarray", "complex", "linalg", "eig", "svd", "fft", "polynomial", "einsum", "npy", "npz", "scientific"]
     }
   ]
 }

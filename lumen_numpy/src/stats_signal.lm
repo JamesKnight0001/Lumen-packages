@@ -1,0 +1,593 @@
+# Axis-aware reductions, NaN-safe nan* suite, order stats (quantile/percentile/median),
+# cumulative ops, diff/gradient/trapezoid, convolve/correlate, cov/corrcoef, histograms,
+# digitize, bincount, and piecewise-linear interpolation (interp).
+
+import math
+import .core
+import .shape_ops
+
+fn filter_non_nan(vals: list) -> list:
+    let out = []
+    for v in vals:
+        let x = float(v)
+        if not math.isnan(x):
+            out.push(x)
+    return out
+
+fn reduce_slice(vals: list, kind: str, ddof: i64) -> f64:
+    let n = len(vals)
+    if n == 0:
+        if kind == "sum" or kind == "nansum":
+            return 0.0
+        if kind == "prod" or kind == "nanprod":
+            return 1.0
+        raise "lumen_numpy: cannot reduce empty slice with " + kind
+    if kind == "sum":
+        let acc = 0.0
+        for v in vals:
+            acc = acc + float(v)
+        return acc
+    if kind == "nansum":
+        let acc = 0.0
+        for v in vals:
+            let x = float(v)
+            if not math.isnan(x):
+                acc = acc + x
+        return acc
+    if kind == "prod":
+        let acc = 1.0
+        for v in vals:
+            acc = acc * float(v)
+        return acc
+    if kind == "nanprod":
+        let acc = 1.0
+        for v in vals:
+            let x = float(v)
+            if not math.isnan(x):
+                acc = acc * x
+        return acc
+    if kind == "mean":
+        return reduce_slice(vals, "sum", 0) / (n * 1.0)
+    if kind == "nanmean":
+        let clean = filter_non_nan(vals)
+        if len(clean) == 0:
+            return math.sqrt(-1.0)
+        return reduce_slice(clean, "mean", 0)
+    if kind == "var" or kind == "std":
+        let m = reduce_slice(vals, "mean", 0)
+        let acc = 0.0
+        for v in vals:
+            let d = float(v) - m
+            acc = acc + d * d
+        let denom = (n - ddof) * 1.0
+        if denom <= 0.0:
+            return math.sqrt(-1.0)
+        let vv = acc / denom
+        if kind == "std":
+            return math.sqrt(vv)
+        return vv
+    if kind == "nanvar" or kind == "nanstd":
+        let clean = filter_non_nan(vals)
+        if len(clean) == 0:
+            return math.sqrt(-1.0)
+        let k2 = "var"
+        if kind == "nanstd":
+            k2 = "std"
+        return reduce_slice(clean, k2, ddof)
+    if kind == "min":
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if math.isnan(x):
+                return x
+            if x < best:
+                best = x
+        return best
+    if kind == "nanmin":
+        let clean = filter_non_nan(vals)
+        if len(clean) == 0:
+            return math.sqrt(-1.0)
+        return reduce_slice(clean, "min", 0)
+    if kind == "max":
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if math.isnan(x):
+                return x
+            if x > best:
+                best = x
+        return best
+    if kind == "nanmax":
+        let clean = filter_non_nan(vals)
+        if len(clean) == 0:
+            return math.sqrt(-1.0)
+        return reduce_slice(clean, "max", 0)
+    if kind == "ptp":
+        return reduce_slice(vals, "max", 0) - reduce_slice(vals, "min", 0)
+    if kind == "argmin":
+        let bi = 0
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if x < best:
+                best = x
+                bi = i
+        return bi * 1.0
+    if kind == "argmax":
+        let bi = 0
+        let best = float(vals[0])
+        for i in 1..n:
+            let x = float(vals[i])
+            if x > best:
+                best = x
+                bi = i
+        return bi * 1.0
+    if kind == "nanargmin":
+        let bi = -1
+        let best = 0.0
+        for i in 0..n:
+            let x = float(vals[i])
+            if not math.isnan(x) and (bi == -1 or x < best):
+                best = x
+                bi = i
+        if bi == -1:
+            raise "lumen_numpy: all-NaN slice encountered in nanargmin"
+        return bi * 1.0
+    if kind == "nanargmax":
+        let bi = -1
+        let best = 0.0
+        for i in 0..n:
+            let x = float(vals[i])
+            if not math.isnan(x) and (bi == -1 or x > best):
+                best = x
+                bi = i
+        if bi == -1:
+            raise "lumen_numpy: all-NaN slice encountered in nanargmax"
+        return bi * 1.0
+    raise "lumen_numpy: unknown reduction " + kind
+
+fn reduce_axis(a: map, axis: i64, kind: str, ddof: i64, keepdims: bool):
+    let flat = core.to_flat_real(a)
+    let is_idx = kind == "argmin" or kind == "argmax" or kind == "nanargmin" or kind == "nanargmax"
+    if axis == -1:
+        let res = reduce_slice(flat, kind, ddof)
+        if is_idx:
+            return int(res)
+        return res
+    let sh = a["shape"]
+    let nd = len(sh)
+    let ax = axis
+    if ax < 0:
+        ax = ax + nd
+    if ax < 0 or ax >= nd:
+        raise "lumen_numpy: reduction axis out of range"
+    let outer = 1
+    for d in 0..ax:
+        outer = outer * int(sh[d])
+    let dim = int(sh[ax])
+    let inner = 1
+    for d in (ax + 1)..nd:
+        inner = inner * int(sh[d])
+    let out_sh = []
+    for d in 0..nd:
+        if d == ax:
+            if keepdims:
+                out_sh.push(1)
+        else:
+            out_sh.push(int(sh[d]))
+    let out = []
+    for o in 0..outer:
+        for inn in 0..inner:
+            let sl = []
+            for k in 0..dim:
+                sl.push(flat[(o * dim + k) * inner + inn])
+            let val = reduce_slice(sl, kind, ddof)
+            if is_idx:
+                out.push(int(val))
+            else:
+                out.push(val)
+    let dt = "f64"
+    if is_idx:
+        dt = "i64"
+    return core.from_flat(out_sh, out, dt)
+
+pub fn sum(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "sum", 0, keepdims)
+pub fn nansum(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nansum", 0, keepdims)
+pub fn prod(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "prod", 0, keepdims)
+pub fn nanprod(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nanprod", 0, keepdims)
+pub fn mean(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "mean", 0, keepdims)
+pub fn nanmean(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nanmean", 0, keepdims)
+pub fn variance(a: map, axis: i64 = -1, ddof: i64 = 0, keepdims: bool = false) = reduce_axis(a, axis, "var", ddof, keepdims)
+pub fn nanvar(a: map, axis: i64 = -1, ddof: i64 = 0, keepdims: bool = false) = reduce_axis(a, axis, "nanvar", ddof, keepdims)
+pub fn std(a: map, axis: i64 = -1, ddof: i64 = 0, keepdims: bool = false) = reduce_axis(a, axis, "std", ddof, keepdims)
+pub fn nanstd(a: map, axis: i64 = -1, ddof: i64 = 0, keepdims: bool = false) = reduce_axis(a, axis, "nanstd", ddof, keepdims)
+pub fn min(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "min", 0, keepdims)
+pub fn nanmin(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nanmin", 0, keepdims)
+pub fn max(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "max", 0, keepdims)
+pub fn nanmax(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "nanmax", 0, keepdims)
+pub fn ptp(a: map, axis: i64 = -1, keepdims: bool = false) = reduce_axis(a, axis, "ptp", 0, keepdims)
+pub fn argmin(a: map, axis: i64 = -1) = reduce_axis(a, axis, "argmin", 0, false)
+pub fn nanargmin(a: map, axis: i64 = -1) = reduce_axis(a, axis, "nanargmin", 0, false)
+pub fn argmax(a: map, axis: i64 = -1) = reduce_axis(a, axis, "argmax", 0, false)
+pub fn nanargmax(a: map, axis: i64 = -1) = reduce_axis(a, axis, "nanargmax", 0, false)
+
+pub fn average(a: map, weights_opt: map? = nil) -> f64:
+    let af = core.to_flat_real(core.flatten(a))
+    if weights_opt == nil:
+        return reduce_slice(af, "mean", 0)
+    let wf = core.to_flat_real(core.make_arr(weights_opt["t"], nil, weights_opt["data"], weights_opt["shape"], str(weights_opt["dtype"])))
+    if len(af) != len(wf):
+        raise "lumen_numpy.average: weights length mismatch"
+    let num = 0.0
+    let den = 0.0
+    for i in 0..len(af):
+        num = num + float(af[i]) * float(wf[i])
+        den = den + float(wf[i])
+    if den == 0.0:
+        raise "lumen_numpy.average: weights sum to zero"
+    return num / den
+
+pub fn any(a: map) -> bool:
+    for v in core.to_flat_real(a):
+        if float(v) != 0.0:
+            return true
+    return false
+
+pub fn all(a: map) -> bool:
+    for v in core.to_flat_real(a):
+        if float(v) == 0.0:
+            return false
+    return true
+
+pub fn quantile(a: map, q: f64, method: str = "linear") -> f64:
+    if q < 0.0 or q > 1.0:
+        raise "lumen_numpy: quantile must be in [0, 1]"
+    let sorted = core.to_flat_real(shape_ops.sort_1d(core.flatten(a)))
+    let n = len(sorted)
+    if n == 0:
+        raise "lumen_numpy: cannot compute quantile of empty array"
+    if n == 1:
+        return float(sorted[0])
+    let pos = q * ((n - 1) * 1.0)
+    let lo = int(math.floor(pos))
+    let hi = int(math.ceil(pos))
+    if lo == hi or method == "lower":
+        return float(sorted[lo])
+    if method == "higher":
+        return float(sorted[hi])
+    if method == "midpoint":
+        return 0.5 * (float(sorted[lo]) + float(sorted[hi]))
+    if method == "nearest":
+        return float(sorted[int(math.round(pos))])
+    let frac = pos - (lo * 1.0)
+    return float(sorted[lo]) * (1.0 - frac) + float(sorted[hi]) * frac
+
+pub fn nanquantile(a: map, q: f64, method: str = "linear") -> f64:
+    let clean = filter_non_nan(core.to_flat_real(core.flatten(a)))
+    if len(clean) == 0:
+        return math.sqrt(-1.0)
+    return quantile(core.from_flat([len(clean)], clean, "f64"), q, method)
+
+pub fn percentile(a: map, p: f64, method: str = "linear") -> f64 = quantile(a, p / 100.0, method)
+pub fn nanpercentile(a: map, p: f64, method: str = "linear") -> f64 = nanquantile(a, p / 100.0, method)
+pub fn median(a: map) -> f64 = quantile(a, 0.5, "linear")
+pub fn nanmedian(a: map) -> f64 = nanquantile(a, 0.5, "linear")
+
+pub fn cumsum(a: map) -> map:
+    let out = []
+    let acc = 0.0
+    for v in core.to_flat_real(a):
+        acc = acc + float(v)
+        out.push(acc)
+    return core.from_flat([len(out)], out, "f64")
+
+pub fn nancumsum(a: map) -> map:
+    let out = []
+    let acc = 0.0
+    for v in core.to_flat_real(a):
+        let x = float(v)
+        if not math.isnan(x):
+            acc = acc + x
+        out.push(acc)
+    return core.from_flat([len(out)], out, "f64")
+
+pub fn cumprod(a: map) -> map:
+    let out = []
+    let acc = 1.0
+    for v in core.to_flat_real(a):
+        acc = acc * float(v)
+        out.push(acc)
+    return core.from_flat([len(out)], out, "f64")
+
+pub fn nancumprod(a: map) -> map:
+    let out = []
+    let acc = 1.0
+    for v in core.to_flat_real(a):
+        let x = float(v)
+        if not math.isnan(x):
+            acc = acc * x
+        out.push(acc)
+    return core.from_flat([len(out)], out, "f64")
+
+pub fn diff(a: map, n: i64 = 1) -> map:
+    if n < 0:
+        raise "lumen_numpy: diff order must be non-negative"
+    let cur = core.to_flat_real(core.flatten(a))
+    for _ in 0..n:
+        if len(cur) <= 1:
+            return core.from_flat([0], [], "f64")
+        let nxt = []
+        for i in 1..len(cur):
+            nxt.push(float(cur[i]) - float(cur[i - 1]))
+        cur = nxt
+    return core.from_flat([len(cur)], cur, "f64")
+
+pub fn ediff1d(a: map) -> map = diff(a, 1)
+
+pub fn gradient_1d(y: map, dx: f64 = 1.0) -> map:
+    if dx == 0.0:
+        raise "lumen_numpy: gradient spacing cannot be zero"
+    let ys = core.to_flat_real(core.flatten(y))
+    let n = len(ys)
+    if n < 2:
+        raise "lumen_numpy: gradient_1d requires at least 2 elements"
+    let out = [(float(ys[1]) - float(ys[0])) / dx]
+    for i in 1..(n - 1):
+        out.push((float(ys[i + 1]) - float(ys[i - 1])) / (2.0 * dx))
+    out.push((float(ys[n - 1]) - float(ys[n - 2])) / dx)
+    return core.from_flat([n], out, "f64")
+
+pub fn trapezoid(y: map, x_opt: map? = nil, dx: f64 = 1.0) -> f64:
+    let ys = core.to_flat_real(core.flatten(y))
+    let n = len(ys)
+    if n < 2:
+        return 0.0
+    if x_opt == nil:
+        let acc = 0.0
+        for i in 1..n:
+            acc = acc + 0.5 * (float(ys[i - 1]) + float(ys[i])) * dx
+        return acc
+    let xs = core.to_flat_real(core.make_arr(x_opt["t"], nil, x_opt["data"], x_opt["shape"], str(x_opt["dtype"])))
+    if len(xs) != n:
+        raise "lumen_numpy.trapezoid: x and y length mismatch"
+    let acc = 0.0
+    for i in 1..n:
+        acc = acc + 0.5 * (float(ys[i - 1]) + float(ys[i])) * (float(xs[i]) - float(xs[i - 1]))
+    return acc
+
+pub fn trapz(y: map, dx: f64 = 1.0) -> f64 = trapezoid(y, nil, dx)
+
+pub fn convolve_1d(a: map, v: map, mode: str = "full") -> map:
+    let af = core.to_flat_real(core.flatten(a))
+    let vf = core.to_flat_real(core.flatten(v))
+    let na = len(af)
+    let nv = len(vf)
+    if na == 0 or nv == 0:
+        raise "lumen_numpy: convolve_1d inputs cannot be empty"
+    let full_n = na + nv - 1
+    let full = []
+    for i in 0..full_n:
+        let acc = 0.0
+        for k in 0..nv:
+            let ai = i - k
+            if ai >= 0 and ai < na:
+                acc = acc + float(af[ai]) * float(vf[k])
+        full.push(acc)
+    if mode == "full":
+        return core.from_flat([full_n], full, "f64")
+    if mode == "same":
+        let out_n = na
+        if nv > out_n:
+            out_n = nv
+        let start = (full_n - out_n) / 2
+        let out = []
+        for i in 0..out_n:
+            out.push(full[start + i])
+        return core.from_flat([out_n], out, "f64")
+    if mode == "valid":
+        let small = na
+        let big = nv
+        if nv < small:
+            small = nv
+            big = na
+        let out_n = big - small + 1
+        let start = small - 1
+        let out = []
+        for i in 0..out_n:
+            out.push(full[start + i])
+        return core.from_flat([out_n], out, "f64")
+    raise "lumen_numpy: unknown convolve mode '" + mode + "'"
+
+pub fn correlate_1d(a: map, v: map, mode: str = "full") -> map = convolve_1d(a, shape_ops.flip(core.flatten(v), 0), mode)
+
+pub fn bincount(a: map, minlength: i64 = 0) -> map:
+    let flat = core.to_flat_real(core.flatten(a))
+    let mx = minlength - 1
+    for v in flat:
+        let iv = int(v)
+        if iv < 0:
+            raise "lumen_numpy: bincount requires non-negative integers"
+        if iv > mx:
+            mx = iv
+    if mx > 1048576:
+        raise "lumen_numpy: bincount range too large"
+    let sz = mx + 1
+    if sz <= 0:
+        return core.from_flat([0], [], "i64")
+    let counts = []
+    for _ in 0..sz:
+        counts.push(0)
+    for v in flat:
+        let iv = int(v)
+        counts[iv] = counts[iv] + 1
+    return core.from_flat([sz], counts, "i64")
+
+pub fn digitize(x: map, bins: map, right: bool = false) -> map:
+    let side = "right"
+    if right:
+        side = "left"
+    return shape_ops.searchsorted(bins, x, side)
+
+pub fn histogram(a: map, bins: i64 = 10, density: bool = false) -> map:
+    if bins <= 0:
+        raise "lumen_numpy: histogram bins must be positive"
+    let flat = core.to_flat_real(core.flatten(a))
+    if len(flat) == 0:
+        return {"counts": core.zeros([bins], "i64"), "edges": core.from_flat([bins + 1], make_edges(0.0, 1.0, bins), "f64")}
+    let lo = reduce_slice(flat, "min", 0)
+    let hi = reduce_slice(flat, "max", 0)
+    if lo == hi:
+        lo = lo - 0.5
+        hi = hi + 0.5
+    let edges_l = make_edges(lo, hi, bins)
+    let counts = []
+    for _ in 0..bins:
+        counts.push(0)
+    let span = hi - lo
+    for v in flat:
+        let idx = int(math.floor(((float(v) - lo) / span) * (bins * 1.0)))
+        if idx < 0:
+            idx = 0
+        if idx >= bins:
+            idx = bins - 1
+        counts[idx] = counts[idx] + 1
+    if density:
+        let total = len(flat) * 1.0
+        let bw = span / (bins * 1.0)
+        let d_out = []
+        for c in counts:
+            d_out.push((c * 1.0) / (total * bw))
+        return {"counts": core.from_flat([bins], d_out, "f64"), "edges": core.from_flat([bins + 1], edges_l, "f64")}
+    return {"counts": core.from_flat([bins], counts, "i64"), "edges": core.from_flat([bins + 1], edges_l, "f64")}
+
+fn make_edges(lo: f64, hi: f64, bins: i64) -> list:
+    let out = []
+    for i in 0..(bins + 1):
+        out.push(lo + ((i * 1.0) / (bins * 1.0)) * (hi - lo))
+    return out
+
+pub fn histogram2d(x: map, y: map, bx: i64 = 10, by: i64 = 10) -> map:
+    let xf = core.to_flat_real(core.flatten(x))
+    let yf = core.to_flat_real(core.flatten(y))
+    if len(xf) != len(yf) or bx <= 0 or by <= 0:
+        raise "lumen_numpy.histogram2d: invalid inputs"
+    let xlo = reduce_slice(xf, "min", 0)
+    let xhi = reduce_slice(xf, "max", 0)
+    let ylo = reduce_slice(yf, "min", 0)
+    let yhi = reduce_slice(yf, "max", 0)
+    if xlo == xhi:
+        xlo = xlo - 0.5
+        xhi = xhi + 0.5
+    if ylo == yhi:
+        ylo = ylo - 0.5
+        yhi = yhi + 0.5
+    let counts = []
+    for _ in 0..(bx * by):
+        counts.push(0)
+    for i in 0..len(xf):
+        let ix = int(math.floor(((float(xf[i]) - xlo) / (xhi - xlo)) * (bx * 1.0)))
+        let iy = int(math.floor(((float(yf[i]) - ylo) / (yhi - ylo)) * (by * 1.0)))
+        if ix < 0:
+            ix = 0
+        if ix >= bx:
+            ix = bx - 1
+        if iy < 0:
+            iy = 0
+        if iy >= by:
+            iy = by - 1
+        counts[ix * by + iy] = counts[ix * by + iy] + 1
+    return {
+        "counts": core.from_flat([bx, by], counts, "f64"),
+        "xedges": core.from_flat([bx + 1], make_edges(xlo, xhi, bx), "f64"),
+        "yedges": core.from_flat([by + 1], make_edges(ylo, yhi, by), "f64"),
+    }
+
+pub fn interp(x: map, xp: map, fp: map, left_v: f64 = 0.0, right_v: f64 = 0.0, clamp_ends: bool = true) -> map:
+    let xpf = core.to_flat_real(core.flatten(xp))
+    let fpf = core.to_flat_real(core.flatten(fp))
+    let n = len(xpf)
+    if n == 0 or n != len(fpf):
+        raise "lumen_numpy.interp: xp and fp must be non-empty and equal length"
+    let xf = core.to_flat_real(x)
+    let out = []
+    for xv in xf:
+        let q = float(xv)
+        if q <= float(xpf[0]):
+            if clamp_ends:
+                out.push(float(fpf[0]))
+            else:
+                out.push(left_v)
+        elif q >= float(xpf[n - 1]):
+            if clamp_ends:
+                out.push(float(fpf[n - 1]))
+            else:
+                out.push(right_v)
+        else:
+            let lo = 0
+            let hi = n - 1
+            while hi - lo > 1:
+                let mid = (lo + hi) / 2
+                if float(xpf[mid]) <= q:
+                    lo = mid
+                else:
+                    hi = mid
+            let t = (q - float(xpf[lo])) / (float(xpf[hi]) - float(xpf[lo]))
+            out.push(float(fpf[lo]) * (1.0 - t) + float(fpf[hi]) * t)
+    return core.from_flat(x["shape"], out, "f64")
+
+pub fn cov(x: map, y_opt: map? = nil, ddof: i64 = 1) -> map:
+    let rows = []
+    if y_opt == nil:
+        if core.ndim(x) == 1:
+            rows.push(core.to_flat_real(x))
+        elif core.ndim(x) == 2:
+            let sh = x["shape"]
+            let xf = core.to_flat_real(x)
+            for r in 0..int(sh[0]):
+                let row = []
+                for c in 0..int(sh[1]):
+                    row.push(float(xf[r * int(sh[1]) + c]))
+                rows.push(row)
+        else:
+            raise "lumen_numpy: cov expects 1D or 2D array"
+    else:
+        let xf = core.to_flat_real(core.flatten(x))
+        let yf = core.to_flat_real(core.make_arr(y_opt["t"], nil, y_opt["data"], y_opt["shape"], str(y_opt["dtype"])))
+        if len(xf) != len(yf):
+            raise "lumen_numpy: cov inputs must have same length"
+        rows.push(xf)
+        rows.push(yf)
+    let m = len(rows)
+    let n = len(rows[0])
+    let denom = (n - ddof) * 1.0
+    if denom <= 0.0:
+        raise "lumen_numpy: insufficient samples for cov"
+    let means = []
+    for i in 0..m:
+        let s = 0.0
+        for j in 0..n:
+            s = s + float(rows[i][j])
+        means.push(s / (n * 1.0))
+    let out = []
+    for i in 0..m:
+        for j in 0..m:
+            let s = 0.0
+            for k in 0..n:
+                s = s + (float(rows[i][k]) - means[i]) * (float(rows[j][k]) - means[j])
+            out.push(s / denom)
+    return core.from_flat([m, m], out, "f64")
+
+pub fn corrcoef(x: map, y_opt: map? = nil) -> map:
+    let cm = cov(x, y_opt, 1)
+    let m = int(cm["shape"][0])
+    let cf = core.to_flat_real(cm)
+    let out = []
+    for i in 0..m:
+        let si = math.sqrt(math.max(0.0, float(cf[i * m + i])))
+        for j in 0..m:
+            let sj = math.sqrt(math.max(0.0, float(cf[j * m + j])))
+            if si == 0.0 or sj == 0.0:
+                out.push(math.sqrt(-1.0))
+            else:
+                out.push(float(cf[i * m + j]) / (si * sj))
+    return core.from_flat([m, m], out, "f64")

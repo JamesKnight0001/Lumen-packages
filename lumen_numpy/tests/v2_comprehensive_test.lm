@@ -1,0 +1,213 @@
+import math
+import lumen_numpy as np
+
+fn shape_eq(a: list, b: list) -> bool:
+    if len(a) != len(b):
+        return false
+    for i in 0..len(a):
+        if int(a[i]) != int(b[i]):
+            return false
+    return true
+
+@test
+fn test_dtypes_complex_slicing_and_setops():
+    assert(np.promote_types("i32", "f32") == "f32")
+    assert(np.promote_types("c64", "f64") == "c128")
+    assert(np.itemsize(np.zeros([2], "c128")) == 16)
+    assert(np.nbytes(np.zeros([2, 3], "f32")) == 24)
+    assert(np.finfo("f64")["bits"] == 64 and np.iinfo("u8")["max"] == 255)
+
+    let u = np.array([0, 255, 256, -1], "u8")
+    assert(np.allclose(u, np.array([0, 255, 0, 255])))
+    let b = np.array([1, 0, 2, 0], "bool")
+    assert(np.count_nonzero(b) == 2)
+
+    # First-class complex c128 arrays
+    let z = np.complex_array([1.0, 0.0], [2.0, 1.0], "c128")
+    assert(np.is_complex(z) and np.dtype(z) == "c128")
+    assert(np.allclose(np.abs(z), np.array([math.sqrt(5.0), 1.0])))
+    assert(np.allclose(np.imag(np.conj(z)), np.array([-2.0, -1.0])))
+    let ez = np.exp(np.complex_array([0.0], [3.141592653589793], "c128"))
+    assert(math.abs(np.get(np.real(ez), [0]) + 1.0) < 1.0e-10)
+    assert(math.abs(np.get(np.imag(ez), [0])) < 1.0e-10)
+    assert(np.allclose(np.log(np.exp(z)), z, 1.0e-9, 1.0e-9))
+
+    # Reverse & strided N-D slicing
+    let m = np.reshape(np.arange(0.0, 12.0, 1.0), [3, 4])
+    let rev = np.slice_nd(m, [[nil, nil, -1], [0, 4, 2]])
+    assert(shape_eq(np.shape(rev), [3, 2]))
+    assert(np.get(rev, [0, 0]) == 8.0 and np.get(rev, [2, 1]) == 2.0)
+
+    # Pad modes verified directly against NumPy 2.2.6
+    let p_in = np.array([1, 2, 3])
+    assert(np.allclose(np.pad(p_in, [[2, 2]], "reflect"), np.array([3, 2, 1, 2, 3, 2, 1])))
+    assert(np.allclose(np.pad(p_in, [[2, 2]], "symmetric"), np.array([2, 1, 1, 2, 3, 3, 2])))
+    assert(np.allclose(np.pad(p_in, [[1, 1]], "edge"), np.array([1, 1, 2, 3, 3])))
+    assert(np.allclose(np.pad(p_in, [[1, 1]], "wrap"), np.array([3, 1, 2, 3, 1])))
+
+    # Bitwise & packbits (exact NumPy 2.2.6 vector [177, 128])
+    let pb = np.packbits(np.array([1, 0, 1, 1, 0, 0, 0, 1, 1], "u8"))
+    assert(np.allclose(pb, np.array([177, 128])))
+    assert(np.allclose(np.slice_axis(np.unpackbits(pb), 0, 0, 9), np.array([1, 0, 1, 1, 0, 0, 0, 1, 1])))
+    assert(np.allclose(np.bitwise_and(np.array([6, 10], "i64"), np.array([3, 12], "i64")), np.array([2, 8])))
+
+    # Sort along axis, unique_full, setops
+    let sm = np.sort(np.array([[3, 1, 2], [6, 4, 5]]), 1)
+    assert(np.allclose(sm, np.array([[1, 2, 3], [4, 5, 6]])))
+    let uf = np.unique_full(np.array([3, 1, 2, 1, 3, 3]))
+    assert(np.allclose(uf["values"], np.array([1, 2, 3])))
+    assert(np.allclose(uf["counts"], np.array([2, 1, 3])))
+    assert(np.allclose(np.intersect1d(np.array([1, 2, 3]), np.array([2, 3, 4])), np.array([2, 3])))
+    assert(np.allclose(np.setdiff1d(np.array([1, 2, 3]), np.array([2])), np.array([1, 3])))
+    assert(np.allclose(np.setxor1d(np.array([1, 2, 3]), np.array([2, 3, 4])), np.array([1, 4])))
+    assert(np.allclose(np.isin(np.array([1, 2, 3, 4]), np.array([2, 4])), np.array([0, 1, 0, 1])))
+
+@test
+fn test_ufuncs_nanstats_hist_and_interp():
+    # Exact NumPy 2.2.6 value: logaddexp(1000, 1001) = 1001.3132616875
+    let lae = np.logaddexp(np.array([1000.0]), np.array([1001.0]))
+    assert(math.abs(np.item(lae) - 1001.3132616875) < 1.0e-8)
+
+    let nan_v = math.sqrt(-1.0)
+    let arr = np.array([1.0, nan_v, 3.0, 5.0])
+    assert(math.abs(np.nanmean(arr) - 3.0) < 1.0e-9)
+    assert(math.abs(np.nansum(arr) - 9.0) < 1.0e-9)
+    assert(math.abs(np.nanmin(arr) - 1.0) < 1.0e-9)
+    assert(math.abs(np.nanmax(arr) - 5.0) < 1.0e-9)
+    assert(math.abs(np.nanmedian(arr) - 3.0) < 1.0e-9)
+    assert(np.nanargmin(arr) == 0 and np.nanargmax(arr) == 3)
+    assert(math.abs(np.average(np.array([10.0, 20.0]), np.array([1.0, 3.0])) - 17.5) < 1.0e-9)
+    assert(math.abs(np.trapezoid(np.array([0.0, 2.0, 4.0]), np.array([0.0, 1.0, 3.0])) - 7.0) < 1.0e-9)
+
+    let iq = np.interp(np.array([0.5, 1.5, 5.0]), np.array([0.0, 1.0, 2.0]), np.array([0.0, 10.0, 20.0]))
+    assert(np.allclose(iq, np.array([5.0, 15.0, 20.0])))
+    let dg = np.digitize(np.array([0.5, 1.5, 2.5]), np.array([1.0, 2.0]))
+    assert(np.allclose(dg, np.array([0, 1, 2])))
+    let hd = np.histogram(np.array([0.0, 0.25, 0.75, 1.0]), 2, true)
+    assert(math.abs(np.sum(hd["counts"]) * 0.5 - 1.0) < 1.0e-9)
+    let h2 = np.histogram2d(np.array([0.0, 1.0]), np.array([0.0, 1.0]), 2, 2)
+    assert(shape_eq(np.shape(h2["counts"]), [2, 2]) and math.abs(np.sum(h2["counts"]) - 2.0) < 1.0e-9)
+
+@test
+fn test_linalg_v2_eig_svd_matrix_exp_and_tensorsolve():
+    # Exact NumPy 2.2.6 ground truth for non-symmetric M with complex conjugate eigenvalues (0±i, 4)
+    let m = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [2.0, 3.0, 4.0]])
+    let e = np.eig(m)
+    let evs = np.to_flat(e["values"])
+    let found_4 = false
+    let found_pi = false
+    let found_mi = false
+    for z in evs:
+        if math.abs(float(z[0]) - 4.0) < 1.0e-7 and math.abs(float(z[1])) < 1.0e-7:
+            found_4 = true
+        if math.abs(float(z[0])) < 1.0e-7 and math.abs(float(z[1]) - 1.0) < 1.0e-7:
+            found_pi = true
+        if math.abs(float(z[0])) < 1.0e-7 and math.abs(float(z[1]) + 1.0) < 1.0e-7:
+            found_mi = true
+    assert(found_4 and found_pi and found_mi)
+    # Verify A*v == lam*v for all 3 eigenpairs
+    let mc = np.astype(m, "c128")
+    let av = np.matmul(mc, e["vectors"])
+    for j in 0..3:
+        let col_av = np.reshape(np.slice_axis(av, 1, j, j + 1), [3])
+        let col_v = np.reshape(np.slice_axis(e["vectors"], 1, j, j + 1), [3])
+        let lam_v = np.mul(col_v, np.array([evs[j]], "c128"))
+        assert(np.allclose(col_av, lam_v, 1.0e-6, 1.0e-6))
+
+    let sd = np.slogdet(m)
+    assert(math.abs(sd["sign"] - 1.0) < 1.0e-9 and math.abs(sd["logabsdet"] - 1.3862943611198904) < 1.0e-8)
+
+    # Exact NumPy 2.2.6 SVD & norms
+    let rect = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    let sv = np.svdvals(rect)
+    assert(np.allclose(sv, np.array([9.525518091565, 0.514300580659]), 1.0e-7, 1.0e-7))
+    assert(math.abs(np.norm(rect, "nuc") - 10.039818672224) < 1.0e-7)
+    assert(math.abs(np.norm(rect, "2") - 9.525518091565) < 1.0e-7)
+    assert(math.abs(np.norm(np.array([[1.0, 2.0], [3.0, 4.0]]), "-1") - 4.0) < 1.0e-9)
+    let sv_full = np.svd(rect, true)
+    assert(shape_eq(np.shape(sv_full["U"]), [3, 3]))
+
+    # matrix_exp of rotation generator [[0, -pi/2], [pi/2, 0]] == [[0, -1], [1, 0]]
+    let hp = 1.5707963267948966
+    let ex = np.matrix_exp(np.array([[0.0, -hp], [hp, 0.0]]))
+    assert(np.allclose(ex, np.array([[0.0, -1.0], [1.0, 0.0]]), 1.0e-7, 1.0e-7))
+
+    # Cholesky upper=true
+    let spd = np.array([[4.0, 1.0], [1.0, 3.0]])
+    let u = np.cholesky(spd, true)
+    assert(np.allclose(np.matmul(np.T(u), u), spd, 1.0e-8, 1.0e-8))
+
+    # tensorsolve & tensorinv
+    let ta = np.eye(4)
+    let a4 = np.reshape(ta, [2, 2, 2, 2])
+    let b2 = np.array([[1.0, 2.0], [3.0, 4.0]])
+    assert(np.allclose(np.tensorsolve(a4, b2), b2, 1.0e-9, 1.0e-9))
+    assert(np.allclose(np.tensorinv(a4, 2), a4, 1.0e-9, 1.0e-9))
+
+@test
+fn test_fft_bluestein_poly_einsum_rng_and_io():
+    # Exact NumPy 2.2.6 prime-length (7) ortho FFT via Bluestein O(n log n)
+    let x7 = np.array([1.0, -2.0, 3.5, 0.0, 4.0, -1.5, 2.25])
+    let f7 = np.fft(x7, "ortho")
+    assert(np.allclose(np.real(np.ifft(f7, "ortho")), x7, 1.0e-9, 1.0e-9))
+    let f7_0 = np.get(f7, [0])
+    let f7_1 = np.get(f7, [1])
+    let f7_2 = np.get(f7, [2])
+    let f7_3 = np.get(f7, [3])
+    assert(math.abs(float(f7_0[0]) - 2.7402424293) < 1.0e-7 and math.abs(float(f7_0[1])) < 1.0e-7)
+    assert(math.abs(float(f7_1[0]) + 1.0934681869) < 1.0e-7 and math.abs(float(f7_1[1]) - 0.0694242105) < 1.0e-7)
+    assert(math.abs(float(f7_2[0]) - 0.618497752) < 1.0e-7 and math.abs(float(f7_2[1]) - 1.2040195838) < 1.0e-7)
+    assert(math.abs(float(f7_3[0]) - 0.4277248758) < 1.0e-7 and math.abs(float(f7_3[1]) - 3.6484437944) < 1.0e-7)
+
+    # Large prime-length (257) Bluestein round-trip
+    let rng = np.rng_new(99)
+    let p257 = np.rng_randn(rng, [257])
+    assert(np.allclose(np.real(np.ifft(np.fft(p257))), p257, 1.0e-8, 1.0e-8))
+
+    # 2D rfft2/irfft2 round-trip + kaiser window (exact NumPy 2.2.6 vector)
+    let g = np.array([[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]])
+    assert(np.allclose(np.irfft2(np.rfft2(g), 4), g, 1.0e-8, 1.0e-8))
+    assert(np.allclose(np.kaiser(5, 3.0), np.array([0.2048847564, 0.7269255303, 1.0, 0.7269255303, 0.2048847564]), 1.0e-7, 1.0e-7))
+
+    # Polynomial bases verified directly against NumPy 2.2.6
+    let xs = np.array([0.0, 0.5, 1.0])
+    let cs = np.array([1.0, 2.0, 3.0])
+    assert(np.allclose(np.chebval(xs, cs), np.array([-2.0, 0.5, 6.0]), 1.0e-9, 1.0e-9))
+    assert(np.allclose(np.legval(xs, cs), np.array([-0.5, 1.625, 6.0]), 1.0e-9, 1.0e-9))
+    assert(np.allclose(np.hermval(xs, cs), np.array([-5.0, 0.0, 11.0]), 1.0e-9, 1.0e-9))
+    assert(np.allclose(np.lagval(xs, cs), np.array([6.0, 2.375, -0.5]), 1.0e-9, 1.0e-9))
+    let p_fit = np.polyfit(np.array([0.0, 1.0, 2.0, 3.0]), np.array([1.0, 4.0, 9.0, 16.0]), 2)
+    assert(np.allclose(p_fit, np.array([1.0, 2.0, 1.0]), 1.0e-7, 1.0e-7))
+    let r_i = np.roots(np.array([1.0, 0.0, 1.0]))
+    assert(np.allclose(np.abs(r_i), np.ones([2]), 1.0e-8, 1.0e-8))
+    let qd = np.polydiv(np.array([1.0, -1.0, -6.0]), np.array([1.0, -3.0]))
+    assert(np.allclose(qd["q"], np.array([1.0, 2.0]), 1.0e-9, 1.0e-9))
+
+    # Ellipsis einsum + complex einsum + tensordot
+    let eb1 = np.reshape(np.arange(0.0, 12.0, 1.0), [2, 2, 3])
+    let eb2 = np.reshape(np.arange(0.0, 12.0, 1.0), [2, 3, 2])
+    assert(np.allclose(np.einsum("...ij,...jk->...ik", [eb1, eb2]), np.matmul(eb1, eb2)))
+    assert(np.allclose(np.tensordot(eb1, eb2, [2], [1]), np.einsum("aij,bjk->aibk", [eb1, eb2])))
+
+    # Extended RNG distributions
+    let d_s = np.rng_dirichlet(rng, [2.0, 3.0, 5.0])
+    assert(math.abs(np.sum(d_s) - 1.0) < 1.0e-9)
+    let p_big = np.rng_poisson(rng, 50.0, [200])
+    assert(math.abs(np.mean(p_big) - 50.0) < 3.0)
+    let mvn = np.rng_multivariate_normal(rng, np.array([1.0, -2.0]), np.array([[2.0, 0.5], [0.5, 1.0]]), 300)
+    assert(shape_eq(np.shape(mvn), [300, 2]))
+
+    # .npy & .npz binary round-trip (f64, c128, u8, bool) + hostile magic check
+    let src_z = np.complex_array([1.5, -2.5], [3.25, -4.75], "c128")
+    assert(np.allclose(np.npy_decode(np.npy_encode(src_z)), src_z, 0.0, 0.0))
+    let src_b = np.array([1, 0, 1, 1], "bool")
+    assert(np.array_equal(np.npy_decode(np.npy_encode(src_b)), src_b))
+    let arc = np.npz_decode(np.npz_encode({"z": src_z, "b": src_b}))
+    assert(np.allclose(arc["z"], src_z, 0.0, 0.0) and np.array_equal(arc["b"], src_b))
+
+    let caught = 0
+    try:
+        let _bad = np.npy_decode([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    catch _e:
+        caught = caught + 1
+    assert(caught == 1)

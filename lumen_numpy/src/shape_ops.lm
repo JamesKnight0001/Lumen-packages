@@ -1,12 +1,17 @@
-# Array manipulation, masking, stacking, splitting, conditional selection, sorting,
-# unique, searchsorted, and approximate comparison helpers (split from core.lm).
+# Array manipulation, masking, stacking, splitting, padding, tiling, sorting,
+# searching, set operations, and NumPy-style formatting.
 
 import math
 import .core
 
+fn elem_nonzero(v, is_cplx: bool) -> bool:
+    if is_cplx:
+        return float(v[0]) != 0.0 or float(v[1]) != 0.0
+    return float(v) != 0.0
+
 pub fn mask_select(a: map, mask: map) -> map:
     let af = core.to_flat(a)
-    let mf = core.to_flat(mask)
+    let mf = core.to_flat_real(mask)
     if len(af) != len(mf):
         raise "lumen_numpy: mask size mismatch"
     let out = []
@@ -14,6 +19,18 @@ pub fn mask_select(a: map, mask: map) -> map:
         if float(mf[i]) != 0.0:
             out.push(af[i])
     return core.from_flat([len(out)], out, str(a["dtype"]))
+
+pub fn compress(condition: map, a: map, axis: i64 = -1) -> map:
+    let cf = core.to_flat_real(condition)
+    if axis == -1:
+        return mask_select(core.flatten(a), condition)
+    let idxs = []
+    for i in 0..len(cf):
+        if float(cf[i]) != 0.0:
+            idxs.push(i)
+    return take(a, idxs, axis)
+
+pub fn extract(condition: map, a: map) -> map = mask_select(core.flatten(a), core.flatten(condition))
 
 pub fn take(a: map, indices: list, axis: i64 = -1) -> map:
     if axis == -1:
@@ -44,24 +61,72 @@ pub fn take(a: map, indices: list, axis: i64 = -1) -> map:
         parts.push(core.slice_axis(a, ax, ii, ii + 1))
     return concatenate(parts, ax)
 
+pub fn put(a: map, indices: list, values: list) -> map:
+    let flat = core.to_flat(a)
+    let n = len(flat)
+    let nv = len(values)
+    if nv == 0:
+        raise "lumen_numpy: put values cannot be empty"
+    for k in 0..len(indices):
+        let ii = int(indices[k])
+        if ii < 0:
+            ii = ii + n
+        if ii < 0 or ii >= n:
+            raise "lumen_numpy: put index out of bounds"
+        flat[ii] = values[k % nv]
+    return core.from_flat(a["shape"], flat, str(a["dtype"]))
+
 pub fn nonzero(a: map) -> list:
     let flat = core.to_flat(a)
+    let is_c = core.is_complex(a)
     let sh = a["shape"]
     let nd = len(sh)
     let cols = []
     for _ in 0..nd:
         cols.push([])
     for i in 0..len(flat):
-        if float(flat[i]) != 0.0:
+        if elem_nonzero(flat[i], is_c):
             let c = core.unravel_index(i, sh)
             for d in 0..nd:
                 cols[d].push(c[d])
     return cols
 
+pub fn flatnonzero(a: map) -> map:
+    let flat = core.to_flat(core.flatten(a))
+    let is_c = core.is_complex(a)
+    let out = []
+    for i in 0..len(flat):
+        if elem_nonzero(flat[i], is_c):
+            out.push(i)
+    return core.from_flat([len(out)], out, "i64")
+
+pub fn count_nonzero(a: map) -> i64:
+    let flat = core.to_flat(a)
+    let is_c = core.is_complex(a)
+    let cnt = 0
+    for v in flat:
+        if elem_nonzero(v, is_c):
+            cnt = cnt + 1
+    return cnt
+
+pub fn argwhere(a: map) -> map:
+    let flat = core.to_flat(a)
+    let is_c = core.is_complex(a)
+    let sh = a["shape"]
+    let nd = len(sh)
+    let rows = []
+    for i in 0..len(flat):
+        if elem_nonzero(flat[i], is_c):
+            let c = core.unravel_index(i, sh)
+            for d in 0..nd:
+                rows.push(int(c[d]))
+    return core.from_flat([len(rows) / nd, nd], rows, "i64")
+
 pub fn concatenate(arrays: list, axis: i64 = 0) -> map:
     if len(arrays) == 0:
         raise "lumen_numpy: concatenate requires at least one array"
-    let first = arrays[0]
+    let dt = core.result_type(arrays)
+    let first = core.astype(arrays[0], dt)
     let sh0 = first["shape"]
     let nd = len(sh0)
     let ax = axis
@@ -70,6 +135,7 @@ pub fn concatenate(arrays: list, axis: i64 = 0) -> map:
     if ax < 0 or ax >= nd:
         raise "lumen_numpy: concatenate axis out of range"
     let out_ax = 0
+    let flats = []
     for arr in arrays:
         let sh = arr["shape"]
         if len(sh) != nd:
@@ -78,6 +144,7 @@ pub fn concatenate(arrays: list, axis: i64 = 0) -> map:
             if d != ax and int(sh[d]) != int(sh0[d]):
                 raise "lumen_numpy: concatenate shape mismatch on axis " + str(d)
         out_ax = out_ax + int(sh[ax])
+        flats.push(core.to_flat(core.astype(arr, dt)))
     let out_sh = core.clone_i64_list(sh0)
     out_sh[ax] = out_ax
     let outer = 1
@@ -86,9 +153,6 @@ pub fn concatenate(arrays: list, axis: i64 = 0) -> map:
     let inner = 1
     for d in (ax + 1)..nd:
         inner = inner * int(sh0[d])
-    let flats = []
-    for arr in arrays:
-        flats.push(core.to_flat(arr))
     let out = []
     for o in 0..outer:
         for ai in 0..len(arrays):
@@ -98,7 +162,7 @@ pub fn concatenate(arrays: list, axis: i64 = 0) -> map:
             let af = flats[ai]
             for j in 0..chunk:
                 out.push(af[base + j])
-    return core.from_flat(out_sh, out, str(first["dtype"]))
+    return core.from_flat(out_sh, out, dt)
 
 pub fn stack(arrays: list, axis: i64 = 0) -> map:
     let expanded = []
@@ -122,6 +186,27 @@ pub fn hstack(arrays: list) -> map:
         return concatenate(arrays, 0)
     return concatenate(arrays, 1)
 
+pub fn dstack(arrays: list) -> map:
+    let fixed = []
+    for arr in arrays:
+        let nd = core.ndim(arr)
+        if nd == 1:
+            fixed.push(core.reshape(arr, [1, int(arr["shape"][0]), 1]))
+        elif nd == 2:
+            fixed.push(core.reshape(arr, [int(arr["shape"][0]), int(arr["shape"][1]), 1]))
+        else:
+            fixed.push(arr)
+    return concatenate(fixed, 2)
+
+pub fn column_stack(arrays: list) -> map:
+    let cols = []
+    for arr in arrays:
+        if core.ndim(arr) == 1:
+            cols.push(core.reshape(arr, [int(arr["shape"][0]), 1]))
+        else:
+            cols.push(arr)
+    return concatenate(cols, 1)
+
 pub fn split(a: map, n_parts: i64, axis: i64 = 0) -> list:
     if n_parts <= 0:
         raise "lumen_numpy: split parts must be positive"
@@ -138,22 +223,229 @@ pub fn split(a: map, n_parts: i64, axis: i64 = 0) -> list:
         out.push(core.slice_axis(a, ax, i * step, (i + 1) * step))
     return out
 
+pub fn array_split(a: map, n_parts: i64, axis: i64 = 0) -> list:
+    if n_parts <= 0:
+        raise "lumen_numpy: array_split parts must be positive"
+    let sh = a["shape"]
+    let ax = axis
+    if ax < 0:
+        ax = ax + len(sh)
+    let dim = int(sh[ax])
+    let base = dim / n_parts
+    let rem = dim % n_parts
+    let out = []
+    let pos = 0
+    for i in 0..n_parts:
+        let sz = base
+        if i < rem:
+            sz = sz + 1
+        out.push(core.slice_axis(a, ax, pos, pos + sz))
+        pos = pos + sz
+    return out
+
+pub fn hsplit(a: map, n_parts: i64) -> list:
+    if core.ndim(a) == 1:
+        return split(a, n_parts, 0)
+    return split(a, n_parts, 1)
+
+pub fn vsplit(a: map, n_parts: i64) -> list = split(a, n_parts, 0)
+
+pub fn tile(a: map, reps: list) -> map:
+    let sh = a["shape"]
+    let nd = len(sh)
+    if len(reps) > nd:
+        nd = len(reps)
+    let pad_sh = []
+    let pad_reps = []
+    for i in 0..nd:
+        let si = i - (nd - len(sh))
+        if si < 0:
+            pad_sh.push(1)
+        else:
+            pad_sh.push(int(sh[si]))
+        let ri = i - (nd - len(reps))
+        if ri < 0:
+            pad_reps.push(1)
+        else:
+            let rv = int(reps[ri])
+            if rv < 0:
+                raise "lumen_numpy: tile reps cannot be negative"
+            pad_reps.push(rv)
+    let out_sh = []
+    for i in 0..nd:
+        out_sh.push(int(pad_sh[i]) * int(pad_reps[i]))
+    let n = core.shape_numel(out_sh)
+    if n == 0:
+        return core.zeros(out_sh, str(a["dtype"]))
+    let flat = core.to_flat(a)
+    let st = core.strides_of(pad_sh)
+    let out = []
+    for fi in 0..n:
+        let oc = core.unravel_index(fi, out_sh)
+        let sidx = 0
+        for d in 0..nd:
+            sidx = sidx + (int(oc[d]) % int(pad_sh[d])) * int(st[d])
+        out.push(flat[sidx])
+    return core.from_flat(out_sh, out, str(a["dtype"]))
+
+pub fn repeat(a: map, repeats: i64, axis: i64 = -1) -> map:
+    if repeats < 0:
+        raise "lumen_numpy: repeat count must be non-negative"
+    if axis == -1:
+        let flat = core.to_flat(a)
+        let out = []
+        for v in flat:
+            for _ in 0..repeats:
+                out.push(v)
+        return core.from_flat([len(out)], out, str(a["dtype"]))
+    let sh = a["shape"]
+    let ax = axis
+    if ax < 0:
+        ax = ax + len(sh)
+    let out_sh = core.clone_i64_list(sh)
+    out_sh[ax] = int(sh[ax]) * repeats
+    let n = core.shape_numel(out_sh)
+    if n == 0:
+        return core.zeros(out_sh, str(a["dtype"]))
+    let flat = core.to_flat(a)
+    let st = core.strides_of(sh)
+    let out = []
+    for fi in 0..n:
+        let oc = core.unravel_index(fi, out_sh)
+        oc[ax] = int(oc[ax]) / repeats
+        let sidx = 0
+        for d in 0..len(sh):
+            sidx = sidx + int(oc[d]) * int(st[d])
+        out.push(flat[sidx])
+    return core.from_flat(out_sh, out, str(a["dtype"]))
+
+pub fn append(a: map, values: map) -> map = concatenate([core.flatten(a), core.flatten(values)], 0)
+
+pub fn insert(a: map, idx: i64, values: map) -> map:
+    let af = core.to_flat(core.flatten(a))
+    let vf = core.to_flat(core.flatten(values))
+    let pos = idx
+    if pos < 0:
+        pos = pos + len(af)
+    if pos < 0 or pos > len(af):
+        raise "lumen_numpy: insert index out of bounds"
+    let out = []
+    for i in 0..pos:
+        out.push(af[i])
+    for v in vf:
+        out.push(v)
+    for i in pos..len(af):
+        out.push(af[i])
+    return core.from_flat([len(out)], out, core.promote_types(str(a["dtype"]), str(values["dtype"])))
+
+pub fn delete(a: map, idx: i64) -> map:
+    let af = core.to_flat(core.flatten(a))
+    let pos = idx
+    if pos < 0:
+        pos = pos + len(af)
+    if pos < 0 or pos >= len(af):
+        raise "lumen_numpy: delete index out of bounds"
+    let out = []
+    for i in 0..len(af):
+        if i != pos:
+            out.push(af[i])
+    return core.from_flat([len(out)], out, str(a["dtype"]))
+
+pub fn trim_zeros(a: map, trim: str = "fb") -> map:
+    let flat = core.to_flat(core.flatten(a))
+    let is_c = core.is_complex(a)
+    let lo = 0
+    let hi = len(flat)
+    if trim.contains("f"):
+        while lo < hi and not elem_nonzero(flat[lo], is_c):
+            lo = lo + 1
+    if trim.contains("b"):
+        while hi > lo and not elem_nonzero(flat[hi - 1], is_c):
+            hi = hi - 1
+    let out = []
+    for i in lo..hi:
+        out.push(flat[i])
+    return core.from_flat([len(out)], out, str(a["dtype"]))
+
+fn pad_coord(idx: i64, dim: i64, mode: str) -> i64:
+    if idx >= 0 and idx < dim:
+        return idx
+    if mode == "edge":
+        if idx < 0:
+            return 0
+        return dim - 1
+    if mode == "wrap":
+        return ((idx % dim) + dim) % dim
+    if mode == "reflect":
+        if dim == 1:
+            return 0
+        let period = 2 * (dim - 1)
+        let m = ((idx % period) + period) % period
+        if m >= dim:
+            return period - m
+        return m
+    if mode == "symmetric":
+        let period = 2 * dim
+        let m = ((idx % period) + period) % period
+        if m >= dim:
+            return period - 1 - m
+        return m
+    return -1
+
+pub fn pad(a: map, pad_widths: list, mode: str = "constant", const_val: f64 = 0.0) -> map:
+    let sh = a["shape"]
+    let nd = len(sh)
+    if len(pad_widths) != nd:
+        raise "lumen_numpy: pad_widths length must match ndim"
+    let out_sh = []
+    let before = []
+    for d in 0..nd:
+        let pb = int(pad_widths[d][0])
+        let pa = int(pad_widths[d][1])
+        if pb < 0 or pa < 0:
+            raise "lumen_numpy: pad width cannot be negative"
+        before.push(pb)
+        out_sh.push(int(sh[d]) + pb + pa)
+    let n = core.shape_numel(out_sh)
+    let flat = core.to_flat(a)
+    let st = core.strides_of(sh)
+    let out = []
+    let is_c = core.is_complex(a)
+    for fi in 0..n:
+        let oc = core.unravel_index(fi, out_sh)
+        let inside = true
+        let sidx = 0
+        for d in 0..nd:
+            let mapped = pad_coord(int(oc[d]) - int(before[d]), int(sh[d]), mode)
+            if mapped < 0:
+                inside = false
+                break
+            sidx = sidx + mapped * int(st[d])
+        if inside:
+            out.push(flat[sidx])
+        elif is_c:
+            out.push([const_val, 0.0])
+        else:
+            out.push(const_val)
+    return core.from_flat(out_sh, out, str(a["dtype"]))
+
 pub fn where(cond: map, x: map, y: map) -> map:
+    let dt = core.promote_types(str(x["dtype"]), str(y["dtype"]))
     let bsh = core.broadcast_shape(core.broadcast_shape(cond["shape"], x["shape"]), y["shape"])
-    let cf = core.to_flat(core.broadcast_to(cond, bsh))
-    let xf = core.to_flat(core.broadcast_to(x, bsh))
-    let yf = core.to_flat(core.broadcast_to(y, bsh))
+    let cf = core.to_flat_real(core.broadcast_to(cond, bsh))
+    let xf = core.to_flat(core.broadcast_to(core.astype(x, dt), bsh))
+    let yf = core.to_flat(core.broadcast_to(core.astype(y, dt), bsh))
     let out = []
     for i in 0..len(cf):
         if float(cf[i]) != 0.0:
-            out.push(float(xf[i]))
+            out.push(xf[i])
         else:
-            out.push(float(yf[i]))
-    return core.from_flat(bsh, out, "f64")
+            out.push(yf[i])
+    return core.from_flat(bsh, out, dt)
 
 pub fn clip(a: map, lo: f64, hi: f64) -> map:
     let out = []
-    for v in core.to_flat(a):
+    for v in core.to_flat_real(a):
         let fv = float(v)
         if fv < lo:
             fv = lo
@@ -180,6 +472,16 @@ pub fn flip(a: map, axis: i64 = 0) -> map:
             sidx = sidx + int(c[d]) * int(st[d])
         out.push(flat[sidx])
     return core.from_flat(sh, out, str(a["dtype"]))
+
+pub fn fliplr(a: map) -> map = flip(a, 1)
+pub fn flipud(a: map) -> map = flip(a, 0)
+
+pub fn rot90(a: map, k: i64 = 1) -> map:
+    let r = ((k % 4) + 4) % 4
+    let cur = a
+    for _ in 0..r:
+        cur = flip(core.swapaxes(cur, 0, 1), 0)
+    return cur
 
 pub fn roll(a: map, shift: i64, axis: i64 = -1) -> map:
     let n = core.size(a)
@@ -212,9 +514,29 @@ pub fn roll(a: map, shift: i64, axis: i64 = -1) -> map:
 
 pub fn isclose(a: map, b: map, rtol: f64 = 0.00001, atol: f64 = 0.00000001) -> map:
     let bsh = core.broadcast_shape(a["shape"], b["shape"])
-    let af = core.to_flat(core.broadcast_to(a, bsh))
-    let bf = core.to_flat(core.broadcast_to(b, bsh))
+    let ba = core.broadcast_to(a, bsh)
+    let bb = core.broadcast_to(b, bsh)
+    let is_c = core.is_complex(ba) or core.is_complex(bb)
     let out = []
+    if is_c:
+        let ar = core.to_flat_real(ba)
+        let ai = core.to_flat_imag(ba)
+        let br = core.to_flat_real(bb)
+        let bi = core.to_flat_imag(bb)
+        for i in 0..len(ar):
+            let dr = float(ar[i]) - float(br[i])
+            let di = float(ai[i]) - float(bi[i])
+            let dist = math.hypot(dr, di)
+            let bmag = math.hypot(float(br[i]), float(bi[i]))
+            if math.isnan(dist) or math.isnan(bmag):
+                out.push(0)
+            elif dist <= atol + rtol * bmag:
+                out.push(1)
+            else:
+                out.push(0)
+        return core.from_flat(bsh, out, "bool")
+    let af = core.to_flat_real(ba)
+    let bf = core.to_flat_real(bb)
     for i in 0..len(af):
         let x = float(af[i])
         let y = float(bf[i])
@@ -224,10 +546,10 @@ pub fn isclose(a: map, b: map, rtol: f64 = 0.00001, atol: f64 = 0.00000001) -> m
             out.push(1)
         else:
             out.push(0)
-    return core.from_flat(bsh, out, "i32")
+    return core.from_flat(bsh, out, "bool")
 
 pub fn allclose(a: map, b: map, rtol: f64 = 0.00001, atol: f64 = 0.00000001) -> bool:
-    let cm = core.to_flat(isclose(a, b, rtol, atol))
+    let cm = core.to_flat_real(isclose(a, b, rtol, atol))
     for v in cm:
         if int(v) == 0:
             return false
@@ -241,8 +563,17 @@ pub fn array_equal(a: map, b: map) -> bool:
     for i in 0..len(sa):
         if int(sa[i]) != int(sb[i]):
             return false
-    let af = core.to_flat(a)
-    let bf = core.to_flat(b)
+    if core.is_complex(a) or core.is_complex(b):
+        let ar = core.to_flat_real(a)
+        let ai = core.to_flat_imag(a)
+        let br = core.to_flat_real(b)
+        let bi = core.to_flat_imag(b)
+        for i in 0..len(ar):
+            if float(ar[i]) != float(br[i]) or float(ai[i]) != float(bi[i]):
+                return false
+        return true
+    let af = core.to_flat_real(a)
+    let bf = core.to_flat_real(b)
     for i in 0..len(af):
         if float(af[i]) != float(bf[i]):
             return false
@@ -265,7 +596,12 @@ fn merge_sort_pairs(pairs: list) -> list:
     let i = 0
     let j = 0
     while i < len(left) and j < len(right):
-        if float(left[i][0]) <= float(right[j][0]):
+        let lx = float(left[i][0])
+        let rx = float(right[j][0])
+        if (not math.isnan(lx)) and (math.isnan(rx) or lx <= rx):
+            out.push(left[i])
+            i = i + 1
+        elif math.isnan(lx) and math.isnan(rx):
             out.push(left[i])
             i = i + 1
         else:
@@ -280,7 +616,7 @@ fn merge_sort_pairs(pairs: list) -> list:
     return out
 
 pub fn argsort_1d(a: map) -> map:
-    let flat = core.to_flat(a)
+    let flat = core.to_flat_real(a)
     let pairs = []
     for i in 0..len(flat):
         pairs.push([float(flat[i]), i])
@@ -292,23 +628,112 @@ pub fn argsort_1d(a: map) -> map:
 
 pub fn sort_1d(a: map) -> map:
     let flat = core.to_flat(a)
-    let idxs = core.to_flat(argsort_1d(a))
+    let idxs = core.to_flat_real(argsort_1d(a))
     let out = []
     for ii in idxs:
         out.push(flat[int(ii)])
     return core.from_flat([len(out)], out, str(a["dtype"]))
 
-pub fn unique(a: map) -> map:
-    let sorted = core.to_flat(sort_1d(core.flatten(a)))
+pub fn argsort(a: map, axis: i64 = -1) -> map:
+    if axis == -1 or core.ndim(a) == 1:
+        return argsort_1d(core.flatten(a))
+    let sh = a["shape"]
+    let nd = len(sh)
+    let ax = axis
+    if ax < 0:
+        ax = ax + nd
+    let flat = core.to_flat_real(a)
+    let outer = 1
+    for d in 0..ax:
+        outer = outer * int(sh[d])
+    let dim = int(sh[ax])
+    let inner = 1
+    for d in (ax + 1)..nd:
+        inner = inner * int(sh[d])
     let out = []
-    for i in 0..len(sorted):
-        if i == 0 or float(sorted[i]) != float(sorted[i - 1]):
-            out.push(sorted[i])
-    return core.from_flat([len(out)], out, str(a["dtype"]))
+    for _ in 0..len(flat):
+        out.push(0)
+    for o in 0..outer:
+        for inn in 0..inner:
+            let pairs = []
+            for k in 0..dim:
+                pairs.push([float(flat[(o * dim + k) * inner + inn]), k])
+            let sp = merge_sort_pairs(pairs)
+            for k in 0..dim:
+                out[(o * dim + k) * inner + inn] = int(sp[k][1])
+    return core.from_flat(sh, out, "i64")
 
-pub fn searchsorted(sorted_1d: map, vals: map) -> map:
-    let sf = core.to_flat(sorted_1d)
-    let vf = core.to_flat(vals)
+pub fn sort(a: map, axis: i64 = -1) -> map:
+    if axis == -1 or core.ndim(a) == 1:
+        return sort_1d(core.flatten(a))
+    let sh = a["shape"]
+    let nd = len(sh)
+    let ax = axis
+    if ax < 0:
+        ax = ax + nd
+    let flat = core.to_flat(a)
+    let idx = core.to_flat_real(argsort(a, ax))
+    let outer = 1
+    for d in 0..ax:
+        outer = outer * int(sh[d])
+    let dim = int(sh[ax])
+    let inner = 1
+    for d in (ax + 1)..nd:
+        inner = inner * int(sh[d])
+    let out = []
+    for _ in 0..len(flat):
+        out.push(flat[0])
+    for o in 0..outer:
+        for inn in 0..inner:
+            for k in 0..dim:
+                let dst = (o * dim + k) * inner + inn
+                let src = (o * dim + int(idx[dst])) * inner + inn
+                out[dst] = flat[src]
+    return core.from_flat(sh, out, str(a["dtype"]))
+
+pub fn partition(a: map, kth: i64) -> map = sort_1d(core.flatten(a))
+pub fn argpartition(a: map, kth: i64) -> map = argsort_1d(core.flatten(a))
+
+pub fn unique_full(a: map) -> map:
+    let flat = core.to_flat_real(core.flatten(a))
+    let n = len(flat)
+    if n == 0:
+        return {
+            "values": core.zeros([0], str(a["dtype"])),
+            "indices": core.zeros([0], "i64"),
+            "inverse": core.zeros([0], "i64"),
+            "counts": core.zeros([0], "i64"),
+        }
+    let ord = core.to_flat_real(argsort_1d(core.flatten(a)))
+    let vals = []
+    let idxs = []
+    let counts = []
+    let inv = []
+    for _ in 0..n:
+        inv.push(0)
+    for k in 0..n:
+        let orig = int(ord[k])
+        let v = float(flat[orig])
+        if len(vals) == 0 or v != float(vals[len(vals) - 1]):
+            vals.push(flat[orig])
+            idxs.push(orig)
+            counts.push(1)
+        else:
+            let last = len(counts) - 1
+            counts[last] = int(counts[last]) + 1
+        inv[orig] = len(vals) - 1
+    return {
+        "values": core.from_flat([len(vals)], vals, str(a["dtype"])),
+        "indices": core.from_flat([len(idxs)], idxs, "i64"),
+        "inverse": core.from_flat([n], inv, "i64"),
+        "counts": core.from_flat([len(counts)], counts, "i64"),
+    }
+
+pub fn unique(a: map) -> map = unique_full(a)["values"]
+
+pub fn searchsorted(sorted_1d: map, vals: map, side: str = "left") -> map:
+    let sf = core.to_flat_real(sorted_1d)
+    let vf = core.to_flat_real(vals)
     let n = len(sf)
     let out = []
     for v in vf:
@@ -317,12 +742,56 @@ pub fn searchsorted(sorted_1d: map, vals: map) -> map:
         let hi = n
         while lo < hi:
             let mid = (lo + hi) / 2
-            if float(sf[mid]) < fv:
+            let sv = float(sf[mid])
+            if (side == "right" and sv <= fv) or (side != "right" and sv < fv):
                 lo = mid + 1
             else:
                 hi = mid
         out.push(lo)
     return core.from_flat(vals["shape"], out, "i64")
+
+# --- Set Operations ---
+pub fn isin(elements: map, test_elements: map) -> map:
+    let tf = core.to_flat_real(unique(test_elements))
+    let ef = core.to_flat_real(elements)
+    let set_m = {}
+    for v in tf:
+        set_m[str(float(v))] = true
+    let out = []
+    for v in ef:
+        if set_m.has(str(float(v))):
+            out.push(1)
+        else:
+            out.push(0)
+    return core.from_flat(elements["shape"], out, "bool")
+
+pub fn union1d(a: map, b: map) -> map = unique(concatenate([core.flatten(a), core.flatten(b)], 0))
+
+pub fn intersect1d(a: map, b: map) -> map:
+    let ua = unique(a)
+    let ub = unique(b)
+    let mb = {}
+    for v in core.to_flat_real(ub):
+        mb[str(float(v))] = true
+    let out = []
+    for v in core.to_flat_real(ua):
+        if mb.has(str(float(v))):
+            out.push(v)
+    return core.from_flat([len(out)], out, str(ua["dtype"]))
+
+pub fn setdiff1d(a: map, b: map) -> map:
+    let ua = unique(a)
+    let mb = {}
+    for v in core.to_flat_real(unique(b)):
+        mb[str(float(v))] = true
+    let out = []
+    for v in core.to_flat_real(ua):
+        if not mb.has(str(float(v))):
+            out.push(v)
+    return core.from_flat([len(out)], out, str(ua["dtype"]))
+
+pub fn setxor1d(a: map, b: map) -> map:
+    return union1d(setdiff1d(a, b), setdiff1d(b, a))
 
 pub fn format_array(a: map) -> str:
     return "array(" + str(core.to_list(a)) + ", dtype=" + str(a["dtype"]) + ")"

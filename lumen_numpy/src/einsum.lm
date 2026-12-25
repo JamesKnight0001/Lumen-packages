@@ -1,7 +1,21 @@
-# Einstein summation (einsum) engine supporting explicit ("ij,jk->ik", "ii->i", "ij->",
-# "bij,bjk->bik") and implicit ("ij,jk") subscripts with strict validation and size guards.
+# Einstein summation (einsum) with ellipsis ("...") broadcasting, explicit & implicit
+# subscripts, complex c128 support, plus tensordot & einsum_path_info.
 
 import .core
+import .creation
+
+fn expand_ellipsis(spec: str, nd: i64, ell_labels: str) -> str:
+    if not spec.contains("..."):
+        return spec
+    let parts = spec.split("...")
+    if len(parts) != 2:
+        raise "lumen_numpy.einsum: multiple ellipses in subscript '" + spec + "'"
+    let fixed = len(parts[0]) + len(parts[1])
+    let need = nd - fixed
+    if need < 0:
+        raise "lumen_numpy.einsum: too few dimensions for subscript '" + spec + "'"
+    let mid = ell_labels[len(ell_labels) - need:len(ell_labels)]
+    return parts[0] + mid + parts[1]
 
 pub fn einsum(subscripts: str, operands: list) -> map:
     if len(operands) == 0:
@@ -11,9 +25,23 @@ pub fn einsum(subscripts: str, operands: list) -> map:
         raise "lumen_numpy.einsum: invalid subscript string '" + subscripts + "'"
     let lhs_str = parts[0].replace(" ", "")
     let explicit_out = len(parts) == 2
-    let in_specs = lhs_str.split(",")
-    if len(in_specs) != len(operands):
-        raise "lumen_numpy.einsum: expected " + str(len(in_specs)) + " operands, got " + str(len(operands))
+    let raw_specs = lhs_str.split(",")
+    if len(raw_specs) != len(operands):
+        raise "lumen_numpy.einsum: expected " + str(len(raw_specs)) + " operands, got " + str(len(operands))
+
+    # Determine max ellipsis dimension count
+    let ell_len = 0
+    for oi in 0..len(operands):
+        let sp = raw_specs[oi]
+        if sp.contains("..."):
+            let ep = sp.split("...")
+            let need = len(operands[oi]["shape"]) - (len(ep[0]) + len(ep[1]))
+            if need > ell_len:
+                ell_len = need
+    let ell_labels = "ZYXWVUTSRQ"[0:ell_len]
+    let in_specs = []
+    for oi in 0..len(operands):
+        in_specs.push(expand_ellipsis(raw_specs[oi], len(operands[oi]["shape"]), ell_labels))
 
     let dim_map = {}
     let label_order = []
@@ -27,8 +55,12 @@ pub fn einsum(subscripts: str, operands: list) -> map:
             let ch = spec[ai:ai + 1]
             let d = int(sh[ai])
             if dim_map.has(ch):
-                if int(dim_map[ch]) != d:
-                    raise "lumen_numpy.einsum: dimension mismatch for index '" + ch + "'"
+                let prev = int(dim_map[ch])
+                if prev != d:
+                    if prev == 1:
+                        dim_map[ch] = d
+                    elif d != 1:
+                        raise "lumen_numpy.einsum: dimension mismatch for index '" + ch + "'"
             else:
                 dim_map[ch] = d
                 label_order.push(ch)
@@ -37,14 +69,20 @@ pub fn einsum(subscripts: str, operands: list) -> map:
 
     let out_spec = ""
     if explicit_out:
-        out_spec = parts[1].replace(" ", "")
+        let raw_out = parts[1].replace(" ", "")
+        if raw_out.contains("..."):
+            out_spec = raw_out.replace("...", ell_labels)
+        else:
+            out_spec = raw_out
         for i in 0..len(out_spec):
             let ch = out_spec[i:i + 1]
             if not dim_map.has(ch):
                 raise "lumen_numpy.einsum: unknown output index '" + ch + "'"
     else:
+        for i in 0..len(ell_labels):
+            out_spec = out_spec + ell_labels[i:i + 1]
         for ch in label_order:
-            if int(label_counts[ch]) == 1:
+            if not ell_labels.contains(ch) and int(label_counts[ch]) == 1:
                 out_spec = out_spec + ch
 
     let out_sh = []
@@ -58,11 +96,15 @@ pub fn einsum(subscripts: str, operands: list) -> map:
             raise "lumen_numpy.einsum: iteration space exceeds safety limit"
         total_work = total_work * d
 
-    let out_data = []
-    for _ in 0..out_n:
-        out_data.push(0.0)
+    let is_c = false
+    for op in operands:
+        if core.is_complex(op):
+            is_c = true
+    let dt = "f64"
+    if is_c:
+        dt = "c128"
     if out_n == 0 or total_work == 0:
-        return core.from_flat(out_sh, out_data, "f64")
+        return core.zeros(out_sh, dt)
 
     let all_sh = []
     let label_pos = {}
@@ -70,29 +112,112 @@ pub fn einsum(subscripts: str, operands: list) -> map:
         let ch = label_order[i]
         all_sh.push(int(dim_map[ch]))
         label_pos[ch] = i
-
-    let op_flats = []
     let op_strides = []
     for op in operands:
-        op_flats.push(core.to_flat(op))
         op_strides.push(core.strides_of(op["shape"]))
     let out_strides = core.strides_of(out_sh)
 
+    if is_c:
+        let op_re = []
+        let op_im = []
+        for op in operands:
+            op_re.push(core.to_flat_real(op))
+            op_im.push(core.to_flat_imag(op))
+        let out_r = []
+        let out_i = []
+        for _ in 0..out_n:
+            out_r.push(0.0)
+            out_i.push(0.0)
+        for step in 0..total_work:
+            let coord = core.unravel_index(step, all_sh)
+            let pr = 1.0
+            let pi = 0.0
+            for oi in 0..len(operands):
+                let spec = in_specs[oi]
+                let sh = operands[oi]["shape"]
+                let st = op_strides[oi]
+                let fidx = 0
+                for ai in 0..len(spec):
+                    let ci = int(coord[int(label_pos[spec[ai:ai + 1]])])
+                    if int(sh[ai]) == 1:
+                        ci = 0
+                    fidx = fidx + ci * int(st[ai])
+                let np = creation.c_mul(pr, pi, float(op_re[oi][fidx]), float(op_im[oi][fidx]))
+                pr = np[0]
+                pi = np[1]
+            let oidx = 0
+            for ai in 0..len(out_spec):
+                oidx = oidx + int(coord[int(label_pos[out_spec[ai:ai + 1]])]) * int(out_strides[ai])
+            out_r[oidx] = out_r[oidx] + pr
+            out_i[oidx] = out_i[oidx] + pi
+        let out = []
+        for i in 0..out_n:
+            out.push([out_r[i], out_i[i]])
+        return core.from_flat(out_sh, out, "c128")
+
+    let op_flats = []
+    for op in operands:
+        op_flats.push(core.to_flat_real(op))
+    let out_data = []
+    for _ in 0..out_n:
+        out_data.push(0.0)
     for step in 0..total_work:
         let coord = core.unravel_index(step, all_sh)
         let prod = 1.0
         for oi in 0..len(operands):
             let spec = in_specs[oi]
+            let sh = operands[oi]["shape"]
             let st = op_strides[oi]
             let fidx = 0
             for ai in 0..len(spec):
-                let li = int(label_pos[spec[ai:ai + 1]])
-                fidx = fidx + int(coord[li]) * int(st[ai])
+                let ci = int(coord[int(label_pos[spec[ai:ai + 1]])])
+                if int(sh[ai]) == 1:
+                    ci = 0
+                fidx = fidx + ci * int(st[ai])
             prod = prod * float(op_flats[oi][fidx])
         let oidx = 0
         for ai in 0..len(out_spec):
-            let li = int(label_pos[out_spec[ai:ai + 1]])
-            oidx = oidx + int(coord[li]) * int(out_strides[ai])
+            oidx = oidx + int(coord[int(label_pos[out_spec[ai:ai + 1]])]) * int(out_strides[ai])
         out_data[oidx] = out_data[oidx] + prod
-
     return core.from_flat(out_sh, out_data, "f64")
+
+pub fn tensordot(a: map, b: map, axes_a: list, axes_b: list) -> map:
+    if len(axes_a) != len(axes_b):
+        raise "lumen_numpy.tensordot: axes lists must have equal length"
+    let na = core.ndim(a)
+    let nb = core.ndim(b)
+    let alpha = "abcdefghijklmnopqrstuvwx"
+    let a_idx = []
+    let b_idx = []
+    let cursor = 0
+    for _ in 0..na:
+        a_idx.push("")
+    for _ in 0..nb:
+        b_idx.push("")
+    for k in 0..len(axes_a):
+        let aa = int(axes_a[k])
+        let bb = int(axes_b[k])
+        if aa < 0:
+            aa = aa + na
+        if bb < 0:
+            bb = bb + nb
+        let ch = alpha[cursor:cursor + 1]
+        cursor = cursor + 1
+        a_idx[aa] = ch
+        b_idx[bb] = ch
+    let out_s = ""
+    let sa = ""
+    let sb = ""
+    for i in 0..na:
+        if len(a_idx[i]) == 0:
+            a_idx[i] = alpha[cursor:cursor + 1]
+            cursor = cursor + 1
+            out_s = out_s + a_idx[i]
+        sa = sa + a_idx[i]
+    for i in 0..nb:
+        if len(b_idx[i]) == 0:
+            b_idx[i] = alpha[cursor:cursor + 1]
+            cursor = cursor + 1
+            out_s = out_s + b_idx[i]
+        sb = sb + b_idx[i]
+    return einsum(sa + "," + sb + "->" + out_s, [a, b])

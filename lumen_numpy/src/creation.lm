@@ -1,0 +1,271 @@
+# Array creation builders & complex scalar helpers (split from core.lm).
+
+import math
+import .core
+
+pub fn arange(start: f64, stop: f64, step: f64 = 1.0, dt: str = "f64") -> map:
+    if step == 0.0:
+        raise "lumen_numpy: arange step cannot be zero"
+    let vals = []
+    let x = start
+    if step > 0.0:
+        while x < stop - 1.0e-12 * math.abs(step):
+            vals.push(x)
+            x = x + step
+            if len(vals) > core.MAX_ELEMENTS:
+                raise "lumen_numpy: arange exceeded element limit"
+    else:
+        while x > stop + 1.0e-12 * math.abs(step):
+            vals.push(x)
+            x = x + step
+            if len(vals) > core.MAX_ELEMENTS:
+                raise "lumen_numpy: arange exceeded element limit"
+    return core.from_flat([len(vals)], vals, dt)
+
+pub fn linspace(start: f64, stop: f64, num: i64, endpoint: bool = true) -> map:
+    if num < 0:
+        raise "lumen_numpy: linspace num must be non-negative"
+    if num == 0:
+        return core.from_flat([0], [], "f64")
+    if num == 1:
+        return core.from_flat([1], [start], "f64")
+    let div = (num - 1) * 1.0
+    if not endpoint:
+        div = num * 1.0
+    let vals = []
+    for i in 0..num:
+        vals.push(start + ((i * 1.0) / div) * (stop - start))
+    return core.from_flat([num], vals, "f64")
+
+pub fn logspace(start: f64, stop: f64, num: i64, base: f64 = 10.0) -> map:
+    let exps = core.to_flat(linspace(start, stop, num, true))
+    let vals = []
+    for e in exps:
+        vals.push(math.pow(base, float(e)))
+    return core.from_flat([num], vals, "f64")
+
+pub fn geomspace(start: f64, stop: f64, num: i64) -> map:
+    if start <= 0.0 or stop <= 0.0:
+        raise "lumen_numpy: geomspace requires positive start and stop"
+    return logspace(math.log10(start), math.log10(stop), num, 10.0)
+
+pub fn eye(n: i64, m: i64 = 0, k: i64 = 0, dt: str = "f64") -> map:
+    if n < 0 or m < 0:
+        raise "lumen_numpy: eye dimensions must be non-negative"
+    let cols = m
+    if cols == 0:
+        cols = n
+    let flat = []
+    for r in 0..n:
+        for c in 0..cols:
+            if c - r == k:
+                flat.push(1.0)
+            else:
+                flat.push(0.0)
+    return core.from_flat([n, cols], flat, dt)
+
+pub fn identity(n: i64, dt: str = "f64") -> map = eye(n, n, 0, dt)
+
+pub fn diag(v: map, k: i64 = 0) -> map:
+    let sh = v["shape"]
+    if len(sh) == 1:
+        let n = int(sh[0])
+        let sz = n + int(math.abs(k * 1.0))
+        let flat = []
+        for _ in 0..(sz * sz):
+            if core.is_complex(v):
+                flat.push([0.0, 0.0])
+            else:
+                flat.push(0.0)
+        let data = core.to_flat(v)
+        for i in 0..n:
+            let r = i
+            let c = i + k
+            if k < 0:
+                r = i - k
+                c = i
+            flat[r * sz + c] = data[i]
+        return core.from_flat([sz, sz], flat, str(v["dtype"]))
+    if len(sh) == 2:
+        let rows = int(sh[0])
+        let cols = int(sh[1])
+        let data = core.to_flat(v)
+        let out = []
+        for r in 0..rows:
+            let c = r + k
+            if c >= 0 and c < cols:
+                out.push(data[r * cols + c])
+        return core.from_flat([len(out)], out, str(v["dtype"]))
+    raise "lumen_numpy: diag expects 1D or 2D array"
+
+pub fn diagflat(v: map, k: i64 = 0) -> map = diag(core.flatten(v), k)
+
+pub fn tri(n: i64, m: i64 = 0, k: i64 = 0) -> map:
+    let cols = m
+    if cols == 0:
+        cols = n
+    let flat = []
+    for r in 0..n:
+        for c in 0..cols:
+            if c <= r + k:
+                flat.push(1.0)
+            else:
+                flat.push(0.0)
+    return core.from_flat([n, cols], flat, "f64")
+
+pub fn tril(a: map, k: i64 = 0) -> map:
+    let sh = a["shape"]
+    if len(sh) != 2:
+        raise "lumen_numpy: tril expects 2D array"
+    let rows = int(sh[0])
+    let cols = int(sh[1])
+    let data = core.to_flat(a)
+    let out = []
+    for r in 0..rows:
+        for c in 0..cols:
+            if c <= r + k:
+                out.push(data[r * cols + c])
+            else:
+                if core.is_complex(a):
+                    out.push([0.0, 0.0])
+                else:
+                    out.push(0.0)
+    return core.from_flat([rows, cols], out, str(a["dtype"]))
+
+pub fn triu(a: map, k: i64 = 0) -> map:
+    let sh = a["shape"]
+    if len(sh) != 2:
+        raise "lumen_numpy: triu expects 2D array"
+    let rows = int(sh[0])
+    let cols = int(sh[1])
+    let data = core.to_flat(a)
+    let out = []
+    for r in 0..rows:
+        for c in 0..cols:
+            if c >= r + k:
+                out.push(data[r * cols + c])
+            else:
+                if core.is_complex(a):
+                    out.push([0.0, 0.0])
+                else:
+                    out.push(0.0)
+    return core.from_flat([rows, cols], out, str(a["dtype"]))
+
+pub fn vander(x: map, n_cols: i64 = 0, increasing: bool = false) -> map:
+    let xf = core.to_flat(core.flatten(x))
+    let m = len(xf)
+    let n = n_cols
+    if n <= 0:
+        n = m
+    let out = []
+    for i in 0..m:
+        let xv = float(xf[i])
+        for j in 0..n:
+            let p = n - 1 - j
+            if increasing:
+                p = j
+            out.push(math.pow(xv, p * 1.0))
+    return core.from_flat([m, n], out, "f64")
+
+pub fn meshgrid(x: map, y: map, indexing: str = "xy") -> map:
+    let xs = core.to_flat(x)
+    let ys = core.to_flat(y)
+    let nx = len(xs)
+    let ny = len(ys)
+    let gx = []
+    let gy = []
+    if indexing == "ij":
+        for i in 0..nx:
+            for j in 0..ny:
+                gx.push(float(xs[i]))
+                gy.push(float(ys[j]))
+        return {"X": core.from_flat([nx, ny], gx, "f64"), "Y": core.from_flat([nx, ny], gy, "f64")}
+    for j in 0..ny:
+        for i in 0..nx:
+            gx.push(float(xs[i]))
+            gy.push(float(ys[j]))
+    return {"X": core.from_flat([ny, nx], gx, "f64"), "Y": core.from_flat([ny, nx], gy, "f64")}
+
+pub fn indices(sh: list) -> list:
+    let nd = len(sh)
+    let n = core.shape_numel(sh)
+    let grids = []
+    for d in 0..nd:
+        let out = []
+        for fi in 0..n:
+            let c = core.unravel_index(fi, sh)
+            out.push(int(c[d]))
+        grids.push(core.from_flat(sh, out, "i64"))
+    return grids
+
+pub fn fromfunction(fn_cb, sh: list) -> map:
+    let n = core.shape_numel(sh)
+    let out = []
+    for fi in 0..n:
+        let c = core.unravel_index(fi, sh)
+        out.push(float(fn_cb(c)))
+    return core.from_flat(sh, out, "f64")
+
+pub fn atleast_1d(a: map) -> map:
+    if core.ndim(a) == 0:
+        return core.reshape(a, [1])
+    return a
+
+pub fn atleast_2d(a: map) -> map:
+    if core.ndim(a) == 0:
+        return core.reshape(a, [1, 1])
+    if core.ndim(a) == 1:
+        return core.reshape(a, [1, int(a["shape"][0])])
+    return a
+
+pub fn atleast_3d(a: map) -> map:
+    let nd = core.ndim(a)
+    if nd == 0:
+        return core.reshape(a, [1, 1, 1])
+    if nd == 1:
+        return core.reshape(a, [1, int(a["shape"][0]), 1])
+    if nd == 2:
+        return core.reshape(a, [int(a["shape"][0]), int(a["shape"][1]), 1])
+    return a
+
+# --- Complex scalar math helpers ---
+pub fn c_add(ar: f64, ai: f64, br: f64, bi: f64) -> list = [ar + br, ai + bi]
+pub fn c_sub(ar: f64, ai: f64, br: f64, bi: f64) -> list = [ar - br, ai - bi]
+pub fn c_mul(ar: f64, ai: f64, br: f64, bi: f64) -> list = [ar * br - ai * bi, ar * bi + ai * br]
+
+pub fn c_div(ar: f64, ai: f64, br: f64, bi: f64) -> list:
+    let d = br * br + bi * bi
+    return [(ar * br + ai * bi) / d, (ai * br - ar * bi) / d]
+
+pub fn c_abs(ar: f64, ai: f64) -> f64 = math.hypot(ar, ai)
+
+pub fn c_exp(ar: f64, ai: f64) -> list:
+    let ea = math.exp(ar)
+    return [ea * math.cos(ai), ea * math.sin(ai)]
+
+pub fn c_log(ar: f64, ai: f64) -> list:
+    return [math.log(math.hypot(ar, ai)), math.atan2(ai, ar)]
+
+pub fn c_sqrt(ar: f64, ai: f64) -> list:
+    let r = math.hypot(ar, ai)
+    if r == 0.0:
+        return [0.0, 0.0]
+    let u = math.sqrt(math.max(0.0, 0.5 * (r + ar)))
+    let v = math.sqrt(math.max(0.0, 0.5 * (r - ar)))
+    if ai < 0.0:
+        v = -v
+    return [u, v]
+
+pub fn c_sin(ar: f64, ai: f64) -> list = [math.sin(ar) * math.cosh(ai), math.cos(ar) * math.sinh(ai)]
+pub fn c_cos(ar: f64, ai: f64) -> list = [math.cos(ar) * math.cosh(ai), -math.sin(ar) * math.sinh(ai)]
+pub fn c_sinh(ar: f64, ai: f64) -> list = [math.sinh(ar) * math.cos(ai), math.cosh(ar) * math.sin(ai)]
+pub fn c_cosh(ar: f64, ai: f64) -> list = [math.cosh(ar) * math.cos(ai), math.sinh(ar) * math.sin(ai)]
+
+pub fn c_pow(ar: f64, ai: f64, br: f64, bi: f64) -> list:
+    if ar == 0.0 and ai == 0.0:
+        if br == 0.0 and bi == 0.0:
+            return [1.0, 0.0]
+        return [0.0, 0.0]
+    let l = c_log(ar, ai)
+    let p = c_mul(l[0], l[1], br, bi)
+    return c_exp(p[0], p[1])

@@ -1,18 +1,24 @@
 [package]
 name = "lumen_numpy"
-version = "0.1.0"
-description = "Pure-Lumen NumPy-compatible N-D array, broadcasting, ufuncs, axis reductions, linear algebra (LU/QR/Cholesky/SVD/eigh/lstsq), FFT, reproducible RNG, and einsum package built on stdlib tensor + simd"
+version = "0.2.0"
+description = "Comprehensive pure-Lumen NumPy 2.x-compatible N-D array library backed by stdlib tensor.nd_* (13 dtypes incl. bool & c128, broadcasting, N-D slicing, setops, ufuncs, bitwise, nan-stats, histograms, interp, full linalg incl. eig/SVD/matrix_exp/tensorsolve, Bluestein complex FFT, polynomials, rich RNG, ellipsis einsum & tensordot, and spec-compliant .npy/.npz/loadtxt/savetxt I/O)"
 license = "MIT"
 entry = "src/lib.lm"
 repository = "https://github.com/JamesKnight0001/Lumen-packages"
-keywords = ["numpy", "array", "ndarray", "tensor", "linalg", "svd", "fft", "einsum", "scientific", "math"]
+keywords = ["numpy", "array", "ndarray", "complex", "linalg", "eig", "svd", "fft", "polynomial", "einsum", "npy", "npz", "scientific"]
 files = [
     "src/lib.lm",
     "src/core.lm",
+    "src/dtypes.lm",
+    "src/creation.lm",
     "src/shape_ops.lm",
     "src/ops.lm",
+    "src/stats_signal.lm",
     "src/linalg.lm",
+    "src/linalg_decomp.lm",
     "src/fft.lm",
     "src/random.lm",
+    "src/polynomial.lm",
     "src/einsum.lm",
+    "src/io.lm",
 ]

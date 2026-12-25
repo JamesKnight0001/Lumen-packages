@@ -118,23 +118,24 @@ fn test_linalg_decompositions_and_solvers():
 
 @test
 fn test_fft_random_and_einsum():
-    # Power-of-2 round trip
+    # Power-of-2 round trip (true c128 arrays!)
     let sig = np.array([1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0])
     let sp = np.fft(sig)
-    let back = np.ifft(sp["re"], sp["im"])
-    assert(np.allclose(back["re"], sig, 1.0e-8, 1.0e-8))
-    assert(np.allclose(back["im"], np.zeros([8]), 1.0e-8, 1.0e-8))
+    assert(np.dtype(sp) == "c128")
+    let back = np.ifft(sp)
+    assert(np.allclose(np.real(back), sig, 1.0e-8, 1.0e-8))
+    assert(np.allclose(np.imag(back), np.zeros([8]), 1.0e-8, 1.0e-8))
     assert(np.allclose(np.irfft(np.rfft(sig), 8), sig, 1.0e-8, 1.0e-8))
 
-    # Non-power-of-2 round trip (length 5)
+    # Non-power-of-2 round trip via Bluestein O(n log n) FFT (length 5)
     let sig5 = np.array([1.0, 0.0, -1.0, 2.0, 3.0])
     let sp5 = np.fft(sig5)
-    let b5 = np.ifft(sp5["re"], sp5["im"])
-    assert(np.allclose(b5["re"], sig5, 1.0e-8, 1.0e-8))
+    let b5 = np.ifft(sp5)
+    assert(np.allclose(np.real(b5), sig5, 1.0e-8, 1.0e-8))
 
     let g2 = np.array([[1.0, 2.0], [3.0, 4.0]])
     let f2 = np.fft2(g2)
-    assert(math.abs(np.get(f2["re"], [0, 0]) - 10.0) < 1.0e-8)
+    assert(math.abs(np.get(np.real(f2), [0, 0]) - 10.0) < 1.0e-8)
 
     # Reproducible RNG
     let r1 = np.rng_new(12345)

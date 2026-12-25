@@ -1,0 +1,265 @@
+# numpy.polynomial suite: power-series polynomials (polyval, polyder, polyint, polyadd,
+# polysub, polymul, polydiv, polyfit, roots via companion matrix eigvals) plus
+# Chebyshev, Legendre, Hermite, and Laguerre orthogonal bases.
+
+import math
+import .core
+import .creation
+import .linalg_decomp
+
+fn trim_lead(cs: list) -> list:
+    let i = 0
+    while i < len(cs) - 1 and math.abs(float(cs[i])) <= 1.0e-15:
+        i = i + 1
+    let out = []
+    for k in i..len(cs):
+        out.push(float(cs[k]))
+    return out
+
+pub fn polyval(coeffs: map, x: map) -> map:
+    let cf = core.to_flat_real(core.flatten(coeffs))
+    let xf = core.to_flat_real(x)
+    let out = []
+    for xv in xf:
+        let acc = 0.0
+        for c in cf:
+            acc = acc * float(xv) + float(c)
+        out.push(acc)
+    return core.from_flat(x["shape"], out, "f64")
+
+pub fn polyfit(x: map, y: map, deg: i64) -> map:
+    if deg < 0:
+        raise "lumen_numpy.polyfit: degree must be non-negative"
+    let v = creation.vander(x, deg + 1, false)
+    return linalg_decomp.lstsq(v, y, 1.0e-12)["x"]
+
+pub fn polyadd(a: map, b: map) -> map:
+    let af = core.to_flat_real(core.flatten(a))
+    let bf = core.to_flat_real(core.flatten(b))
+    let n = len(af)
+    if len(bf) > n:
+        n = len(bf)
+    let out = []
+    for i in 0..n:
+        let va = 0.0
+        let vb = 0.0
+        let ia = i - (n - len(af))
+        let ib = i - (n - len(bf))
+        if ia >= 0:
+            va = float(af[ia])
+        if ib >= 0:
+            vb = float(bf[ib])
+        out.push(va + vb)
+    return core.from_flat([len(out)], trim_lead(out), "f64")
+
+pub fn polysub(a: map, b: map) -> map:
+    let bf = core.to_flat_real(core.flatten(b))
+    let neg_b = []
+    for v in bf:
+        neg_b.push(-float(v))
+    return polyadd(a, core.from_flat([len(neg_b)], neg_b, "f64"))
+
+pub fn polymul(a: map, b: map) -> map:
+    let af = core.to_flat_real(core.flatten(a))
+    let bf = core.to_flat_real(core.flatten(b))
+    if len(af) == 0 or len(bf) == 0:
+        return core.zeros([1], "f64")
+    let n = len(af) + len(bf) - 1
+    let out = []
+    for _ in 0..n:
+        out.push(0.0)
+    for i in 0..len(af):
+        for j in 0..len(bf):
+            out[i + j] = out[i + j] + float(af[i]) * float(bf[j])
+    return core.from_flat([len(out)], trim_lead(out), "f64")
+
+pub fn polydiv(u: map, v: map) -> map:
+    let uf = trim_lead(core.to_flat_real(core.flatten(u)))
+    let vf = trim_lead(core.to_flat_real(core.flatten(v)))
+    if len(vf) == 0 or float(vf[0]) == 0.0:
+        raise "lumen_numpy.polydiv: division by zero polynomial"
+    let rem = []
+    for x in uf:
+        rem.push(float(x))
+    let nu = len(uf)
+    let nv = len(vf)
+    if nu < nv:
+        return {"q": core.zeros([1], "f64"), "r": core.from_flat([len(rem)], rem, "f64")}
+    let nq = nu - nv + 1
+    let q = []
+    for i in 0..nq:
+        let coef = rem[i] / float(vf[0])
+        q.push(coef)
+        for j in 0..nv:
+            rem[i + j] = rem[i + j] - coef * float(vf[j])
+    let r_trimmed = trim_lead(rem)
+    return {"q": core.from_flat([nq], q, "f64"), "r": core.from_flat([len(r_trimmed)], r_trimmed, "f64")}
+
+pub fn polyder(p: map, m: i64 = 1) -> map:
+    let cur = core.to_flat_real(core.flatten(p))
+    for _ in 0..m:
+        let n = len(cur)
+        if n <= 1:
+            return core.zeros([1], "f64")
+        let nxt = []
+        for i in 0..(n - 1):
+            nxt.push(float(cur[i]) * ((n - 1 - i) * 1.0))
+        cur = nxt
+    return core.from_flat([len(cur)], cur, "f64")
+
+pub fn polyint(p: map, k: f64 = 0.0) -> map:
+    let pf = core.to_flat_real(core.flatten(p))
+    let n = len(pf)
+    let out = []
+    for i in 0..n:
+        out.push(float(pf[i]) / ((n - i) * 1.0))
+    out.push(k)
+    return core.from_flat([len(out)], out, "f64")
+
+# Companion-matrix roots (highest degree first, matching numpy.roots) -> c128!
+pub fn roots(p: map) -> map:
+    let cf = trim_lead(core.to_flat_real(core.flatten(p)))
+    let deg = len(cf) - 1
+    if deg <= 0:
+        return core.zeros([0], "c128")
+    if deg == 1:
+        return core.from_flat([1], [[-cf[1] / cf[0], 0.0]], "c128")
+    let comp = []
+    for _ in 0..(deg * deg):
+        comp.push(0.0)
+    for i in 1..deg:
+        comp[i * deg + (i - 1)] = 1.0
+    for i in 0..deg:
+        comp[i] = -cf[i + 1] / cf[0]
+    return linalg_decomp.eigvals(core.from_flat([deg, deg], comp, "f64"))
+
+# --- Orthogonal Polynomial Bases (ascending degree order, matching numpy.polynomial.*) ---
+pub fn chebval(x: map, c: map) -> map:
+    let cf = core.to_flat_real(core.flatten(c))
+    let xf = core.to_flat_real(x)
+    let out = []
+    for xv in xf:
+        let xx = float(xv)
+        let n = len(cf)
+        if n == 1:
+            out.push(float(cf[0]))
+        else:
+            let b0 = 0.0
+            let b1 = 0.0
+            let i = n - 1
+            while i >= 1:
+                let nb = float(cf[i]) + 2.0 * xx * b0 - b1
+                b1 = b0
+                b0 = nb
+                i = i - 1
+            out.push(float(cf[0]) + xx * b0 - b1)
+    return core.from_flat(x["shape"], out, "f64")
+
+pub fn chebfit(x: map, y: map, deg: i64) -> map:
+    let xf = core.to_flat_real(core.flatten(x))
+    let m = len(xf)
+    let v = []
+    for i in 0..m:
+        let xx = float(xf[i])
+        let t0 = 1.0
+        let t1 = xx
+        for k in 0..(deg + 1):
+            if k == 0:
+                v.push(t0)
+            elif k == 1:
+                v.push(t1)
+            else:
+                let tn = 2.0 * xx * t1 - t0
+                v.push(tn)
+                t0 = t1
+                t1 = tn
+    return linalg_decomp.lstsq(core.from_flat([m, deg + 1], v, "f64"), y, 1.0e-12)["x"]
+
+pub fn legval(x: map, c: map) -> map:
+    let cf = core.to_flat_real(core.flatten(c))
+    let xf = core.to_flat_real(x)
+    let out = []
+    for xv in xf:
+        let xx = float(xv)
+        let acc = 0.0
+        let p0 = 1.0
+        let p1 = xx
+        for k in 0..len(cf):
+            if k == 0:
+                acc = acc + float(cf[k]) * p0
+            elif k == 1:
+                acc = acc + float(cf[k]) * p1
+            else:
+                let kf = k * 1.0
+                let pn = ((2.0 * kf - 1.0) * xx * p1 - (kf - 1.0) * p0) / kf
+                acc = acc + float(cf[k]) * pn
+                p0 = p1
+                p1 = pn
+        out.push(acc)
+    return core.from_flat(x["shape"], out, "f64")
+
+pub fn legfit(x: map, y: map, deg: i64) -> map:
+    let xf = core.to_flat_real(core.flatten(x))
+    let m = len(xf)
+    let v = []
+    for i in 0..m:
+        let xx = float(xf[i])
+        let p0 = 1.0
+        let p1 = xx
+        for k in 0..(deg + 1):
+            if k == 0:
+                v.push(p0)
+            elif k == 1:
+                v.push(p1)
+            else:
+                let kf = k * 1.0
+                let pn = ((2.0 * kf - 1.0) * xx * p1 - (kf - 1.0) * p0) / kf
+                v.push(pn)
+                p0 = p1
+                p1 = pn
+    return linalg_decomp.lstsq(core.from_flat([m, deg + 1], v, "f64"), y, 1.0e-12)["x"]
+
+pub fn hermval(x: map, c: map) -> map:
+    let cf = core.to_flat_real(core.flatten(c))
+    let xf = core.to_flat_real(x)
+    let out = []
+    for xv in xf:
+        let xx = float(xv)
+        let acc = 0.0
+        let h0 = 1.0
+        let h1 = 2.0 * xx
+        for k in 0..len(cf):
+            if k == 0:
+                acc = acc + float(cf[k]) * h0
+            elif k == 1:
+                acc = acc + float(cf[k]) * h1
+            else:
+                let hn = 2.0 * xx * h1 - 2.0 * ((k - 1) * 1.0) * h0
+                acc = acc + float(cf[k]) * hn
+                h0 = h1
+                h1 = hn
+        out.push(acc)
+    return core.from_flat(x["shape"], out, "f64")
+
+pub fn lagval(x: map, c: map) -> map:
+    let cf = core.to_flat_real(core.flatten(c))
+    let xf = core.to_flat_real(x)
+    let out = []
+    for xv in xf:
+        let xx = float(xv)
+        let acc = 0.0
+        let l0 = 1.0
+        let l1 = 1.0 - xx
+        for k in 0..len(cf):
+            if k == 0:
+                acc = acc + float(cf[k]) * l0
+            elif k == 1:
+                acc = acc + float(cf[k]) * l1
+            else:
+                let kf = k * 1.0
+                let ln = ((2.0 * kf - 1.0 - xx) * l1 - (kf - 1.0) * l0) / kf
+                acc = acc + float(cf[k]) * ln
+                l0 = l1
+                l1 = ln
+        out.push(acc)
+    return core.from_flat(x["shape"], out, "f64")

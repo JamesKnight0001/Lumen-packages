@@ -1,0 +1,251 @@
+# Dtype metadata, promotion rules, finfo/iinfo, scalar casting, and shape/stride indexing.
+# Split from core.lm so every module stays well under 800 lines.
+
+import math
+import tensor
+
+pub const MAX_ELEMENTS = 16777216
+pub const MAX_NDIM = 12
+
+pub fn is_valid_dtype(dt: str) -> bool:
+    return dt == "f64" or dt == "f32" or dt == "bf16" or dt == "i64" or dt == "i32" or dt == "i16" or dt == "i8" or dt == "u32" or dt == "u16" or dt == "u8" or dt == "bool" or dt == "c128" or dt == "c64"
+
+pub fn normalize_dtype(dt: str) -> str:
+    let d = dt.lower()
+    if d == "float64" or d == "float":
+        return "f64"
+    if d == "float32":
+        return "f32"
+    if d == "bfloat16":
+        return "bf16"
+    if d == "int64" or d == "int":
+        return "i64"
+    if d == "int32":
+        return "i32"
+    if d == "int16":
+        return "i16"
+    if d == "int8":
+        return "i8"
+    if d == "uint32":
+        return "u32"
+    if d == "uint16":
+        return "u16"
+    if d == "uint8" or d == "byte":
+        return "u8"
+    if d == "boolean":
+        return "bool"
+    if d == "complex128" or d == "complex":
+        return "c128"
+    if d == "complex64":
+        return "c64"
+    if not is_valid_dtype(d):
+        raise "lumen_numpy: unsupported dtype '" + dt + "'"
+    return d
+
+pub fn is_native_real(dt: str) -> bool:
+    return dt == "f64" or dt == "f32" or dt == "i64" or dt == "i32" or dt == "bf16"
+
+pub fn is_complex_dtype(dt: str) -> bool:
+    return dt == "c128" or dt == "c64"
+
+pub fn is_int_dtype(dt: str) -> bool:
+    return dt == "i64" or dt == "i32" or dt == "i16" or dt == "i8" or dt == "u32" or dt == "u16" or dt == "u8"
+
+pub fn is_float_dtype(dt: str) -> bool:
+    return dt == "f64" or dt == "f32" or dt == "bf16"
+
+pub fn dtype_itemsize(dt: str) -> i64:
+    let d = normalize_dtype(dt)
+    if d == "c128":
+        return 16
+    if d == "f64" or d == "i64" or d == "c64":
+        return 8
+    if d == "f32" or d == "i32" or d == "u32":
+        return 4
+    if d == "bf16" or d == "i16" or d == "u16":
+        return 2
+    return 1
+
+fn dtype_rank(dt: str) -> i64:
+    if dt == "bool":
+        return 0
+    if dt == "u8":
+        return 1
+    if dt == "i8":
+        return 2
+    if dt == "u16":
+        return 3
+    if dt == "i16":
+        return 4
+    if dt == "u32":
+        return 5
+    if dt == "i32":
+        return 6
+    if dt == "i64":
+        return 7
+    if dt == "bf16":
+        return 8
+    if dt == "f32":
+        return 9
+    if dt == "f64":
+        return 10
+    if dt == "c64":
+        return 11
+    return 12
+
+pub fn promote_types(d1_raw: str, d2_raw: str) -> str:
+    let d1 = normalize_dtype(d1_raw)
+    let d2 = normalize_dtype(d2_raw)
+    if d1 == d2:
+        return d1
+    if (d1 == "c64" and d2 == "f64") or (d1 == "f64" and d2 == "c64"):
+        return "c128"
+    if (d1 == "c64" and (d2 == "i64" or d2 == "i32" or d2 == "u32")) or (d2 == "c64" and (d1 == "i64" or d1 == "i32" or d1 == "u32")):
+        return "c128"
+    if dtype_rank(d1) >= dtype_rank(d2):
+        return d1
+    return d2
+
+pub fn result_type(arrays: list) -> str:
+    if len(arrays) == 0:
+        return "f64"
+    let acc = str(arrays[0]["dtype"])
+    for i in 1..len(arrays):
+        acc = promote_types(acc, str(arrays[i]["dtype"]))
+    return acc
+
+pub fn finfo(dt_raw: str) -> map:
+    let dt = normalize_dtype(dt_raw)
+    if dt == "f64" or dt == "c128":
+        return {"dtype": dt, "bits": 64, "eps": 2.220446049250313e-16, "min": -1.7976931348623157e308, "max": 1.7976931348623157e308, "tiny": 2.2250738585072014e-308}
+    if dt == "f32" or dt == "c64":
+        return {"dtype": dt, "bits": 32, "eps": 1.1920928955078125e-7, "min": -3.4028234663852886e38, "max": 3.4028234663852886e38, "tiny": 1.1754943508222875e-38}
+    if dt == "bf16":
+        return {"dtype": dt, "bits": 16, "eps": 0.0078125, "min": -3.38953139e38, "max": 3.38953139e38, "tiny": 1.17549435e-38}
+    raise "lumen_numpy.finfo: not a floating dtype: " + dt
+
+pub fn iinfo(dt_raw: str) -> map:
+    let dt = normalize_dtype(dt_raw)
+    if dt == "i8":
+        return {"dtype": dt, "bits": 8, "min": -128, "max": 127}
+    if dt == "u8":
+        return {"dtype": dt, "bits": 8, "min": 0, "max": 255}
+    if dt == "i16":
+        return {"dtype": dt, "bits": 16, "min": -32768, "max": 32767}
+    if dt == "u16":
+        return {"dtype": dt, "bits": 16, "min": 0, "max": 65535}
+    if dt == "i32":
+        return {"dtype": dt, "bits": 32, "min": -2147483648, "max": 2147483647}
+    if dt == "u32":
+        return {"dtype": dt, "bits": 32, "min": 0, "max": 4294967295}
+    if dt == "i64":
+        return {"dtype": dt, "bits": 64, "min": -9223372036854775807 - 1, "max": 9223372036854775807}
+    raise "lumen_numpy.iinfo: not an integer dtype: " + dt
+
+pub fn cast_scalar(v, dt: str):
+    if dt == "bool":
+        if type(v) == "bool":
+            if v:
+                return 1
+            return 0
+        if float(v) != 0.0:
+            return 1
+        return 0
+    if dt == "u8":
+        return int(v) & 255
+    if dt == "i8":
+        let x = int(v) & 255
+        if x >= 128:
+            x = x - 256
+        return x
+    if dt == "u16":
+        return int(v) & 65535
+    if dt == "i16":
+        let x = int(v) & 65535
+        if x >= 32768:
+            x = x - 65536
+        return x
+    if dt == "u32":
+        return int(v) & 4294967295
+    if dt == "i32":
+        let x = int(v) & 4294967295
+        if x >= 2147483648:
+            x = x - 4294967296
+        return x
+    if dt == "i64":
+        return int(v)
+    return float(v)
+
+pub fn clone_i64_list(xs: list) -> list:
+    let out = []
+    for x in xs:
+        out.push(int(x))
+    return out
+
+pub fn shape_numel(sh: list) -> i64:
+    if len(sh) > MAX_NDIM:
+        raise "lumen_numpy: ndim exceeds maximum of " + str(MAX_NDIM)
+    let total = 1
+    for i in 0..len(sh):
+        let d = int(sh[i])
+        if d < 0:
+            raise "lumen_numpy: negative dimension " + str(d)
+        if d > 0 and total > MAX_ELEMENTS / d:
+            raise "lumen_numpy: array element count exceeds limit"
+        total = total * d
+    return total
+
+pub fn strides_of(sh: list) -> list:
+    let n = len(sh)
+    if n == 0:
+        return []
+    let st = []
+    for _ in 0..n:
+        st.push(1)
+    let acc = 1
+    let i = n - 1
+    while i >= 0:
+        st[i] = acc
+        acc = acc * int(sh[i])
+        i = i - 1
+    return st
+
+pub fn byte_strides(a: map) -> list:
+    let isz = dtype_itemsize(str(a["dtype"]))
+    let st = strides_of(a["shape"])
+    let out = []
+    for s in st:
+        out.push(int(s) * isz)
+    return out
+
+pub fn ravel_multi_index(indices: list, sh: list) -> i64:
+    if len(indices) != len(sh):
+        raise "lumen_numpy: expected " + str(len(sh)) + " indices, got " + str(len(indices))
+    let st = strides_of(sh)
+    let flat = 0
+    for i in 0..len(sh):
+        let idx = int(indices[i])
+        let dim = int(sh[i])
+        if idx < 0:
+            idx = idx + dim
+        if idx < 0 or idx >= dim:
+            raise "lumen_numpy: index " + str(indices[i]) + " out of bounds for axis " + str(i) + " with size " + str(dim)
+        flat = flat + idx * int(st[i])
+    return flat
+
+pub fn ravel_index(indices: list, sh: list) -> i64 = ravel_multi_index(indices, sh)
+
+pub fn unravel_index(flat: i64, sh: list) -> list:
+    let n = len(sh)
+    let out = []
+    for _ in 0..n:
+        out.push(0)
+    let rem = flat
+    let i = n - 1
+    while i >= 0:
+        let dim = int(sh[i])
+        if dim > 0:
+            out[i] = rem % dim
+            rem = rem / dim
+        i = i - 1
+    return out
