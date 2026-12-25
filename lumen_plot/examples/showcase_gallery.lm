@@ -1,0 +1,156 @@
+import fs
+import math
+import lumen_plot as lp
+
+fn save_all_5(out_dir: str):
+    fs.mkdir_all(out_dir)
+
+    # 1. 3D Surface: z = sin(x) cos(y) with Viridis colormap, mesh & colorbar
+    let f1 = lp.figure_new(680, 520, lp.theme_light())
+    lp.set_figure_title(f1, "3D surface: z = sin(x) cos(y)")
+    let a1 = lp.add_subplot_3d_rect(f1, 0.04, 0.10, 0.72, 0.84)
+    fn surf_sc(x: f64, y: f64) -> f64:
+        return math.sin(x) * math.cos(y)
+    lp.plot_surface(a1, surf_sc, -3.0, 3.0, -3.0, 3.0, 28, 28, "viridis", true)
+    lp.set_camera(a1, -58.0, 30.0, 4.2, true)
+    lp.set_camera_options(a1, true, false)
+    lp.set_xlabel(a1, "x")
+    lp.set_ylabel(a1, "y")
+    lp.set_colorbar(a1, "viridis", -1.0, 1.0, "z value", "general", false)
+    let p1 = lp.save_png(f1, out_dir + "/01_surface_3d.png")
+    print("01_surface_3d.png: " + str(p1) + " B")
+
+    # 2. 3x3 PyQtGraph-style dark dashboard
+    let f2 = lp.figure_new(780, 580, lp.theme_dark())
+    lp.set_figure_title(f2, "Basic plotting examples")
+    let xs = []
+    let ys_noise = []
+    let y1 = []
+    let y2 = []
+    let y3 = []
+    for i in 0..80:
+        let fi = i * 1.0
+        xs.push(fi)
+        ys_noise.push(math.sin(fi * 0.45) + 0.6 * math.cos(fi * 1.3))
+        y1.push(0.5 * math.sin(fi * 0.7))
+        y2.push(5.0 + 0.6 * math.cos(fi * 0.65))
+        y3.push(10.0 + 0.6 * math.sin(fi * 0.9))
+
+    let b1 = lp.add_subplot(f2, 3, 3, 1)
+    lp.set_title(b1, "Basic array plotting")
+    lp.plot_line(b1, xs, ys_noise, "", [230, 230, 230, 255], 1.2, "solid")
+    lp.set_grid(b1, false, false)
+
+    let b2 = lp.add_subplot(f2, 3, 3, 2)
+    lp.set_title(b2, "Multiple curves")
+    lp.plot_line(b2, xs, y1, "", [239, 68, 68, 255], 1.2, "solid")
+    lp.plot_line(b2, xs, y2, "", [34, 197, 94, 255], 1.2, "solid")
+    lp.plot_line(b2, xs, y3, "", [59, 130, 246, 255], 1.2, "solid")
+    lp.set_grid(b2, false, false)
+
+    let b3 = lp.add_subplot(f2, 3, 3, 3)
+    lp.set_title(b3, "Drawing with points")
+    lp.plot_line_markers(b3, xs, ys_noise, "", [210, 210, 215, 255], [239, 68, 68, 255], 3.8)
+    lp.set_grid(b3, false, false)
+
+    let b4 = lp.add_subplot(f2, 3, 3, 4)
+    lp.set_title(b4, "Parametric, grid enabled")
+    fn lx(t: f64) -> f64:
+        return math.sin(t)
+    fn ly(t: f64) -> f64:
+        return math.sin(2.0 * t)
+    lp.plot_parametric(b4, lx, ly, 0.0, 2.0 * math.pi(), 100, "", [240, 240, 245, 255], 1.4)
+
+    let b5 = lp.add_subplot(f2, 3, 3, 5)
+    lp.set_title(b5, "Scatter, log scale")
+    lp.set_scale(b5, "log", "linear")
+    let sx = []
+    let sy = []
+    for i in 1..60:
+        let u = (i * 1.0) / 60.0
+        sx.push(math.pow(10.0, -7.0 + u * 2.5))
+        sy.push(1.03 + 0.03 * u + 0.008 * math.sin(i * 1.7))
+    lp.plot_scatter(b5, sx, sy, "", [110, 120, 245, 175], 3.5, "tri_down")
+
+    let b6 = lp.add_subplot(f2, 3, 3, 6)
+    lp.set_title(b6, "Updating plot")
+    lp.plot_line(b6, xs, ys_noise, "", [250, 224, 30, 255], 1.1, "solid")
+    lp.set_grid(b6, false, false)
+
+    let b7 = lp.add_subplot(f2, 3, 3, 7)
+    lp.set_title(b7, "Filled plot")
+    let fx = []
+    let fy = []
+    for i in 0..80:
+        let u = (i * 1.0) / 10.0
+        fx.push(u)
+        fy.push(math.sin(u) + 0.15 * math.cos(u * 7.0))
+    lp.plot_area(b7, fx, fy, [45, 65, 145, 195], [225, 225, 232, 255])
+
+    let b8 = lp.add_subplot(f2, 3, 3, 8)
+    lp.set_title(b8, "Region Selection")
+    let rx = []
+    let ry = []
+    for i in 0..100:
+        let x = (i * 1.0) - 50.0
+        rx.push(i * 1.0)
+        ry.push(lp.fn_sinc(x * 0.25))
+    lp.plot_region(b8, 35.0, 65.0, [30, 45, 120, 180], [220, 225, 240, 255])
+    lp.plot_line(b8, rx, ry, "", [235, 235, 240, 255], 1.3, "solid")
+
+    let b9 = lp.add_subplot(f2, 3, 3, 9)
+    lp.set_title(b9, "Zoom on selected region")
+    lp.set_xlim(b9, 35.0, 65.0)
+    lp.plot_line(b9, rx, ry, "", [235, 235, 240, 255], 1.5, "solid")
+    let p2 = lp.save_png(f2, out_dir + "/02_dashboard_dark.png")
+    print("02_dashboard_dark.png: " + str(p2) + " B")
+
+    # 3. ODE Phase Portrait (limit cycle + vector field + streamlines)
+    let f3 = lp.figure_new(680, 500, lp.theme_desmos())
+    lp.set_figure_title(f3, "Phase Portrait: Unit Limit Cycle")
+    let a3 = lp.add_subplot_rect(f3, 0.10, 0.11, 0.84, 0.79)
+    fn limit_cycle(x: f64, y: f64) -> list:
+        let r2 = x * x + y * y
+        return [y + x * (1.0 - r2), -x + y * (1.0 - r2)]
+    let seeds = [
+        [0.25, 0.0], [0.55, 0.2], [-0.4, -0.3],
+        [2.1, 1.4], [-2.1, 1.4], [2.1, -1.4], [-2.1, -1.4],
+        [0.0, 1.9], [0.0, -1.9], [2.3, 0.0], [-2.3, 0.0],
+        [1.4, 1.6], [-1.4, -1.6],
+    ]
+    lp.plot_phase_portrait(a3, limit_cycle, [-2.5, 2.5, -2.0, 2.0], 14, seeds)
+    lp.set_xlabel(a3, "x")
+    lp.set_ylabel(a3, "y")
+    let p3 = lp.save_png(f3, out_dir + "/03_phase_portrait.png")
+    print("03_phase_portrait.png: " + str(p3) + " B")
+
+    # 4. 3D FEM Beam Deformation (discrete turbo contours + undeformed wireframe + triad)
+    let f4 = lp.figure_new(700, 480, lp.theme_light())
+    lp.set_figure_title(f4, "Global Deformations u [mm] - LC1: Self-weight")
+    let a4 = lp.add_subplot_3d_rect(f4, 0.05, 0.10, 0.76, 0.82)
+    let beam = lp.beam_deflection_mesh(12.0, 2.8, 1.4, 24, 1.5)
+    lp.plot_mesh3d(a4, beam["verts"], beam["quads"], beam["vals"], beam["ref_edges"], "turbo", 12)
+    lp.set_camera(a4, -54.0, 26.0, 4.2, true)
+    lp.set_camera_options(a4, false, true)
+    lp.set_aspect_3d(a4, true)
+    lp.set_colorbar(a4, "turbo", 0.0, 0.6, "u [mm]", "general", false)
+    let p4 = lp.save_png(f4, out_dir + "/04_beam_fem_3d.png")
+    print("04_beam_fem_3d.png: " + str(p4) + " B")
+
+    # 5. Complex Domain Coloring: f(z) = z^2 with 0..2pi phase wheel colorbar
+    let f5 = lp.figure_new(620, 500, lp.theme_publication())
+    lp.set_figure_title(f5, "f(z) = z^2")
+    let a5 = lp.add_subplot_rect(f5, 0.12, 0.12, 0.68, 0.74)
+    fn c_sq(z: list) -> list:
+        return lp.c_mul(z, z)
+    let dom = lp.complex_domain_grid(c_sq, -2.0, 2.0, -2.0, 2.0, 256, 256, true)
+    lp.plot_complex_domain(a5, dom, true)
+    lp.set_xlabel(a5, "Re(z)")
+    lp.set_ylabel(a5, "Im(z)")
+    let p5 = lp.save_png(f5, out_dir + "/05_complex_domain.png")
+    print("05_complex_domain.png: " + str(p5) + " B")
+
+fn main():
+    let out = fs.temp_dir() + "/lumen_plot_showcase"
+    save_all_5(out)
+    print("showcase_gallery OK -> " + out)

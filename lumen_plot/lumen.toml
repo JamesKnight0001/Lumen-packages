@@ -1,0 +1,26 @@
+[package]
+name = "lumen_plot"
+version = "0.1.0"
+description = "Pure-Lumen 2D/3D mathematical graphing, scientific visualization, ODE/PDE phase portraits, complex domain coloring, LaTeX-style math typesetting, statistical charts, engineering plots, real-time streaming, animations, and PNG/BMP/SVG/EPS/PGF/PDF/HTML export"
+license = "MIT"
+entry = "src/lib.lm"
+repository = "https://github.com/JamesKnight0001/Lumen-packages"
+keywords = ["plot", "graph", "math", "3d", "surface", "scientific", "chart", "svg", "latex", "visualization", "ode", "complex"]
+files = [
+    "src/lib.lm",
+    "src/math_expr.lm",
+    "src/colormaps.lm",
+    "src/canvas.lm",
+    "src/mathtext.lm",
+    "src/axes.lm",
+    "src/data_io.lm",
+    "src/calculus.lm",
+    "src/stats.lm",
+    "src/plot2d.lm",
+    "src/plot3d.lm",
+    "src/engineering.lm",
+    "src/render_raster.lm",
+    "src/render_svg_export.lm",
+    "src/interactive_html.lm",
+    "src/realtime_anim.lm",
+]

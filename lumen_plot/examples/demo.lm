@@ -1,0 +1,21 @@
+import math
+import lumen_plot as lp
+
+fn main():
+    let fig = lp.figure_new(420, 280, lp.theme_light())
+    lp.set_figure_title(fig, "Lumen Plot Demo: sin(x) & cos(x)")
+    let ax = lp.add_subplot(fig, 1, 1, 1)
+    lp.plot_func(ax, math.sin, -3.14, 3.14, 80, "sin(x)", nil, 2.0)
+    lp.plot_func(ax, math.cos, -3.14, 3.14, 80, "cos(x)", nil, 2.0)
+    lp.set_xlabel(ax, "x")
+    lp.set_ylabel(ax, "y")
+
+    let png = lp.to_png_bytes(fig)
+    let svg = lp.render_figure_svg(fig)
+    let html = lp.render_figure_html(fig, "Lumen Plot Demo")
+    let roots = lp.find_roots(math.sin, 0.5, 6.0, 100)
+    print("lumen_plot demo OK")
+    print("  PNG bytes:  " + str(len(png)))
+    print("  SVG bytes:  " + str(len(svg)))
+    print("  HTML bytes: " + str(len(html)))
+    print("  sin root:   " + str(roots[0]))

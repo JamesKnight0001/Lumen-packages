@@ -1,0 +1,598 @@
+# Software RGBA canvas (lumen_image compatible), Z-buffer 3D rasterizer,
+# antialiased 2D/3D primitives, markers, arrows, polygon fills,
+# and pure-Lumen PNG, BMP, APNG, and GIF89a (LZW) encoders.
+
+import bytes
+import compress
+import crypto
+import math
+import .math_expr
+
+pub fn canvas_new(w: i64, h: i64, bg_rgba: list) -> map:
+    if w <= 0 or h <= 0 or w > 8192 or h > 8192 or w * h > 16777216:
+        raise "lumen_plot: invalid canvas dimensions " + str(w) + "x" + str(h)
+    let r = math_expr.clamp_i(int(bg_rgba[0]), 0, 255)
+    let g = math_expr.clamp_i(int(bg_rgba[1]), 0, 255)
+    let b = math_expr.clamp_i(int(bg_rgba[2]), 0, 255)
+    let a = 255
+    if len(bg_rgba) >= 4:
+        a = math_expr.clamp_i(int(bg_rgba[3]), 0, 255)
+    let n = w * h
+    let px = []
+    for _ in 0..n:
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(a)
+    return {
+        "width": w,
+        "height": h,
+        "mode": "RGBA",
+        "pixels": px,
+        "zbuf": [],
+        "clip": [0, 0, w, h],
+    }
+
+pub fn canvas_enable_zbuf(cvs: map):
+    let w = int(cvs["width"])
+    let h = int(cvs["height"])
+    let z = []
+    for _ in 0..(w * h):
+        z.push(1000000000.0)
+    cvs["zbuf"] = z
+
+pub fn canvas_set_clip(cvs: map, x0: i64, y0: i64, x1: i64, y1: i64):
+    let w = int(cvs["width"])
+    let h = int(cvs["height"])
+    cvs["clip"] = [
+        math_expr.clamp_i(x0, 0, w),
+        math_expr.clamp_i(y0, 0, h),
+        math_expr.clamp_i(x1, 0, w),
+        math_expr.clamp_i(y1, 0, h),
+    ]
+
+pub fn canvas_reset_clip(cvs: map):
+    cvs["clip"] = [0, 0, int(cvs["width"]), int(cvs["height"])]
+
+pub fn canvas_pixel_blend(cvs: map, x: i64, y: i64, rgba: list, cov: f64):
+    let clip = cvs["clip"]
+    if x < int(clip[0]) or y < int(clip[1]) or x >= int(clip[2]) or y >= int(clip[3]):
+        return
+    let sa = 1.0
+    if len(rgba) >= 4:
+        sa = (rgba[3] * 1.0) / 255.0
+    let a = math_expr.clamp_f(sa * cov, 0.0, 1.0)
+    if a <= 0.002:
+        return
+    let w = int(cvs["width"])
+    let px = cvs["pixels"]
+    let o = (y * w + x) * 4
+    let inv = 1.0 - a
+    px[o] = math_expr.clamp_i(int(math.round(rgba[0] * a + px[o] * inv)), 0, 255)
+    px[o + 1] = math_expr.clamp_i(int(math.round(rgba[1] * a + px[o + 1] * inv)), 0, 255)
+    px[o + 2] = math_expr.clamp_i(int(math.round(rgba[2] * a + px[o + 2] * inv)), 0, 255)
+    let da = (px[o + 3] * 1.0) / 255.0
+    px[o + 3] = math_expr.clamp_i(int(math.round((a + da * inv) * 255.0)), 0, 255)
+
+pub fn canvas_fill_rect(cvs: map, x: i64, y: i64, rw: i64, rh: i64, rgba: list):
+    let clip = cvs["clip"]
+    let x0 = math_expr.clamp_i(x, int(clip[0]), int(clip[2]))
+    let y0 = math_expr.clamp_i(y, int(clip[1]), int(clip[3]))
+    let x1 = math_expr.clamp_i(x + rw, int(clip[0]), int(clip[2]))
+    let y1 = math_expr.clamp_i(y + rh, int(clip[1]), int(clip[3]))
+    for py in y0..y1:
+        for px in x0..x1:
+            canvas_pixel_blend(cvs, px, py, rgba, 1.0)
+
+pub fn canvas_stroke_rect(cvs: map, x: i64, y: i64, rw: i64, rh: i64, rgba: list, width: f64):
+    let fx = x * 1.0
+    let fy = y * 1.0
+    let fx2 = (x + rw) * 1.0
+    let fy2 = (y + rh) * 1.0
+    canvas_line(cvs, fx, fy, fx2, fy, rgba, width, "solid")
+    canvas_line(cvs, fx2, fy, fx2, fy2, rgba, width, "solid")
+    canvas_line(cvs, fx2, fy2, fx, fy2, rgba, width, "solid")
+    canvas_line(cvs, fx, fy2, fx, fy, rgba, width, "solid")
+
+fn canvas_line_seg(cvs: map, x0: f64, y0: f64, x1: f64, y1: f64, rgba: list, width: f64):
+    let w = math.max(width, 0.5)
+    let half = w * 0.5
+    let pad = int(math.ceil(half)) + 2
+    let clip = cvs["clip"]
+    let min_x = math_expr.clamp_i(int(math.floor(math.min(x0, x1))) - pad, int(clip[0]), int(clip[2]))
+    let max_x = math_expr.clamp_i(int(math.ceil(math.max(x0, x1))) + pad, int(clip[0]), int(clip[2]))
+    let min_y = math_expr.clamp_i(int(math.floor(math.min(y0, y1))) - pad, int(clip[1]), int(clip[3]))
+    let max_y = math_expr.clamp_i(int(math.ceil(math.max(y0, y1))) + pad, int(clip[1]), int(clip[3]))
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len2 = dx * dx + dy * dy
+    for py in min_y..max_y:
+        for px in min_x..max_x:
+            let pxf = px * 1.0 + 0.5
+            let pyf = py * 1.0 + 0.5
+            let dist = 0.0
+            if len2 < 0.0001:
+                dist = math.hypot(pxf - x0, pyf - y0)
+            else:
+                let t = math_expr.clamp_f(((pxf - x0) * dx + (pyf - y0) * dy) / len2, 0.0, 1.0)
+                dist = math.hypot(pxf - (x0 + t * dx), pyf - (y0 + t * dy))
+            if dist <= half + 0.75:
+                let cov = math_expr.clamp_f(half + 0.75 - dist, 0.0, 1.0)
+                canvas_pixel_blend(cvs, px, py, rgba, cov)
+
+pub fn canvas_line(cvs: map, x0: f64, y0: f64, x1: f64, y1: f64, rgba: list, width: f64, style: str):
+    if style == "solid" or len(style) == 0:
+        canvas_line_seg(cvs, x0, y0, x1, y1, rgba, width)
+        return
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let dist = math.hypot(dx, dy)
+    if dist < 0.5:
+        return
+    let dash = 6.0
+    let gap = 4.0
+    if style == "dotted":
+        dash = math.max(width, 1.5)
+        gap = 3.5
+    elif style == "dashdot":
+        dash = 8.0
+        gap = 3.5
+    let ux = dx / dist
+    let uy = dy / dist
+    let pos = 0.0
+    while pos < dist:
+        let seg_e = math.min(pos + dash, dist)
+        canvas_line_seg(cvs, x0 + ux * pos, y0 + uy * pos, x0 + ux * seg_e, y0 + uy * seg_e, rgba, width)
+        pos = pos + dash + gap
+
+pub fn canvas_polyline(cvs: map, pts: list, rgba: list, width: f64, style: str):
+    for i in 1..len(pts):
+        let a = pts[i - 1]
+        let b = pts[i]
+        canvas_line(cvs, a[0], a[1], b[0], b[1], rgba, width, style)
+
+pub fn canvas_arrow(cvs: map, x0: f64, y0: f64, x1: f64, y1: f64, rgba: list, width: f64, head_len: f64):
+    canvas_line_seg(cvs, x0, y0, x1, y1, rgba, width)
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let d = math.hypot(dx, dy)
+    if d < 0.5:
+        return
+    let ux = dx / d
+    let uy = dy / d
+    let nx = -uy
+    let ny = ux
+    let hl = math.min(head_len, d * 0.7)
+    let hw = hl * 0.45
+    let p1 = [x1 - ux * hl + nx * hw, y1 - uy * hl + ny * hw]
+    let p2 = [x1 - ux * hl - nx * hw, y1 - uy * hl - ny * hw]
+    canvas_fill_polygon(cvs, [[x1, y1], p1, p2], rgba)
+
+pub fn canvas_circle(cvs: map, cx: f64, cy: f64, radius: f64, rgba: list, filled: bool, stroke_w: f64):
+    let r = math.max(radius, 0.5)
+    let pad = int(math.ceil(r + stroke_w)) + 2
+    let clip = cvs["clip"]
+    let x0 = math_expr.clamp_i(int(math.floor(cx)) - pad, int(clip[0]), int(clip[2]))
+    let x1 = math_expr.clamp_i(int(math.ceil(cx)) + pad, int(clip[0]), int(clip[2]))
+    let y0 = math_expr.clamp_i(int(math.floor(cy)) - pad, int(clip[1]), int(clip[3]))
+    let y1 = math_expr.clamp_i(int(math.ceil(cy)) + pad, int(clip[1]), int(clip[3]))
+    let half = math.max(stroke_w * 0.5, 0.5)
+    for py in y0..y1:
+        for px in x0..x1:
+            let d = math.hypot(px * 1.0 + 0.5 - cx, py * 1.0 + 0.5 - cy)
+            if filled:
+                if d <= r + 0.6:
+                    canvas_pixel_blend(cvs, px, py, rgba, math_expr.clamp_f(r + 0.6 - d, 0.0, 1.0))
+            else:
+                let ed = math.abs(d - r)
+                if ed <= half + 0.6:
+                    canvas_pixel_blend(cvs, px, py, rgba, math_expr.clamp_f(half + 0.6 - ed, 0.0, 1.0))
+
+pub fn canvas_fill_polygon(cvs: map, pts: list, rgba: list):
+    let n = len(pts)
+    if n < 3:
+        return
+    let min_y = pts[0][1]
+    let max_y = pts[0][1]
+    for p in pts:
+        if p[1] < min_y:
+            min_y = p[1]
+        if p[1] > max_y:
+            max_y = p[1]
+    let clip = cvs["clip"]
+    let y0 = math_expr.clamp_i(int(math.floor(min_y)), int(clip[1]), int(clip[3]))
+    let y1 = math_expr.clamp_i(int(math.ceil(max_y)), int(clip[1]), int(clip[3]))
+    for py in y0..y1:
+        let sy = py * 1.0 + 0.5
+        let xs = []
+        let j = n - 1
+        for i in 0..n:
+            let yi = pts[i][1]
+            let yj = pts[j][1]
+            if (yi <= sy and yj > sy) or (yj <= sy and yi > sy):
+                let xi = pts[i][0]
+                let xj = pts[j][0]
+                xs.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi))
+            j = i
+        # Insertion sort xs
+        for a in 1..len(xs):
+            let key = xs[a]
+            let b = a - 1
+            while b >= 0 and xs[b] > key:
+                xs[b + 1] = xs[b]
+                b = b - 1
+            xs[b + 1] = key
+        let k = 0
+        while k + 1 < len(xs):
+            let sx0 = math_expr.clamp_i(int(math.ceil(xs[k] - 0.5)), int(clip[0]), int(clip[2]))
+            let sx1 = math_expr.clamp_i(int(math.floor(xs[k + 1] + 0.5)), int(clip[0]), int(clip[2]))
+            for px in sx0..sx1:
+                canvas_pixel_blend(cvs, px, py, rgba, 1.0)
+            k = k + 2
+
+pub fn canvas_marker(cvs: map, cx: f64, cy: f64, size: f64, shape: str, fill_c: list, edge_c: list):
+    let r = math.max(size, 1.5)
+    let sh = shape.lower()
+    if sh == "dot":
+        canvas_circle(cvs, cx, cy, math.max(r * 0.5, 1.0), fill_c, true, 1.0)
+    elif sh == "square":
+        canvas_fill_rect(cvs, int(cx - r), int(cy - r), int(r * 2.0), int(r * 2.0), fill_c)
+        if edge_c[3] > 0:
+            canvas_stroke_rect(cvs, int(cx - r), int(cy - r), int(r * 2.0), int(r * 2.0), edge_c, 1.0)
+    elif sh == "triangle":
+        let pts = [[cx, cy - r], [cx - r, cy + r * 0.85], [cx + r, cy + r * 0.85]]
+        canvas_fill_polygon(cvs, pts, fill_c)
+    elif sh == "tri_down":
+        let pts = [[cx, cy + r], [cx - r, cy - r * 0.85], [cx + r, cy - r * 0.85]]
+        canvas_fill_polygon(cvs, pts, fill_c)
+    elif sh == "diamond":
+        let pts = [[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]]
+        canvas_fill_polygon(cvs, pts, fill_c)
+    elif sh == "cross":
+        canvas_line_seg(cvs, cx - r, cy - r, cx + r, cy + r, fill_c, 1.5)
+        canvas_line_seg(cvs, cx - r, cy + r, cx + r, cy - r, fill_c, 1.5)
+    elif sh == "plus":
+        canvas_line_seg(cvs, cx - r, cy, cx + r, cy, fill_c, 1.5)
+        canvas_line_seg(cvs, cx, cy - r, cx, cy + r, fill_c, 1.5)
+    else:
+        canvas_circle(cvs, cx, cy, r, fill_c, true, 1.0)
+        if edge_c[3] > 0:
+            canvas_circle(cvs, cx, cy, r, edge_c, false, 1.0)
+
+# --- Z-Buffered 3D Rasterization ---
+pub fn canvas_fill_triangle_z(cvs: map, p0: list, p1: list, p2: list, rgba: list):
+    let zbuf = cvs["zbuf"]
+    if len(zbuf) == 0:
+        canvas_fill_polygon(cvs, [[p0[0], p0[1]], [p1[0], p1[1]], [p2[0], p2[1]]], rgba)
+        return
+    let clip = cvs["clip"]
+    let w = int(cvs["width"])
+    let x0 = p0[0]
+    let y0 = p0[1]
+    let z0 = p0[2]
+    let x1 = p1[0]
+    let y1 = p1[1]
+    let z1 = p1[2]
+    let x2 = p2[0]
+    let y2 = p2[1]
+    let z2 = p2[2]
+    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    if math.abs(area) < 0.01:
+        return
+    let inv_area = 1.0 / area
+    let min_x = math_expr.clamp_i(int(math.floor(math.min(x0, math.min(x1, x2)))), int(clip[0]), int(clip[2]))
+    let max_x = math_expr.clamp_i(int(math.ceil(math.max(x0, math.max(x1, x2)))), int(clip[0]), int(clip[2]))
+    let min_y = math_expr.clamp_i(int(math.floor(math.min(y0, math.min(y1, y2)))), int(clip[1]), int(clip[3]))
+    let max_y = math_expr.clamp_i(int(math.ceil(math.max(y0, math.max(y1, y2)))), int(clip[1]), int(clip[3]))
+    let opaque = len(rgba) < 4 or int(rgba[3]) >= 250
+    for py in min_y..max_y:
+        let sy = py * 1.0 + 0.5
+        for px in min_x..max_x:
+            let sx = px * 1.0 + 0.5
+            let w0 = ((x1 - sx) * (y2 - sy) - (x2 - sx) * (y1 - sy)) * inv_area
+            let w1 = ((x2 - sx) * (y0 - sy) - (x0 - sx) * (y2 - sy)) * inv_area
+            let w2 = 1.0 - w0 - w1
+            if w0 >= -0.002 and w1 >= -0.002 and w2 >= -0.002:
+                let z = w0 * z0 + w1 * z1 + w2 * z2
+                let idx = py * w + px
+                if z < zbuf[idx]:
+                    if opaque:
+                        zbuf[idx] = z
+                    canvas_pixel_blend(cvs, px, py, rgba, 1.0)
+
+pub fn canvas_line_z(cvs: map, p0: list, p1: list, rgba: list, z_bias: f64):
+    let zbuf = cvs["zbuf"]
+    if len(zbuf) == 0:
+        canvas_line_seg(cvs, p0[0], p0[1], p1[0], p1[1], rgba, 1.0)
+        return
+    let dx = p1[0] - p0[0]
+    let dy = p1[1] - p0[1]
+    let steps = int(math.max(math.abs(dx), math.abs(dy)))
+    if steps <= 0:
+        return
+    let w = int(cvs["width"])
+    let clip = cvs["clip"]
+    for i in 0..(steps + 1):
+        let t = (i * 1.0) / (steps * 1.0)
+        let sx = int(math.round(p0[0] + dx * t))
+        let sy = int(math.round(p0[1] + dy * t))
+        if sx >= int(clip[0]) and sy >= int(clip[1]) and sx < int(clip[2]) and sy < int(clip[3]):
+            let z = p0[2] + (p1[2] - p0[2]) * t - z_bias
+            if z <= zbuf[sy * w + sx]:
+                canvas_pixel_blend(cvs, sx, sy, rgba, 1.0)
+
+# --- Binary Encoders: PNG, BMP, APNG, GIF89a ---
+fn push_u16_le(out: list, v: i64):
+    out.push(v & 255)
+    out.push((v >> 8) & 255)
+
+fn push_u32_le(out: list, v: i64):
+    out.push(v & 255)
+    out.push((v >> 8) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 24) & 255)
+
+fn push_u32_be(out: list, v: i64):
+    out.push((v >> 24) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+
+fn png_chunk(out: list, tag: str, data: list):
+    push_u32_be(out, len(data))
+    let buf = bytes.from_str(tag)
+    for b in data:
+        buf.push(b & 255)
+    for b in buf:
+        out.push(b & 255)
+    let crc = crypto.crc32(buf)
+    push_u32_be(out, crc)
+
+fn png_scanlines(cvs: map) -> list:
+    let w = int(cvs["width"])
+    let h = int(cvs["height"])
+    let px = cvs["pixels"]
+    let raw = []
+    for y in 0..h:
+        raw.push(0)
+        let row_off = y * w * 4
+        for i in 0..(w * 4):
+            raw.push(px[row_off + i] & 255)
+    return raw
+
+pub fn png_encode(cvs: map) -> list:
+    let w = int(cvs["width"])
+    let h = int(cvs["height"])
+    let out = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ihdr = []
+    push_u32_be(ihdr, w)
+    push_u32_be(ihdr, h)
+    ihdr.push(8)
+    ihdr.push(6)
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    png_chunk(out, "IHDR", ihdr)
+    let zdata = compress.zlib_compress(png_scanlines(cvs))
+    png_chunk(out, "IDAT", zdata)
+    png_chunk(out, "IEND", [])
+    return out
+
+pub fn bmp_encode(cvs: map) -> list:
+    let w = int(cvs["width"])
+    let h = int(cvs["height"])
+    let px = cvs["pixels"]
+    let row_b = w * 4
+    let img_sz = row_b * h
+    let out = [66, 77]
+    push_u32_le(out, 54 + img_sz)
+    push_u32_le(out, 0)
+    push_u32_le(out, 54)
+    push_u32_le(out, 40)
+    push_u32_le(out, w)
+    push_u32_le(out, h)
+    push_u16_le(out, 1)
+    push_u16_le(out, 32)
+    push_u32_le(out, 0)
+    push_u32_le(out, img_sz)
+    push_u32_le(out, 2835)
+    push_u32_le(out, 2835)
+    push_u32_le(out, 0)
+    push_u32_le(out, 0)
+    for y in 0..h:
+        let sy = h - 1 - y
+        for x in 0..w:
+            let o = (sy * w + x) * 4
+            out.push(px[o + 2] & 255)
+            out.push(px[o + 1] & 255)
+            out.push(px[o] & 255)
+            out.push(px[o + 3] & 255)
+    return out
+
+pub fn apng_encode_frames(frames: list, loop_count: i64) -> list:
+    if len(frames) == 0:
+        raise "lumen_plot: APNG requires at least one frame"
+    let first = frames[0]["canvas"]
+    let w = int(first["width"])
+    let h = int(first["height"])
+    let out = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ihdr = []
+    push_u32_be(ihdr, w)
+    push_u32_be(ihdr, h)
+    ihdr.push(8)
+    ihdr.push(6)
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    png_chunk(out, "IHDR", ihdr)
+    let actl = []
+    push_u32_be(actl, len(frames))
+    push_u32_be(actl, loop_count)
+    png_chunk(out, "acTL", actl)
+    let seq = 0
+    for fi in 0..len(frames):
+        let fr = frames[fi]
+        let cvs = fr["canvas"]
+        let delay = int(fr.get("delay_ms", 100))
+        let fctl = []
+        push_u32_be(fctl, seq)
+        seq = seq + 1
+        push_u32_be(fctl, int(cvs["width"]))
+        push_u32_be(fctl, int(cvs["height"]))
+        push_u32_be(fctl, 0)
+        push_u32_be(fctl, 0)
+        fctl.push((delay >> 8) & 255)
+        fctl.push(delay & 255)
+        fctl.push(3)
+        fctl.push(232)
+        fctl.push(0)
+        fctl.push(0)
+        png_chunk(out, "fcTL", fctl)
+        let zdata = compress.zlib_compress(png_scanlines(cvs))
+        if fi == 0:
+            png_chunk(out, "IDAT", zdata)
+        else:
+            let fdat = []
+            push_u32_be(fdat, seq)
+            seq = seq + 1
+            for b in zdata:
+                fdat.push(b & 255)
+            png_chunk(out, "fdAT", fdat)
+    png_chunk(out, "IEND", [])
+    return out
+
+fn lzw_emit(st: map, code: i64, csize: i64):
+    let buf = int(st["buf"]) | (code << int(st["cnt"]))
+    let cnt = int(st["cnt"]) + csize
+    let out = st["out"]
+    while cnt >= 8:
+        out.push(buf & 255)
+        buf = buf >> 8
+        cnt = cnt - 8
+    st["buf"] = buf
+    st["cnt"] = cnt
+
+fn lzw_encode_gif(indices: list, min_code_size: i64) -> list:
+    let mcs = min_code_size
+    if mcs < 2:
+        mcs = 2
+    let clear_code = 1 << mcs
+    let eoi_code = clear_code + 1
+    let code_size = mcs + 1
+    let next_code = eoi_code + 1
+    let dict = {}
+    let st = {"buf": 0, "cnt": 0, "out": []}
+    lzw_emit(st, clear_code, code_size)
+    if len(indices) == 0:
+        lzw_emit(st, eoi_code, code_size)
+        if int(st["cnt"]) > 0:
+            st["out"].push(int(st["buf"]) & 255)
+        return st["out"]
+    let prefix = str(indices[0])
+    for i in 1..len(indices):
+        let ch = str(indices[i])
+        let combo = prefix + "," + ch
+        if dict.has(combo):
+            prefix = combo
+        else:
+            let pcode = 0
+            if prefix.contains(","):
+                pcode = int(dict[prefix])
+            else:
+                pcode = int(prefix)
+            lzw_emit(st, pcode, code_size)
+            if next_code < 4096:
+                dict[combo] = next_code
+                next_code = next_code + 1
+                if next_code > (1 << code_size) and code_size < 12:
+                    code_size = code_size + 1
+            else:
+                lzw_emit(st, clear_code, code_size)
+                dict = {}
+                code_size = mcs + 1
+                next_code = eoi_code + 1
+            prefix = ch
+    let last_code = 0
+    if prefix.contains(","):
+        last_code = int(dict[prefix])
+    else:
+        last_code = int(prefix)
+    lzw_emit(st, last_code, code_size)
+    lzw_emit(st, eoi_code, code_size)
+    if int(st["cnt"]) > 0:
+        st["out"].push(int(st["buf"]) & 255)
+    return st["out"]
+
+pub fn gif_encode_frames(frames: list, loop_count: i64) -> list:
+    if len(frames) == 0:
+        raise "lumen_plot: GIF requires at least one frame"
+    let first = frames[0]["canvas"]
+    let w = int(first["width"])
+    let h = int(first["height"])
+    let out = bytes.from_str("GIF89a")
+    push_u16_le(out, w)
+    push_u16_le(out, h)
+    # 6x6x6 color cube (216 colors) in global 256-entry table
+    out.push(0xF7)
+    out.push(0)
+    out.push(0)
+    for r in 0..6:
+        for g in 0..6:
+            for b in 0..6:
+                out.push(r * 51)
+                out.push(g * 51)
+                out.push(b * 51)
+    for _ in 216..256:
+        out.push(0)
+        out.push(0)
+        out.push(0)
+    if len(frames) > 1:
+        for b in [0x21, 0xFF, 0x0B]:
+            out.push(b)
+        for b in bytes.from_str("NETSCAPE2.0"):
+            out.push(b)
+        out.push(3)
+        out.push(1)
+        push_u16_le(out, loop_count)
+        out.push(0)
+    for fr in frames:
+        let cvs = fr["canvas"]
+        let delay_cs = int(fr.get("delay_ms", 100)) / 10
+        if delay_cs < 1:
+            delay_cs = 1
+        out.push(0x21)
+        out.push(0xF9)
+        out.push(4)
+        out.push(0x08)
+        push_u16_le(out, delay_cs)
+        out.push(0)
+        out.push(0)
+        out.push(0x2C)
+        push_u16_le(out, 0)
+        push_u16_le(out, 0)
+        push_u16_le(out, int(cvs["width"]))
+        push_u16_le(out, int(cvs["height"]))
+        out.push(0)
+        let px = cvs["pixels"]
+        let n = int(cvs["width"]) * int(cvs["height"])
+        let idxs = []
+        for i in 0..n:
+            let o = i * 4
+            let ri = math_expr.clamp_i((int(px[o]) + 25) / 51, 0, 5)
+            let gi = math_expr.clamp_i((int(px[o + 1]) + 25) / 51, 0, 5)
+            let bi = math_expr.clamp_i((int(px[o + 2]) + 25) / 51, 0, 5)
+            idxs.push(ri * 36 + gi * 6 + bi)
+        out.push(8)
+        let payload = lzw_encode_gif(idxs, 8)
+        let pos = 0
+        while pos < len(payload):
+            let sz = len(payload) - pos
+            if sz > 255:
+                sz = 255
+            out.push(sz)
+            for k in 0..sz:
+                out.push(payload[pos + k] & 255)
+            pos = pos + sz
+        out.push(0)
+    out.push(0x3B)
+    return out

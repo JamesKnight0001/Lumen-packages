@@ -198,6 +198,15 @@
       "files": ["src/lib.lm", "src/core.lm", "src/color.lm", "src/codec_png.lm", "src/codec_bmp_tga_pnm.lm", "src/codec_gif_ico.lm", "src/codec_jpeg.lm", "src/codec_tiff_misc.lm", "src/transform.lm", "src/enhance_filters.lm", "src/draw.lm", "src/text.lm", "src/svg_render.lm", "src/composite.lm", "src/metadata.lm", "src/analysis.lm", "src/anim_batch.lm"],
       "sha256": "15d7b55bebbfae8932d7d2eea8a8e0bd50d48d7338ec66964367305cf0fcb0ee",
       "keywords": ["image", "png", "jpeg", "gif", "qoi", "tiff", "svg", "filters", "drawing", "exif", "graphics"]
+    },
+    {
+      "name": "lumen_plot",
+      "version": "0.1.0",
+      "description": "Pure-Lumen 2D/3D mathematical graphing, scientific visualization, ODE/PDE phase portraits, complex domain coloring, LaTeX-style math typesetting, statistical & engineering charts, real-time streaming, animation, and PNG/BMP/SVG/EPS/PGF/PDF/HTML export",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/math_expr.lm", "src/colormaps.lm", "src/canvas.lm", "src/mathtext.lm", "src/axes.lm", "src/data_io.lm", "src/calculus.lm", "src/stats.lm", "src/plot2d.lm", "src/plot3d.lm", "src/engineering.lm", "src/render_raster.lm", "src/render_svg_export.lm", "src/interactive_html.lm", "src/realtime_anim.lm"],
+      "sha256": "42c19c2a29a23c359448f590367ea6c7617473ded1bd0fd207e0acd823b92b0e",
+      "keywords": ["plot", "graph", "math", "3d", "surface", "scientific", "chart", "svg", "latex", "visualization", "ode", "complex"]
     }
   ]
 }

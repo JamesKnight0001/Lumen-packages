@@ -1,0 +1,242 @@
+# Scientific data loading (CSV/JSON), NaN/Inf cleaning, normalization,
+# smoothing, linear & cubic spline interpolation, LTTB downsampling,
+# and pluggable rendering backend registry.
+
+import json
+import math
+import .math_expr
+
+pub fn filter_finite(xs: list) -> list:
+    let out = []
+    for v in xs:
+        let fv = math_expr.to_f64(v)
+        if math_expr.is_finite(fv):
+            out.push(fv)
+    return out
+
+pub fn clean_pairs(xs: list, ys: list) -> map:
+    let ox = []
+    let oy = []
+    let n = int(math.min(len(xs), len(ys)))
+    for i in 0..n:
+        let fx = math_expr.to_f64(xs[i])
+        let fy = math_expr.to_f64(ys[i])
+        if math_expr.is_finite(fx) and math_expr.is_finite(fy):
+            ox.push(fx)
+            oy.push(fy)
+    return {"xs": ox, "ys": oy}
+
+pub fn load_csv_columns(csv_text: str) -> map:
+    let lines = csv_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let headers = []
+    let cols = {}
+    let started = false
+    for ln in lines:
+        let t = ln.trim()
+        if len(t) == 0:
+            continue
+        let parts = t.split(",")
+        if not started:
+            for p in parts:
+                let name = p.trim()
+                headers.push(name)
+                cols[name] = []
+            started = true
+        else:
+            for i in 0..len(headers):
+                let name = headers[i]
+                let arr = cols[name]
+                if i < len(parts):
+                    let raw = parts[i].trim()
+                    try:
+                        arr.push(math_expr.to_f64(raw))
+                    catch e:
+                        arr.push(raw)
+                else:
+                    arr.push(0.0)
+    return {"headers": headers, "columns": cols}
+
+pub fn load_json_series(raw_json: str, x_key: str, y_key: str) -> map:
+    let data = json.parse(raw_json)
+    let xs = []
+    let ys = []
+    for row in data:
+        if row.has(x_key) and row.has(y_key):
+            xs.push(math_expr.to_f64(row[x_key]))
+            ys.push(math_expr.to_f64(row[y_key]))
+    return {"xs": xs, "ys": ys}
+
+pub fn normalize_minmax(vals: list) -> list:
+    if len(vals) == 0:
+        return []
+    let lo = math_expr.to_f64(vals[0])
+    let hi = lo
+    for v in vals:
+        let fv = math_expr.to_f64(v)
+        if fv < lo:
+            lo = fv
+        if fv > hi:
+            hi = fv
+    let span = hi - lo
+    let out = []
+    for v in vals:
+        if math.abs(span) < 0.000000001:
+            out.push(0.5)
+        else:
+            out.push((math_expr.to_f64(v) - lo) / span)
+    return out
+
+pub fn normalize_zscore(vals: list) -> list:
+    let n = len(vals)
+    if n == 0:
+        return []
+    let sum = 0.0
+    for v in vals:
+        sum = sum + math_expr.to_f64(v)
+    let mu = sum / (n * 1.0)
+    let vs = 0.0
+    for v in vals:
+        let d = math_expr.to_f64(v) - mu
+        vs = vs + d * d
+    let sd = math.sqrt(vs / (n * 1.0))
+    let out = []
+    for v in vals:
+        if sd < 0.000000001:
+            out.push(0.0)
+        else:
+            out.push((math_expr.to_f64(v) - mu) / sd)
+    return out
+
+pub fn moving_average(vals: list, window: i64) -> list:
+    let w = math_expr.clamp_i(window, 1, len(vals))
+    let out = []
+    for i in 0..len(vals):
+        let lo = math_expr.clamp_i(i - w / 2, 0, len(vals) - 1)
+        let hi = math_expr.clamp_i(lo + w, 1, len(vals))
+        let sum = 0.0
+        for j in lo..hi:
+            sum = sum + math_expr.to_f64(vals[j])
+        out.push(sum / ((hi - lo) * 1.0))
+    return out
+
+pub fn interp_linear(xs: list, ys: list, xq: f64) -> f64:
+    let n = len(xs)
+    if n == 0:
+        return 0.0
+    if xq <= math_expr.to_f64(xs[0]):
+        return math_expr.to_f64(ys[0])
+    if xq >= math_expr.to_f64(xs[n - 1]):
+        return math_expr.to_f64(ys[n - 1])
+    for i in 1..n:
+        let x0 = math_expr.to_f64(xs[i - 1])
+        let x1 = math_expr.to_f64(xs[i])
+        if xq <= x1:
+            let y0 = math_expr.to_f64(ys[i - 1])
+            let y1 = math_expr.to_f64(ys[i])
+            let span = x1 - x0
+            if math.abs(span) < 0.000000001:
+                return y0
+            let t = (xq - x0) / span
+            return y0 + t * (y1 - y0)
+    return math_expr.to_f64(ys[n - 1])
+
+# Natural cubic spline evaluation via tridiagonal Thomas solver
+pub fn interp_spline_fit(xs: list, ys: list) -> map:
+    let n = len(xs)
+    if n < 3:
+        return {"xs": xs, "ys": ys, "m": []}
+    let h = []
+    for i in 0..(n - 1):
+        h.push(math_expr.to_f64(xs[i + 1]) - math_expr.to_f64(xs[i]))
+    let alpha = [0.0]
+    for i in 1..(n - 1):
+        let a = (3.0 / h[i]) * (math_expr.to_f64(ys[i + 1]) - math_expr.to_f64(ys[i])) - (3.0 / h[i - 1]) * (math_expr.to_f64(ys[i]) - math_expr.to_f64(ys[i - 1]))
+        alpha.push(a)
+    let l = [1.0]
+    let mu = [0.0]
+    let z = [0.0]
+    for i in 1..(n - 1):
+        let li = 2.0 * (math_expr.to_f64(xs[i + 1]) - math_expr.to_f64(xs[i - 1])) - h[i - 1] * mu[i - 1]
+        l.push(li)
+        mu.push(h[i] / li)
+        z.push((alpha[i] - h[i - 1] * z[i - 1]) / li)
+    let c = []
+    for _ in 0..n:
+        c.push(0.0)
+    let j = n - 2
+    while j >= 1:
+        c[j] = z[j] - mu[j] * c[j + 1]
+        j = j - 1
+    return {"xs": xs, "ys": ys, "c": c, "h": h}
+
+pub fn interp_spline_eval(sp: map, xq: f64) -> f64:
+    let xs = sp["xs"]
+    let ys = sp["ys"]
+    let n = len(xs)
+    if n < 3:
+        return interp_linear(xs, ys, xq)
+    let c = sp["c"]
+    let h = sp["h"]
+    let idx = n - 2
+    for i in 0..(n - 1):
+        if xq <= math_expr.to_f64(xs[i + 1]):
+            idx = i
+            break
+    let dx = xq - math_expr.to_f64(xs[idx])
+    let hi = math_expr.to_f64(h[idx])
+    let yi = math_expr.to_f64(ys[idx])
+    let yi1 = math_expr.to_f64(ys[idx + 1])
+    let bi = (yi1 - yi) / hi - hi * (c[idx + 1] + 2.0 * c[idx]) / 3.0
+    let di = (c[idx + 1] - c[idx]) / (3.0 * hi)
+    return yi + bi * dx + c[idx] * dx * dx + di * dx * dx * dx
+
+# Largest-Triangle-Three-Buckets (LTTB) downsampling for large time series
+pub fn decimate_lttb(xs: list, ys: list, threshold: i64) -> map:
+    let n = len(xs)
+    if threshold >= n or threshold < 3:
+        return {"xs": xs, "ys": ys}
+    let ox = [math_expr.to_f64(xs[0])]
+    let oy = [math_expr.to_f64(ys[0])]
+    let bucket_sz = ((n - 2) * 1.0) / ((threshold - 2) * 1.0)
+    let a = 0
+    for i in 0..(threshold - 2):
+        let avg_start = int(math.floor(((i + 1) * 1.0) * bucket_sz)) + 1
+        let avg_end = int(math.floor(((i + 2) * 1.0) * bucket_sz)) + 1
+        if avg_end > n:
+            avg_end = n
+        let avg_x = 0.0
+        let avg_y = 0.0
+        let cnt = avg_end - avg_start
+        for j in avg_start..avg_end:
+            avg_x = avg_x + math_expr.to_f64(xs[j])
+            avg_y = avg_y + math_expr.to_f64(ys[j])
+        if cnt > 0:
+            avg_x = avg_x / (cnt * 1.0)
+            avg_y = avg_y / (cnt * 1.0)
+        let r_start = int(math.floor((i * 1.0) * bucket_sz)) + 1
+        let r_end = int(math.floor(((i + 1) * 1.0) * bucket_sz)) + 1
+        if r_end > n:
+            r_end = n
+        let ax = math_expr.to_f64(xs[a])
+        let ay = math_expr.to_f64(ys[a])
+        let max_area = -1.0
+        let next_a = r_start
+        for j in r_start..r_end:
+            let area = math.abs((ax - avg_x) * (math_expr.to_f64(ys[j]) - ay) - (ax - math_expr.to_f64(xs[j])) * (avg_y - ay))
+            if area > max_area:
+                max_area = area
+                next_a = j
+        ox.push(math_expr.to_f64(xs[next_a]))
+        oy.push(math_expr.to_f64(ys[next_a]))
+        a = next_a
+    ox.push(math_expr.to_f64(xs[n - 1]))
+    oy.push(math_expr.to_f64(ys[n - 1]))
+    return {"xs": ox, "ys": oy}
+
+# Pluggable rendering/window backend registry
+pub fn backend_registry_new() -> map:
+    return {"backends": {}}
+
+pub fn register_backend(reg: map, name: str, render_fn):
+    let b = reg["backends"]
+    b[name.lower()] = render_fn

@@ -1,0 +1,153 @@
+# Real-time ring-buffer streaming, frame timing stats, easing functions,
+# animation frame rendering & GIF89a/APNG/sequence export,
+# and native LLVM parallel grid evaluator (2-arg thread.spawn).
+
+import fs
+import math
+import thread
+import .math_expr
+import .canvas
+import .render_raster
+
+# --- Ring-Buffer Streaming ---
+pub fn stream_new(capacity: i64) -> map:
+    let cap = math_expr.clamp_i(capacity, 4, 100000)
+    return {
+        "capacity": cap,
+        "xs": [],
+        "ys": [],
+        "total_pushed": 0,
+        "dropped": 0,
+    }
+
+pub fn stream_push(st: map, x: f64, y: f64):
+    let xs = st["xs"]
+    let ys = st["ys"]
+    let cap = int(st["capacity"])
+    xs.push(x)
+    ys.push(y)
+    st["total_pushed"] = int(st["total_pushed"]) + 1
+    if len(xs) > cap:
+        let nx = []
+        let ny = []
+        let start = len(xs) - cap
+        for i in start..len(xs):
+            nx.push(xs[i])
+            ny.push(ys[i])
+        st["xs"] = nx
+        st["ys"] = ny
+        st["dropped"] = int(st["dropped"]) + start
+
+pub fn stream_stats(st: map) -> map:
+    return {
+        "count": len(st["xs"]),
+        "capacity": int(st["capacity"]),
+        "total_pushed": int(st["total_pushed"]),
+        "dropped": int(st["dropped"]),
+    }
+
+# --- Easing Functions ---
+pub fn ease_linear(t: f64) -> f64:
+    return math_expr.clamp_f(t, 0.0, 1.0)
+
+pub fn ease_smoothstep(t: f64) -> f64:
+    let x = math_expr.clamp_f(t, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+pub fn ease_in_out(t: f64) -> f64:
+    let x = math_expr.clamp_f(t, 0.0, 1.0)
+    if x < 0.5:
+        return 2.0 * x * x
+    let inv = -2.0 * x + 2.0
+    return 1.0 - (inv * inv) * 0.5
+
+# --- Animation Rendering & Export ---
+pub fn anim_render_frames(n_frames: i64, fps: i64, build_fig_fn) -> list:
+    let nf = math_expr.clamp_i(n_frames, 1, 240)
+    let delay = 1000 / math_expr.clamp_i(fps, 1, 60)
+    let frames = []
+    for i in 0..nf:
+        let t = 0.0
+        if nf > 1:
+            t = (i * 1.0) / ((nf - 1) * 1.0)
+        let fig = build_fig_fn(t, i)
+        frames.push({"canvas": render_raster.render_figure_raster(fig), "delay_ms": delay})
+    return frames
+
+pub fn anim_save_gif(frames: list, path: str, loop_count: i64) -> i64:
+    let raw = canvas.gif_encode_frames(frames, loop_count)
+    fs.write_bytes(path, raw)
+    return len(raw)
+
+pub fn anim_save_apng(frames: list, path: str, loop_count: i64) -> i64:
+    let raw = canvas.apng_encode_frames(frames, loop_count)
+    fs.write_bytes(path, raw)
+    return len(raw)
+
+pub fn anim_save_sequence(frames: list, dir_path: str, prefix: str) -> i64:
+    fs.mkdir_all(dir_path)
+    for i in 0..len(frames):
+        let name = dir_path + "/" + prefix + "_" + str(i) + ".png"
+        fs.write_bytes(name, canvas.png_encode(frames[i]["canvas"]))
+    return len(frames)
+
+# --- Native LLVM/ASM Parallel Grid Evaluator (2-arg thread.spawn) ---
+fn grid_band_worker(cfg: map) -> map:
+    let kind = str(cfg["kind"])
+    let y0 = int(cfg["y0"])
+    let y1 = int(cfg["y1"])
+    let w = int(cfg["w"])
+    let h = int(cfg["h"])
+    let xmin = math_expr.to_f64(cfg["xmin"])
+    let xmax = math_expr.to_f64(cfg["xmax"])
+    let ymin = math_expr.to_f64(cfg["ymin"])
+    let ymax = math_expr.to_f64(cfg["ymax"])
+    let max_iter = int(cfg["max_iter"])
+    let rows = []
+    for iy in y0..y1:
+        let cy = ymax - ((iy * 1.0) / math.max((h - 1) * 1.0, 1.0)) * (ymax - ymin)
+        let row = []
+        for ix in 0..w:
+            let cx = xmin + ((ix * 1.0) / math.max((w - 1) * 1.0, 1.0)) * (xmax - xmin)
+            if kind == "mandelbrot":
+                let zr = 0.0
+                let zi = 0.0
+                let it = 0
+                while it < max_iter and zr * zr + zi * zi <= 4.0:
+                    let nzr = zr * zr - zi * zi + cx
+                    zi = 2.0 * zr * zi + cy
+                    zr = nzr
+                    it = it + 1
+                row.push((it * 1.0) / (max_iter * 1.0))
+            else:
+                row.push(math.sin(cx) * math.cos(cy))
+        rows.push(row)
+    return {"y0": y0, "rows": rows}
+
+pub fn parallel_eval_grid(kind: str, bounds: list, w: i64, h: i64, max_iter: i64, threads: i64) -> map:
+    let nt = math_expr.clamp_i(threads, 1, 8)
+    let handles = []
+    let band = (h + nt - 1) / nt
+    for t in 0..nt:
+        let y0 = t * band
+        let y1 = math_expr.clamp_i(y0 + band, 0, h)
+        if y0 < y1:
+            let cfg = {
+                "kind": kind,
+                "y0": y0,
+                "y1": y1,
+                "w": w,
+                "h": h,
+                "xmin": bounds[0],
+                "xmax": bounds[1],
+                "ymin": bounds[2],
+                "ymax": bounds[3],
+                "max_iter": max_iter,
+            }
+            handles.push(thread.spawn(grid_band_worker, cfg))
+    let grid = []
+    for hd in handles:
+        let part = thread.join(hd)
+        for row in part["rows"]:
+            grid.push(row)
+    return {"grid": grid, "rows": len(grid), "cols": w, "bounds": bounds}

@@ -1,0 +1,525 @@
+# High-level 2D mathematical & statistical data plot builders.
+# Each builder appends a clean, typed series dictionary onto ax["series"].
+
+import math
+import .math_expr
+import .colormaps
+import .axes
+import .calculus
+import .stats
+
+fn resolve_color(ax: map, color_opt: list?) -> list:
+    if color_opt != nil and len(color_opt) >= 3:
+        let a = 255
+        if len(color_opt) >= 4:
+            a = int(color_opt[3])
+        return [int(color_opt[0]), int(color_opt[1]), int(color_opt[2]), a]
+    return axes.ax_next_color(ax)
+
+pub fn plot_line(ax: map, xs: list, ys: list, label: str, color_opt: list?, width: f64, style: str) -> map:
+    let c = resolve_color(ax, color_opt)
+    let s = {
+        "kind": "line",
+        "xs": xs,
+        "ys": ys,
+        "label": label,
+        "color": c,
+        "width": width,
+        "style": style,
+        "marker": "",
+        "marker_size": 0.0,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    if len(label) > 0:
+        ax["show_legend"] = true
+    return s
+
+pub fn plot_scatter(ax: map, xs: list, ys: list, label: str, color_opt: list?, size: f64, marker: str) -> map:
+    let c = resolve_color(ax, color_opt)
+    let s = {
+        "kind": "scatter",
+        "xs": xs,
+        "ys": ys,
+        "label": label,
+        "color": c,
+        "edge_color": [255, 255, 255, 255],
+        "marker": marker,
+        "marker_size": size,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    if len(label) > 0:
+        ax["show_legend"] = true
+    return s
+
+pub fn plot_line_markers(ax: map, xs: list, ys: list, label: str, line_c: list?, mark_c: list?, size: f64) -> map:
+    let lc = resolve_color(ax, line_c)
+    let mc = lc
+    if mark_c != nil and len(mark_c) >= 3:
+        mc = [int(mark_c[0]), int(mark_c[1]), int(mark_c[2]), 255]
+    let s = {
+        "kind": "line",
+        "xs": xs,
+        "ys": ys,
+        "label": label,
+        "color": lc,
+        "marker_color": mc,
+        "edge_color": [255, 255, 255, 255],
+        "width": 1.2,
+        "style": "solid",
+        "marker": "circle",
+        "marker_size": size,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_bubble(ax: map, xs: list, ys: list, sizes: list, label: str, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let s = {
+        "kind": "bubble",
+        "xs": xs,
+        "ys": ys,
+        "sizes": sizes,
+        "label": label,
+        "color": c,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_func(ax: map, fn_cb, xmin: f64, xmax: f64, n_pts: i64, label: str, color_opt: list?, width: f64) -> map:
+    let c = resolve_color(ax, color_opt)
+    let segs = calculus.sample_function(fn_cb, xmin, xmax, n_pts, 50.0)
+    let xs = []
+    let ys = []
+    for seg in segs:
+        for p in seg:
+            xs.push(p[0])
+            ys.push(p[1])
+    let s = {
+        "kind": "segments",
+        "segments": segs,
+        "xs": xs,
+        "ys": ys,
+        "label": label,
+        "color": c,
+        "width": width,
+        "style": "solid",
+        "visible": true,
+    }
+    ax["series"].push(s)
+    if len(label) > 0:
+        ax["show_legend"] = true
+    return s
+
+pub fn plot_expr(ax: map, expr_str: str, xmin: f64, xmax: f64, n_pts: i64, label: str, color_opt: list?) -> map:
+    let parsed = math_expr.expr_parse(expr_str)
+    fn eval_x(x: f64) -> f64:
+        return math_expr.expr_eval(parsed, {"x": x})
+    let lbl = label
+    if len(lbl) == 0:
+        lbl = expr_str
+    return plot_func(ax, eval_x, xmin, xmax, n_pts, lbl, color_opt, 2.0)
+
+pub fn plot_parametric(ax: map, x_fn, y_fn, t0: f64, t1: f64, n_pts: i64, label: str, color_opt: list?, width: f64) -> map:
+    let xs = []
+    let ys = []
+    let n = math_expr.clamp_i(n_pts, 8, 2048)
+    for i in 0..n:
+        let t = t0 + ((i * 1.0) / ((n - 1) * 1.0)) * (t1 - t0)
+        xs.push(math_expr.to_f64(x_fn(t)))
+        ys.push(math_expr.to_f64(y_fn(t)))
+    return plot_line(ax, xs, ys, label, color_opt, width, "solid")
+
+pub fn plot_polar(ax: map, r_fn, theta0: f64, theta1: f64, n_pts: i64, label: str, color_opt: list?) -> map:
+    let xs = []
+    let ys = []
+    let n = math_expr.clamp_i(n_pts, 16, 2048)
+    for i in 0..n:
+        let th = theta0 + ((i * 1.0) / ((n - 1) * 1.0)) * (theta1 - theta0)
+        let r = math_expr.to_f64(r_fn(th))
+        xs.push(r * math.cos(th))
+        ys.push(r * math.sin(th))
+    return plot_line(ax, xs, ys, label, color_opt, 2.0, "solid")
+
+pub fn plot_fill_between(ax: map, xs: list, y1s: list, y2s: list, fill_rgba: list, line_rgba: list?) -> map:
+    let lc = fill_rgba
+    if line_rgba != nil and len(line_rgba) >= 3:
+        lc = [int(line_rgba[0]), int(line_rgba[1]), int(line_rgba[2]), 255]
+    let s = {
+        "kind": "fill_between",
+        "xs": xs,
+        "ys": y1s,
+        "y2s": y2s,
+        "color": fill_rgba,
+        "line_color": lc,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_area(ax: map, xs: list, ys: list, fill_rgba: list, line_rgba: list?) -> map:
+    let zeros = []
+    for _ in 0..len(xs):
+        zeros.push(0.0)
+    return plot_fill_between(ax, xs, ys, zeros, fill_rgba, line_rgba)
+
+pub fn plot_region(ax: map, x0: f64, x1: f64, fill_rgba: list, edge_rgba: list) -> map:
+    let s = {
+        "kind": "region_x",
+        "x0": x0,
+        "x1": x1,
+        "color": fill_rgba,
+        "edge_color": edge_rgba,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_bar(ax: map, xs: list, heights: list, bar_w: f64, label: str, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let ys = []
+    for h in heights:
+        ys.push(math_expr.to_f64(h))
+    let s = {
+        "kind": "bar",
+        "xs": xs,
+        "ys": ys,
+        "bar_w": bar_w,
+        "label": label,
+        "color": c,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    if len(label) > 0:
+        ax["show_legend"] = true
+    return s
+
+pub fn plot_barh(ax: map, ys: list, widths: list, bar_h: f64, label: str, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let s = {
+        "kind": "barh",
+        "xs": widths,
+        "ys": ys,
+        "bar_h": bar_h,
+        "label": label,
+        "color": c,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_step(ax: map, xs: list, ys: list, label: str, color_opt: list?, width: f64) -> map:
+    let sx = []
+    let sy = []
+    for i in 0..len(xs):
+        let x = math_expr.to_f64(xs[i])
+        let y = math_expr.to_f64(ys[i])
+        if i > 0:
+            sx.push(x)
+            sy.push(math_expr.to_f64(ys[i - 1]))
+        sx.push(x)
+        sy.push(y)
+    return plot_line(ax, sx, sy, label, color_opt, width, "solid")
+
+pub fn plot_stem(ax: map, xs: list, ys: list, label: str, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let s = {"kind": "stem", "xs": xs, "ys": ys, "color": c, "label": label, "visible": true}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_errorbar(ax: map, xs: list, ys: list, yerrs: list, label: str, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let s = {"kind": "errorbar", "xs": xs, "ys": ys, "yerrs": yerrs, "color": c, "label": label, "visible": true}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_hist(ax: map, vals: list, n_bins: i64, density: bool, label: str, color_opt: list?) -> map:
+    let hb = stats.histogram_bins(vals, n_bins, density)
+    let edges = hb["edges"]
+    let counts = hb["counts"]
+    let centers = []
+    let bw = 1.0
+    if len(edges) >= 2:
+        bw = (edges[1] - edges[0]) * 0.92
+    for i in 0..len(counts):
+        centers.push(0.5 * (edges[i] + edges[i + 1]))
+    return plot_bar(ax, centers, counts, bw, label, color_opt)
+
+pub fn plot_kde(ax: map, vals: list, label: str, color_opt: list?) -> map:
+    let k = stats.kde_1d(vals, 80, 0.0)
+    return plot_line(ax, k["xs"], k["ys"], label, color_opt, 2.0, "solid")
+
+pub fn plot_box(ax: map, groups: list, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let summaries = []
+    let xs = []
+    let ys = []
+    for i in 0..len(groups):
+        let bs = stats.box_stats(groups[i])
+        summaries.push(bs)
+        xs.push((i + 1) * 1.0)
+        ys.push(bs["whisker_lo"])
+        ys.push(bs["whisker_hi"])
+    let s = {"kind": "box", "summaries": summaries, "xs": xs, "ys": ys, "color": c, "visible": true}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_candlestick(ax: map, xs: list, opens: list, highs: list, lows: list, closes: list) -> map:
+    let ys = []
+    for h in highs:
+        ys.push(math_expr.to_f64(h))
+    for l in lows:
+        ys.push(math_expr.to_f64(l))
+    let s = {
+        "kind": "candlestick",
+        "xs": xs,
+        "ys": ys,
+        "opens": opens,
+        "highs": highs,
+        "lows": lows,
+        "closes": closes,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_pie(ax: map, values: list, labels: list, donut_ratio: f64) -> map:
+    let s = {
+        "kind": "pie",
+        "values": values,
+        "labels": labels,
+        "donut": math_expr.clamp_f(donut_ratio, 0.0, 0.85),
+        "bounds": [-1.2, 1.2, -1.2, 1.2],
+        "visible": true,
+    }
+    ax["show_axes"] = false
+    ax["show_grid"] = false
+    ax["series"].push(s)
+    return s
+
+pub fn plot_radar(ax: map, values: list, labels: list, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let n = len(values)
+    let xs = []
+    let ys = []
+    for i in 0..(n + 1):
+        let idx = i % n
+        let ang = (2.0 * math.pi() * (idx * 1.0)) / (n * 1.0) - math.pi() * 0.5
+        let r = math_expr.to_f64(values[idx])
+        xs.push(r * math.cos(ang))
+        ys.push(r * math.sin(ang))
+    let s = plot_line(ax, xs, ys, "", c, 2.0, "solid")
+    let _ = labels
+    return s
+
+pub fn plot_riemann(ax: map, fn_cb, a: f64, b: f64, n: i64, method: str, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let boxes = calculus.riemann_boxes(fn_cb, a, b, n, method)
+    let xs = [a, b]
+    let ys = [0.0]
+    for bx in boxes:
+        ys.push(bx["y"])
+    let s = {"kind": "riemann", "boxes": boxes, "xs": xs, "ys": ys, "color": c, "visible": true}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_tangent(ax: map, fn_cb, x0: f64, xmin: f64, xmax: f64, color_opt: list?) -> map:
+    let tg = calculus.tangent_line(fn_cb, x0, xmin, xmax)
+    return plot_line(ax, tg["xs"], tg["ys"], "tangent", color_opt, 1.5, "dashed")
+
+pub fn plot_asymptote_v(ax: map, x_val: f64, color_opt: list?) -> map:
+    let c = [214, 39, 40, 180]
+    if color_opt != nil:
+        c = color_opt
+    let s = {"kind": "vline", "x": x_val, "color": c, "style": "dashed", "visible": true}
+    ax["series"].push(s)
+    return s
+
+# --- Heatmaps, Contours, Implicit Curves, Vector Fields, Streamlines & Complex Domain ---
+pub fn plot_heatmap(ax: map, grid: list, bounds: list, cmap: str, vmin: f64, vmax: f64) -> map:
+    let s = {
+        "kind": "heatmap",
+        "grid": grid,
+        "bounds": bounds,
+        "cmap": cmap,
+        "vmin": vmin,
+        "vmax": vmax,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    axes.set_xlim(ax, bounds[0], bounds[1])
+    axes.set_ylim(ax, bounds[2], bounds[3])
+    return s
+
+pub fn plot_complex_domain(ax: map, dom: map, show_colorbar: bool) -> map:
+    let b = dom["bounds"]
+    let s = {
+        "kind": "complex_domain",
+        "dom": dom,
+        "bounds": b,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    axes.set_xlim(ax, b[0], b[1])
+    axes.set_ylim(ax, b[2], b[3])
+    ax["show_grid"] = false
+    if show_colorbar:
+        axes.set_colorbar(ax, "hsv", 0.0, 2.0 * math.pi(), "Phase Angle", "pi", false)
+    return s
+
+pub fn plot_quiver(ax: map, xs: list, ys: list, us: list, vs: list, color_opt: list?, scale: f64) -> map:
+    let c = [52, 138, 199, 210]
+    if color_opt != nil and len(color_opt) >= 3:
+        let a = 220
+        if len(color_opt) >= 4:
+            a = int(color_opt[3])
+        c = [int(color_opt[0]), int(color_opt[1]), int(color_opt[2]), a]
+    let s = {
+        "kind": "quiver",
+        "xs": xs,
+        "ys": ys,
+        "us": us,
+        "vs": vs,
+        "color": c,
+        "scale": scale,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_streamlines(ax: map, lines: list, palette_name: str, width: f64) -> map:
+    let pal = colormaps.palette(palette_name)
+    let xs = []
+    let ys = []
+    for ln in lines:
+        for p in ln:
+            xs.push(p[0])
+            ys.push(p[1])
+    let s = {
+        "kind": "streamlines",
+        "lines": lines,
+        "palette": pal,
+        "width": width,
+        "xs": xs,
+        "ys": ys,
+        "visible": true,
+    }
+    ax["series"].push(s)
+    return s
+
+pub fn plot_phase_portrait(ax: map, field_fn, bounds: list, grid_n: i64, seeds: list) -> map:
+    let xmin = bounds[0]
+    let xmax = bounds[1]
+    let ymin = bounds[2]
+    let ymax = bounds[3]
+    axes.set_xlim(ax, xmin, xmax)
+    axes.set_ylim(ax, ymin, ymax)
+    ax["show_origin_axes"] = true
+    ax["show_grid"] = true
+    let qx = []
+    let qy = []
+    let qu = []
+    let qv = []
+    let gn = math_expr.clamp_i(grid_n, 6, 32)
+    let step_x = (xmax - xmin) / (gn * 1.0)
+    let step_y = (ymax - ymin) / (gn * 1.0)
+    for iy in 0..(gn + 1):
+        let y = ymin + (iy * 1.0) * step_y
+        for ix in 0..(gn + 1):
+            let x = xmin + (ix * 1.0) * step_x
+            let vec = field_fn(x, y)
+            let mag = math.hypot(vec[0], vec[1])
+            if mag > 0.0001:
+                qx.push(x)
+                qy.push(y)
+                qu.push(vec[0] / mag)
+                qv.push(vec[1] / mag)
+    plot_quiver(ax, qx, qy, qu, qv, [52, 140, 200, 195], math.min(step_x, step_y) * 0.62)
+    let lines = calculus.compute_streamlines(field_fn, seeds, bounds, 0.04, 180)
+    return plot_streamlines(ax, lines, "phase", 1.6)
+
+# Marching squares single/multi-level contour extraction
+pub fn extract_contour_segments(grid: list, bounds: list, level: f64) -> list:
+    let ny = len(grid)
+    if ny < 2:
+        return []
+    let nx = len(grid[0])
+    if nx < 2:
+        return []
+    let xmin = bounds[0]
+    let xmax = bounds[1]
+    let ymin = bounds[2]
+    let ymax = bounds[3]
+    let dx = (xmax - xmin) / ((nx - 1) * 1.0)
+    let dy = (ymax - ymin) / ((ny - 1) * 1.0)
+    let segs = []
+    for iy in 0..(ny - 1):
+        let y0 = ymax - (iy * 1.0) * dy
+        let y1 = y0 - dy
+        for ix in 0..(nx - 1):
+            let x0 = xmin + (ix * 1.0) * dx
+            let x1 = x0 + dx
+            let v0 = math_expr.to_f64(grid[iy][ix])
+            let v1 = math_expr.to_f64(grid[iy][ix + 1])
+            let v2 = math_expr.to_f64(grid[iy + 1][ix + 1])
+            let v3 = math_expr.to_f64(grid[iy + 1][ix])
+            let pts = []
+            if (v0 < level and v1 >= level) or (v0 >= level and v1 < level):
+                let t = (level - v0) / (v1 - v0)
+                pts.push([x0 + t * dx, y0])
+            if (v1 < level and v2 >= level) or (v1 >= level and v2 < level):
+                let t = (level - v1) / (v2 - v1)
+                pts.push([x1, y0 - t * dy])
+            if (v2 < level and v3 >= level) or (v2 >= level and v3 < level):
+                let t = (level - v2) / (v3 - v2)
+                pts.push([x1 - t * dx, y1])
+            if (v3 < level and v0 >= level) or (v3 >= level and v0 < level):
+                let t = (level - v3) / (v0 - v3)
+                pts.push([x0, y1 + t * dy])
+            if len(pts) >= 2:
+                segs.push([pts[0], pts[1]])
+            if len(pts) == 4:
+                segs.push([pts[2], pts[3]])
+    return segs
+
+pub fn plot_implicit(ax: map, fn_cb, bounds: list, n_grid: i64, color_opt: list?) -> map:
+    let c = resolve_color(ax, color_opt)
+    let gn = math_expr.clamp_i(n_grid, 12, 128)
+    let xmin = bounds[0]
+    let xmax = bounds[1]
+    let ymin = bounds[2]
+    let ymax = bounds[3]
+    let grid = []
+    for iy in 0..gn:
+        let y = ymax - ((iy * 1.0) / ((gn - 1) * 1.0)) * (ymax - ymin)
+        let row = []
+        for ix in 0..gn:
+            let x = xmin + ((ix * 1.0) / ((gn - 1) * 1.0)) * (xmax - xmin)
+            row.push(math_expr.to_f64(fn_cb(x, y)))
+        grid.push(row)
+    let segs = extract_contour_segments(grid, bounds, 0.0)
+    let s = {"kind": "segments", "segments": segs, "bounds": bounds, "color": c, "width": 2.0, "style": "solid", "visible": true}
+    ax["series"].push(s)
+    return s
+
+pub fn plot_contour(ax: map, grid: list, bounds: list, levels: list, cmap: str) -> map:
+    let lo = math_expr.to_f64(levels[0])
+    let hi = math_expr.to_f64(levels[len(levels) - 1])
+    for lv in levels:
+        let lvf = math_expr.to_f64(lv)
+        let t = colormaps.norm_linear(lvf, lo, hi)
+        let c = colormaps.cmap_sample(cmap, t, false)
+        let segs = extract_contour_segments(grid, bounds, lvf)
+        ax["series"].push({"kind": "segments", "segments": segs, "bounds": bounds, "color": c, "width": 1.4, "style": "solid", "visible": true})
+    return {"levels": len(levels)}
+
+pub fn plot_annotate(ax: map, x: f64, y: f64, text: str, color_opt: list?) -> map:
+    let c = ax["theme"]["fg"]
+    if color_opt != nil:
+        c = color_opt
+    let ann = {"x": x, "y": y, "text": text, "color": c}
+    ax["annotations"].push(ann)
+    return ann

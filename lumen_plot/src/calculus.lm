@@ -1,0 +1,430 @@
+# Numerical calculus, discontinuity-aware function sampling, roots/extrema/integrals,
+# Taylor/DFT/STFT/Laplace, RK4 ODE solvers, phase-portrait streamlines,
+# 1D Heat/Wave PDE steppers, vector calculus, Frenet-Serret frames,
+# complex domain coloring, and Mandelbrot/Julia fractals.
+
+import math
+import .math_expr
+
+# Returns list of continuous polyline segments: [[ [x, y], ... ], ...]
+pub fn sample_function(fn_cb, xmin: f64, xmax: f64, n_pts: i64, jump_limit: f64) -> list:
+    let n = math_expr.clamp_i(n_pts, 8, 4096)
+    let segments = []
+    let cur = []
+    let prev_y = 0.0
+    let has_prev = false
+    for i in 0..n:
+        let t = (i * 1.0) / ((n - 1) * 1.0)
+        let x = xmin + t * (xmax - xmin)
+        let y = 0.0
+        let ok = true
+        try:
+            y = math_expr.to_f64(fn_cb(x))
+            if not math_expr.is_finite(y):
+                ok = false
+        catch e:
+            ok = false
+        if not ok:
+            if len(cur) >= 2:
+                segments.push(cur)
+            cur = []
+            has_prev = false
+            continue
+        if has_prev and math.abs(y - prev_y) > jump_limit:
+            if len(cur) >= 2:
+                segments.push(cur)
+            cur = []
+        cur.push([x, y])
+        prev_y = y
+        has_prev = true
+    if len(cur) >= 2:
+        segments.push(cur)
+    return segments
+
+pub fn derivative_at(fn_cb, x: f64, h: f64) -> f64:
+    let hh = h
+    if hh <= 0.0:
+        hh = 0.0001
+    return (math_expr.to_f64(fn_cb(x + hh)) - math_expr.to_f64(fn_cb(x - hh))) / (2.0 * hh)
+
+pub fn second_derivative_at(fn_cb, x: f64, h: f64) -> f64:
+    let hh = h
+    if hh <= 0.0:
+        hh = 0.001
+    return (math_expr.to_f64(fn_cb(x + hh)) - 2.0 * math_expr.to_f64(fn_cb(x)) + math_expr.to_f64(fn_cb(x - hh))) / (hh * hh)
+
+pub fn find_roots(fn_cb, xmin: f64, xmax: f64, samples: i64) -> list:
+    let n = math_expr.clamp_i(samples, 32, 2000)
+    let roots = []
+    let px = xmin
+    let py = math_expr.to_f64(fn_cb(px))
+    for i in 1..n:
+        let x = xmin + ((i * 1.0) / ((n - 1) * 1.0)) * (xmax - xmin)
+        let y = math_expr.to_f64(fn_cb(x))
+        if math_expr.is_finite(py) and math_expr.is_finite(y) and math.abs(y - py) < 1000.0:
+            if py == 0.0:
+                roots.push(px)
+            elif (py < 0.0 and y > 0.0) or (py > 0.0 and y < 0.0):
+                let a = px
+                let b = x
+                let fa = py
+                for _ in 0..24:
+                    let m = 0.5 * (a + b)
+                    let fm = math_expr.to_f64(fn_cb(m))
+                    if (fa < 0.0 and fm < 0.0) or (fa > 0.0 and fm > 0.0):
+                        a = m
+                        fa = fm
+                    else:
+                        b = m
+                roots.push(0.5 * (a + b))
+        px = x
+        py = y
+    return roots
+
+pub fn find_extrema(fn_cb, xmin: f64, xmax: f64, samples: i64) -> list:
+    let n = math_expr.clamp_i(samples, 32, 1000)
+    let pts = []
+    let dx = (xmax - xmin) / ((n - 1) * 1.0)
+    let ys = []
+    for i in 0..n:
+        ys.push(math_expr.to_f64(fn_cb(xmin + (i * 1.0) * dx)))
+    for i in 1..(n - 1):
+        let y0 = ys[i - 1]
+        let y1 = ys[i]
+        let y2 = ys[i + 1]
+        if math_expr.is_finite(y0) and math_expr.is_finite(y1) and math_expr.is_finite(y2):
+            if y1 > y0 and y1 > y2:
+                pts.push({"x": xmin + (i * 1.0) * dx, "y": y1, "kind": "max"})
+            elif y1 < y0 and y1 < y2:
+                pts.push({"x": xmin + (i * 1.0) * dx, "y": y1, "kind": "min"})
+    return pts
+
+pub fn integrate_simpson(fn_cb, a: f64, b: f64, n_in: i64) -> f64:
+    let n = math_expr.clamp_i(n_in, 2, 4096)
+    if (n % 2) != 0:
+        n = n + 1
+    let h = (b - a) / (n * 1.0)
+    let sum = math_expr.to_f64(fn_cb(a)) + math_expr.to_f64(fn_cb(b))
+    for i in 1..n:
+        let x = a + (i * 1.0) * h
+        let w = 4.0
+        if (i % 2) == 0:
+            w = 2.0
+        sum = sum + w * math_expr.to_f64(fn_cb(x))
+    return (h / 3.0) * sum
+
+pub fn riemann_boxes(fn_cb, a: f64, b: f64, n: i64, method: str) -> list:
+    let m = math_expr.clamp_i(n, 1, 512)
+    let dx = (b - a) / (m * 1.0)
+    let boxes = []
+    for i in 0..m:
+        let x0 = a + (i * 1.0) * dx
+        let x1 = x0 + dx
+        let sx = x0 + 0.5 * dx
+        if method == "left":
+            sx = x0
+        elif method == "right":
+            sx = x1
+        boxes.push({"x0": x0, "x1": x1, "y": math_expr.to_f64(fn_cb(sx))})
+    return boxes
+
+pub fn tangent_line(fn_cb, x0: f64, xmin: f64, xmax: f64) -> map:
+    let y0 = math_expr.to_f64(fn_cb(x0))
+    let slope = derivative_at(fn_cb, x0, 0.0001)
+    return {
+        "xs": [xmin, xmax],
+        "ys": [y0 + slope * (xmin - x0), y0 + slope * (xmax - x0)],
+        "x0": x0,
+        "y0": y0,
+        "slope": slope,
+    }
+
+pub fn taylor_poly(fn_cb, x0: f64, order: i64, h: f64) -> list:
+    let deg = math_expr.clamp_i(order, 0, 8)
+    let coeffs = []
+    let fact = 1.0
+    for k in 0..(deg + 1):
+        if k > 0:
+            fact = fact * (k * 1.0)
+        # Finite forward/central difference stencil of order k
+        let sum = 0.0
+        for j in 0..(k + 1):
+            let sign = 1.0
+            if ((k - j) % 2) != 0:
+                sign = -1.0
+            let binom = 1.0
+            for m in 1..(j + 1):
+                binom = binom * ((k - m + 1) * 1.0) / (m * 1.0)
+            let xv = x0 + ((j * 1.0) - (k * 0.5)) * h
+            sum = sum + sign * binom * math_expr.to_f64(fn_cb(xv))
+        let deriv = sum / math.pow(h, k * 1.0)
+        coeffs.push(deriv / fact)
+    return coeffs
+
+pub fn eval_taylor(coeffs: list, x0: f64, x: f64) -> f64:
+    let dx = x - x0
+    let acc = 0.0
+    let p = 1.0
+    for c in coeffs:
+        acc = acc + math_expr.to_f64(c) * p
+        p = p * dx
+    return acc
+
+pub fn dft_spectrum(signal: list, sample_rate: f64) -> map:
+    let n = len(signal)
+    let half = n / 2
+    let freqs = []
+    let mags = []
+    let phases = []
+    let two_pi = 2.0 * math.pi()
+    for k in 0..half:
+        let re = 0.0
+        let im = 0.0
+        for t in 0..n:
+            let ang = (two_pi * (k * 1.0) * (t * 1.0)) / (n * 1.0)
+            let s = math_expr.to_f64(signal[t])
+            re = re + s * math.cos(ang)
+            im = im - s * math.sin(ang)
+        freqs.push(((k * 1.0) * sample_rate) / (n * 1.0))
+        mags.push(math.hypot(re, im) / (math.max(n * 0.5, 1.0)))
+        phases.push(math.atan2(im, re))
+    return {"freqs": freqs, "magnitudes": mags, "phases": phases}
+
+pub fn spectrogram_grid(signal: list, win_size: i64, hop: i64) -> map:
+    let w = math_expr.clamp_i(win_size, 8, 256)
+    let hp = math_expr.clamp_i(hop, 1, w)
+    let rows = []
+    let pos = 0
+    let half = w / 2
+    while pos + w <= len(signal):
+        let seg = []
+        for i in 0..w:
+            # Hann window
+            let hw = 0.5 * (1.0 - math.cos((2.0 * math.pi() * (i * 1.0)) / ((w - 1) * 1.0)))
+            seg.push(math_expr.to_f64(signal[pos + i]) * hw)
+        let sp = dft_spectrum(seg, 1.0)
+        rows.push(sp["magnitudes"])
+        pos = pos + hp
+    let grid = []
+    for f in 0..half:
+        let r = []
+        for t in 0..len(rows):
+            r.push(rows[t][f])
+        grid.push(r)
+    return {"grid": grid, "rows": half, "cols": len(rows)}
+
+pub fn laplace_eval(fn_cb, s: f64, t_max: f64, n_steps: i64) -> f64:
+    let n = math_expr.clamp_i(n_steps, 16, 2048)
+    let dt = t_max / (n * 1.0)
+    let sum = 0.0
+    for i in 0..n:
+        let t = (i * 1.0 + 0.5) * dt
+        sum = sum + math_expr.to_f64(fn_cb(t)) * math.exp(-s * t) * dt
+    return sum
+
+# --- ODE RK4 Solvers ---
+pub fn ode_rk4_1d(deriv_fn, t0: f64, y0: f64, dt: f64, steps: i64) -> map:
+    let ts = [t0]
+    let ys = [y0]
+    let t = t0
+    let y = y0
+    for _ in 0..steps:
+        let k1 = math_expr.to_f64(deriv_fn(t, y))
+        let k2 = math_expr.to_f64(deriv_fn(t + 0.5 * dt, y + 0.5 * dt * k1))
+        let k3 = math_expr.to_f64(deriv_fn(t + 0.5 * dt, y + 0.5 * dt * k2))
+        let k4 = math_expr.to_f64(deriv_fn(t + dt, y + dt * k3))
+        y = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        t = t + dt
+        ts.push(t)
+        ys.push(y)
+    return {"ts": ts, "ys": ys}
+
+pub fn ode_rk4_2d(field_fn, x0: f64, y0: f64, dt: f64, steps: i64, bounds: list) -> list:
+    let pts = [[x0, y0]]
+    let x = x0
+    let y = y0
+    for _ in 0..steps:
+        let k1 = field_fn(x, y)
+        let k2 = field_fn(x + 0.5 * dt * k1[0], y + 0.5 * dt * k1[1])
+        let k3 = field_fn(x + 0.5 * dt * k2[0], y + 0.5 * dt * k2[1])
+        let k4 = field_fn(x + dt * k3[0], y + dt * k3[1])
+        let nx = x + (dt / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
+        let ny = y + (dt / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
+        if not math_expr.is_finite(nx) or not math_expr.is_finite(ny):
+            break
+        if nx < bounds[0] - 0.5 or nx > bounds[1] + 0.5 or ny < bounds[2] - 0.5 or ny > bounds[3] + 0.5:
+            pts.push([nx, ny])
+            break
+        if math.hypot(nx - x, ny - y) < 0.00001:
+            break
+        x = nx
+        y = ny
+        pts.push([x, y])
+    return pts
+
+pub fn ode_rk4_3d(field_fn, p0: list, dt: f64, steps: i64) -> list:
+    let pts = [p0]
+    let x = p0[0]
+    let y = p0[1]
+    let z = p0[2]
+    for _ in 0..steps:
+        let k1 = field_fn(x, y, z)
+        let k2 = field_fn(x + 0.5 * dt * k1[0], y + 0.5 * dt * k1[1], z + 0.5 * dt * k1[2])
+        let k3 = field_fn(x + 0.5 * dt * k2[0], y + 0.5 * dt * k2[1], z + 0.5 * dt * k2[2])
+        let k4 = field_fn(x + dt * k3[0], y + dt * k3[1], z + dt * k3[2])
+        x = x + (dt / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
+        y = y + (dt / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
+        z = z + (dt / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+        if not math_expr.is_finite(x) or not math_expr.is_finite(y) or not math_expr.is_finite(z):
+            break
+        pts.push([x, y, z])
+    return pts
+
+pub fn compute_streamlines(field_fn, seeds: list, bounds: list, dt: f64, steps: i64) -> list:
+    let lines = []
+    for s in seeds:
+        let sx = math_expr.to_f64(s[0])
+        let sy = math_expr.to_f64(s[1])
+        let fwd = ode_rk4_2d(field_fn, sx, sy, dt, steps, bounds)
+        let bwd = ode_rk4_2d(field_fn, sx, sy, -dt, steps, bounds)
+        let merged = []
+        let j = len(bwd) - 1
+        while j >= 1:
+            merged.push(bwd[j])
+            j = j - 1
+        for p in fwd:
+            merged.push(p)
+        if len(merged) >= 2:
+            lines.push(merged)
+    return lines
+
+pub fn bifurcation_logistic(r_min: f64, r_max: f64, r_steps: i64, warmup: i64, keep: i64) -> map:
+    let rs = []
+    let xs = []
+    for i in 0..r_steps:
+        let r = r_min + ((i * 1.0) / math.max((r_steps - 1) * 1.0, 1.0)) * (r_max - r_min)
+        let x = 0.5
+        for _ in 0..warmup:
+            x = r * x * (1.0 - x)
+        for _ in 0..keep:
+            x = r * x * (1.0 - x)
+            rs.push(r)
+            xs.push(x)
+    return {"rs": rs, "xs": xs}
+
+# --- 1D PDE Steppers ---
+pub fn pde_heat_step(u: list, alpha: f64, dt: f64, dx: f64) -> list:
+    let n = len(u)
+    let r = (alpha * dt) / (dx * dx)
+    let out = []
+    for i in 0..n:
+        if i == 0 or i == n - 1:
+            out.push(math_expr.to_f64(u[i]))
+        else:
+            let ui = math_expr.to_f64(u[i])
+            out.push(ui + r * (math_expr.to_f64(u[i - 1]) - 2.0 * ui + math_expr.to_f64(u[i + 1])))
+    return out
+
+pub fn pde_wave_step(u_prev: list, u_cur: list, c: f64, dt: f64, dx: f64) -> list:
+    let n = len(u_cur)
+    let r2 = ((c * dt) / dx) * ((c * dt) / dx)
+    let out = []
+    for i in 0..n:
+        if i == 0 or i == n - 1:
+            out.push(0.0)
+        else:
+            let uc = math_expr.to_f64(u_cur[i])
+            let up = math_expr.to_f64(u_prev[i])
+            out.push(2.0 * uc - up + r2 * (math_expr.to_f64(u_cur[i - 1]) - 2.0 * uc + math_expr.to_f64(u_cur[i + 1])))
+    return out
+
+# --- Vector Calculus & Complex / Fractal Grids ---
+pub fn gradient_2d(fn_cb, x: f64, y: f64, h: f64) -> list:
+    let gx = (math_expr.to_f64(fn_cb(x + h, y)) - math_expr.to_f64(fn_cb(x - h, y))) / (2.0 * h)
+    let gy = (math_expr.to_f64(fn_cb(x, y + h)) - math_expr.to_f64(fn_cb(x, y - h))) / (2.0 * h)
+    return [gx, gy]
+
+pub fn divergence_2d(field_fn, x: f64, y: f64, h: f64) -> f64:
+    let p_xp = field_fn(x + h, y)
+    let p_xm = field_fn(x - h, y)
+    let p_yp = field_fn(x, y + h)
+    let p_ym = field_fn(x, y - h)
+    return (p_xp[0] - p_xm[0]) / (2.0 * h) + (p_yp[1] - p_ym[1]) / (2.0 * h)
+
+pub fn curl_2d(field_fn, x: f64, y: f64, h: f64) -> f64:
+    let p_xp = field_fn(x + h, y)
+    let p_xm = field_fn(x - h, y)
+    let p_yp = field_fn(x, y + h)
+    let p_ym = field_fn(x, y - h)
+    return (p_xp[1] - p_xm[1]) / (2.0 * h) - (p_yp[0] - p_ym[0]) / (2.0 * h)
+
+pub fn complex_domain_grid(c_fn, xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64, ny: i64, modulus_rings: bool) -> map:
+    let w = math_expr.clamp_i(nx, 8, 512)
+    let h = math_expr.clamp_i(ny, 8, 512)
+    let phases = []
+    let mods = []
+    for iy in 0..h:
+        let py = ymax - ((iy * 1.0) / ((h - 1) * 1.0)) * (ymax - ymin)
+        let pr = []
+        let mr = []
+        for ix in 0..w:
+            let px = xmin + ((ix * 1.0) / ((w - 1) * 1.0)) * (xmax - xmin)
+            let val = c_fn([px, py])
+            let ang = math_expr.c_arg(val)
+            if ang < 0.0:
+                ang = ang + 2.0 * math.pi()
+            let r = math_expr.c_abs(val)
+            pr.push(ang / (2.0 * math.pi()))
+            mr.push(r)
+        phases.push(pr)
+        mods.push(mr)
+    return {
+        "width": w,
+        "height": h,
+        "bounds": [xmin, xmax, ymin, ymax],
+        "phases": phases,
+        "mods": mods,
+        "modulus_rings": modulus_rings,
+    }
+
+pub fn mandelbrot_grid(xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64, ny: i64, max_iter: i64) -> map:
+    let w = math_expr.clamp_i(nx, 8, 512)
+    let h = math_expr.clamp_i(ny, 8, 512)
+    let grid = []
+    for iy in 0..h:
+        let cy = ymax - ((iy * 1.0) / ((h - 1) * 1.0)) * (ymax - ymin)
+        let row = []
+        for ix in 0..w:
+            let cx = xmin + ((ix * 1.0) / ((w - 1) * 1.0)) * (xmax - xmin)
+            let zr = 0.0
+            let zi = 0.0
+            let it = 0
+            while it < max_iter and zr * zr + zi * zi <= 4.0:
+                let nzr = zr * zr - zi * zi + cx
+                zi = 2.0 * zr * zi + cy
+                zr = nzr
+                it = it + 1
+            row.push((it * 1.0) / (max_iter * 1.0))
+        grid.push(row)
+    return {"grid": grid, "rows": h, "cols": w, "bounds": [xmin, xmax, ymin, ymax]}
+
+pub fn julia_grid(c_re: f64, c_im: f64, xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: i64, ny: i64, max_iter: i64) -> map:
+    let w = math_expr.clamp_i(nx, 8, 512)
+    let h = math_expr.clamp_i(ny, 8, 512)
+    let grid = []
+    for iy in 0..h:
+        let y0 = ymax - ((iy * 1.0) / ((h - 1) * 1.0)) * (ymax - ymin)
+        let row = []
+        for ix in 0..w:
+            let x0 = xmin + ((ix * 1.0) / ((w - 1) * 1.0)) * (xmax - xmin)
+            let zr = x0
+            let zi = y0
+            let it = 0
+            while it < max_iter and zr * zr + zi * zi <= 4.0:
+                let nzr = zr * zr - zi * zi + c_re
+                zi = 2.0 * zr * zi + c_im
+                zr = nzr
+                it = it + 1
+            row.push((it * 1.0) / (max_iter * 1.0))
+        grid.push(row)
+    return {"grid": grid, "rows": h, "cols": w, "bounds": [xmin, xmax, ymin, ymax]}
