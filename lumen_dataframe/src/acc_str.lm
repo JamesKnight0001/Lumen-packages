@@ -1,0 +1,421 @@
+# String namespace accessor (.str) for lumen_dataframe v0.1.0.
+
+import regex
+import bytes
+import .schema
+import .series
+
+# ==============================================================================
+
+fn _str_map(s: map, fn_cb, out_dt: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let r = fn_cb(str(v))
+            if r == nil:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(r)
+                nv.push(true)
+    return series.make_series(s["name"], out_dt, nd, nv, s["index"], [], false)
+
+pub fn str_len(s: map) -> map:
+    return _str_map(s, fn(x) = len(x), "i64")
+
+pub fn str_byte_len(s: map) -> map:
+    return _str_map(s, fn(x) = len(bytes.from_str(x)), "i64")
+
+pub fn str_lower(s: map) -> map:
+    return _str_map(s, fn(x) = x.lower(), "str")
+
+pub fn str_upper(s: map) -> map:
+    return _str_map(s, fn(x) = x.upper(), "str")
+
+pub fn str_title(s: map) -> map:
+    return _str_map(s, fn(x) = x.title(), "str")
+
+pub fn str_capitalize(s: map) -> map:
+    return _str_map(s, fn(x) = x.capitalize(), "str")
+
+pub fn str_swapcase(s: map) -> map:
+    return _str_map(s, fn(x) = x.swapcase(), "str")
+
+pub fn str_strip(s: map) -> map:
+    return _str_map(s, fn(x) = x.trim(), "str")
+
+pub fn str_lstrip(s: map) -> map:
+    return _str_map(s, fn(x) = x.lstrip(), "str")
+
+pub fn str_rstrip(s: map) -> map:
+    return _str_map(s, fn(x) = x.rstrip(), "str")
+
+pub fn str_removeprefix(s: map, prefix: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    let pl = len(prefix)
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            if x.starts_with(prefix):
+                nd.push(x[pl:len(x)])
+            else:
+                nd.push(x)
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_removesuffix(s: map, suffix: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    let sl = len(suffix)
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            if sl > 0 and x.ends_with(suffix):
+                nd.push(x[0:len(x) - sl])
+            else:
+                nd.push(x)
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_startswith(s: map, prefix: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(str(v).starts_with(prefix))
+            nv.push(true)
+    return series.make_series(s["name"], "bool", nd, nv, s["index"], [], false)
+
+pub fn str_endswith(s: map, suffix: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(str(v).ends_with(suffix))
+            nv.push(true)
+    return series.make_series(s["name"], "bool", nd, nv, s["index"], [], false)
+
+pub fn str_contains(s: map, pat: str, use_regex: bool = false, case_sensitive: bool = true) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    if use_regex:
+        let compiled = regex.compile(pat)
+        if not case_sensitive:
+            regex.free(compiled)
+            compiled = regex.compile_flags(pat, "i")
+        for v in raw:
+            if v == nil:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(regex.match_compiled(compiled, str(v)))
+                nv.push(true)
+        regex.free(compiled)
+        return series.make_series(s["name"], "bool", nd, nv, s["index"], [], false)
+    let cmp_pat = pat
+    if not case_sensitive:
+        cmp_pat = pat.lower()
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            if case_sensitive:
+                nd.push(x.contains(cmp_pat))
+            else:
+                nd.push(x.lower().contains(cmp_pat))
+            nv.push(true)
+    return series.make_series(s["name"], "bool", nd, nv, s["index"], [], false)
+
+pub fn str_count(s: map, pat: str, use_regex: bool = false) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            if use_regex:
+                nd.push(len(regex.find_all(pat, x)))
+            else:
+                nd.push(x.count(pat))
+            nv.push(true)
+    return series.make_series(s["name"], "i64", nd, nv, s["index"], [], false)
+
+pub fn str_find(s: map, sub: str, start_i: i64 = 0) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(str(v).find(sub, start_i))
+            nv.push(true)
+    return series.make_series(s["name"], "i64", nd, nv, s["index"], [], false)
+
+pub fn str_rfind(s: map, sub: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(str(v).rfind(sub))
+            nv.push(true)
+    return series.make_series(s["name"], "i64", nd, nv, s["index"], [], false)
+
+pub fn str_replace(s: map, pat: str, repl: str, use_regex: bool = false, replace_all: bool = true) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    if use_regex and replace_all:
+        let compiled = regex.compile(pat)
+        for v in raw:
+            if v == nil:
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(regex.replace_compiled(compiled, str(v), repl))
+                nv.push(true)
+        regex.free(compiled)
+        return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            if use_regex:
+                nd.push(regex.replace(pat, x, repl))
+            else:
+                if replace_all:
+                    nd.push(x.replace(pat, repl))
+                else:
+                    let pos = x.find(pat)
+                    if pos < 0:
+                        nd.push(x)
+                    else:
+                        nd.push(x[0:pos] + repl + x[pos + len(pat):len(x)])
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_extract(s: map, pattern: str, group_idx: i64 = 1) -> map:
+    let compiled = regex.compile(pattern)
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let caps = regex.captures_compiled(compiled, str(v))
+            if caps == nil or group_idx < 0 or group_idx >= len(caps):
+                nd.push(nil)
+                nv.push(false)
+            else:
+                nd.push(caps[group_idx])
+                nv.push(true)
+    regex.free(compiled)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_extract_all(s: map, pattern: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(regex.find_all(pattern, str(v)))
+            nv.push(true)
+    return series.make_series(s["name"], "list", nd, nv, s["index"], [], false)
+
+pub fn str_split(s: map, sep: str, use_regex: bool = false) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            if use_regex:
+                nd.push(regex.split(sep, str(v)))
+            else:
+                nd.push(str(v).split(sep))
+            nv.push(true)
+    return series.make_series(s["name"], "list", nd, nv, s["index"], [], false)
+
+pub fn str_join(s: map, sep: str) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            if type(v) != "list":
+                raise "lumen_dataframe: str_join requires list column"
+            let parts = []
+            for item in v:
+                if item != nil:
+                    parts.push(str(item))
+            nd.push(sep.join(parts))
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_slice(s: map, start_i: i64, stop_i: i64) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            let lo = start_i
+            let hi = stop_i
+            if lo < 0:
+                lo = len(x) + lo
+            if hi < 0:
+                hi = len(x) + hi
+            if lo < 0:
+                lo = 0
+            if hi > len(x):
+                hi = len(x)
+            if hi < lo:
+                hi = lo
+            nd.push(x[lo:hi])
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_pad(s: map, width: i64, side: str = "left", fill_char: str = " ") -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    let ch = fill_char
+    if len(ch) == 0:
+        ch = " "
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let x = str(v)
+            if len(x) >= width:
+                nd.push(x)
+            else:
+                let need = width - len(x)
+                if side == "right":
+                    nd.push(x + ch.repeat(need))
+                else:
+                    if side == "both":
+                        let lpad = int(need / 2)
+                        let rpad = need - lpad
+                        nd.push(ch.repeat(lpad) + x + ch.repeat(rpad))
+                    else:
+                        nd.push(ch.repeat(need) + x)
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_zfill(s: map, width: i64) -> map:
+    let raw = series.s_to_list(s)
+    let nd = []
+    let nv = []
+    for v in raw:
+        if v == nil:
+            nd.push(nil)
+            nv.push(false)
+        else:
+            nd.push(str(v).zfill(width))
+            nv.push(true)
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+pub fn str_cat(s: map, other: map, sep: str = "", na_rep: str = "") -> map:
+    let n = series.s_len(s)
+    if series.s_len(other) != n:
+        raise "lumen_dataframe: str_cat length mismatch"
+    let ra = series.s_to_list(s)
+    let rb = series.s_to_list(other)
+    let nd = []
+    let nv = []
+    let i = 0
+    while i < n:
+        if (ra[i] == nil or rb[i] == nil) and na_rep == "":
+            nd.push(nil)
+            nv.push(false)
+        else:
+            let a = na_rep
+            if ra[i] != nil:
+                a = str(ra[i])
+            let b = na_rep
+            if rb[i] != nil:
+                b = str(rb[i])
+            nd.push(a + sep + b)
+            nv.push(true)
+        i = i + 1
+    return series.make_series(s["name"], "str", nd, nv, s["index"], [], false)
+
+fn _all_pred(x: str, kind: str) -> bool:
+    if len(x) == 0:
+        return false
+    let i = 0
+    while i < len(x):
+        let ch = x[i]
+        if kind == "digit" and not is_digit(ch):
+            return false
+        if kind == "alpha" and not is_alpha(ch):
+            return false
+        if kind == "space" and not is_space(ch):
+            return false
+        if kind == "alnum" and not is_alpha(ch) and not is_digit(ch):
+            return false
+        i = i + 1
+    return true
+
+pub fn str_isdigit(s: map) -> map = _str_map(s, fn(x) = _all_pred(x, "digit"), "bool")
+pub fn str_isalpha(s: map) -> map = _str_map(s, fn(x) = _all_pred(x, "alpha"), "bool")
+pub fn str_isalnum(s: map) -> map = _str_map(s, fn(x) = _all_pred(x, "alnum"), "bool")
+pub fn str_isspace(s: map) -> map = _str_map(s, fn(x) = _all_pred(x, "space"), "bool")
+
+pub fn str_to_datetime(s: map) -> map:
+    return _str_map(s, fn(x) = schema.parse_datetime_str_opt(x), "datetime")
+
+pub fn str_to_date(s: map) -> map:
+    return _str_map(s, fn(x) = schema.parse_date_str_opt(x), "date")
+
+# ==============================================================================

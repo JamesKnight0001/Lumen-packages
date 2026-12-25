@@ -1,0 +1,318 @@
+# Pretty table formatting (Polars ASCII/Unicode box & Pandas), glimpse/info,
+# HTML/Markdown/LaTeX export, basic HTML table extraction, and lumen_plot bridge
+# for lumen_dataframe v0.1.0.
+
+import regex
+import .schema
+import .index
+import .series
+import .series_ops
+import .series_stats
+import .dataframe
+import .df_ops
+
+fn _pad_cell(txt: str, width: i64, right_align: bool) -> str:
+    if len(txt) >= width:
+        return txt
+    let pad = " ".repeat(width - len(txt))
+    if right_align:
+        return pad + txt
+    return txt + pad
+
+fn _trunc(txt: str, max_w: i64) -> str:
+    if max_w <= 3 or len(txt) <= max_w:
+        return txt
+    return txt[0:max_w - 1] + "…"
+
+pub fn to_string(df: map, max_rows: i64 = 12, max_colwidth: i64 = 28, precision: i64 = 4, unicode_box: bool = false, show_dtypes: bool = true) -> str:
+    let nr = df["nrows"]
+    let cols = df["columns"]
+    let nc = len(cols)
+    if nc == 0:
+        return "Empty DataFrame (shape: " + str(nr) + " x 0)"
+    let row_idxs = []
+    let has_gap = false
+    if nr <= max_rows or max_rows < 2:
+        let i = 0
+        while i < nr:
+            row_idxs.push(i)
+            i = i + 1
+    else:
+        let top_n = int(max_rows / 2)
+        let bot_n = max_rows - top_n
+        let i = 0
+        while i < top_n:
+            row_idxs.push(i)
+            i = i + 1
+        row_idxs.push(-1)
+        has_gap = true
+        i = nr - bot_n
+        while i < nr:
+            row_idxs.push(i)
+            i = i + 1
+    let widths = []
+    let aligns = []
+    let body_cells = []
+    for c in cols:
+        let s = df["series"][c]
+        let dt = s["dtype"]
+        let w = len(c)
+        if show_dtypes and len(dt) > w:
+            w = len(dt)
+        let col_strs = []
+        for ri in row_idxs:
+            let cell = "..."
+            if ri >= 0:
+                cell = _trunc(schema.format_cell(series.s_iloc(s, ri), dt, precision), max_colwidth)
+            if len(cell) > w:
+                w = len(cell)
+            col_strs.push(cell)
+        widths.push(w)
+        aligns.push(schema.is_numeric_dtype(dt))
+        body_cells.push(col_strs)
+    let h_line = "-"
+    let v_sep = "|"
+    let tl = "+"
+    let tm = "+"
+    let tr = "+"
+    let ml = "+"
+    let mm = "+"
+    let mr = "+"
+    let bl = "+"
+    let bm = "+"
+    let br = "+"
+    if unicode_box:
+        h_line = "─"
+        v_sep = "│"
+        tl = "┌"
+        tm = "┬"
+        tr = "┐"
+        ml = "├"
+        mm = "┼"
+        mr = "┤"
+        bl = "└"
+        bm = "┴"
+        br = "┘"
+    let segs = []
+    for w in widths:
+        segs.push(h_line.repeat(w + 2))
+    let top_b = tl + tm.join(segs) + tr
+    let mid_b = ml + mm.join(segs) + mr
+    let bot_b = bl + bm.join(segs) + br
+    let hdr_cells = []
+    let dt_cells = []
+    let ci = 0
+    while ci < nc:
+        hdr_cells.push(" " + _pad_cell(cols[ci], widths[ci], aligns[ci]) + " ")
+        dt_cells.push(" " + _pad_cell(df["series"][cols[ci]]["dtype"], widths[ci], aligns[ci]) + " ")
+        ci = ci + 1
+    let lines = ["shape: (" + str(nr) + ", " + str(nc) + ")", top_b, v_sep + v_sep.join(hdr_cells) + v_sep]
+    if show_dtypes:
+        lines.push(v_sep + v_sep.join(dt_cells) + v_sep)
+    lines.push(mid_b)
+    let r_pos = 0
+    while r_pos < len(row_idxs):
+        let r_cells = []
+        ci = 0
+        while ci < nc:
+            let cell = body_cells[ci][r_pos]
+            r_cells.push(" " + _pad_cell(cell, widths[ci], aligns[ci]) + " ")
+            ci = ci + 1
+        lines.push(v_sep + v_sep.join(r_cells) + v_sep)
+        r_pos = r_pos + 1
+    lines.push(bot_b)
+    return "\n".join(lines)
+
+pub fn series_to_string(s: map, max_rows: i64 = 12, precision: i64 = 4) -> str:
+    let df = dataframe.from_series_list([s], s["index"])
+    return to_string(df, max_rows, 32, precision, false, true)
+
+pub fn glimpse(df: map, max_items: i64 = 6) -> str:
+    let lines = ["Rows: " + str(df["nrows"]), "Columns: " + str(len(df["columns"]))]
+    for c in df["columns"]:
+        let s = df["series"][c]
+        let dt = s["dtype"]
+        let lim = max_items
+        if lim > df["nrows"]:
+            lim = df["nrows"]
+        let items = []
+        let i = 0
+        while i < lim:
+            items.push(schema.format_cell(series.s_iloc(s, i), dt, 4))
+            i = i + 1
+        let tail_s = ""
+        if df["nrows"] > lim:
+            tail_s = ", ..."
+        lines.push("$ " + c + " <" + dt + "> " + ", ".join(items) + tail_s)
+    return "\n".join(lines)
+
+pub fn info_str(df: map) -> str:
+    let lines = ["DataFrame: " + str(df["nrows"]) + " rows x " + str(len(df["columns"])) + " columns", "Memory usage: " + str(dataframe.nbytes(df)) + " bytes"]
+    for c in df["columns"]:
+        let s = df["series"][c]
+        lines.push("  " + _pad_cell(c, 18, false) + " " + _pad_cell(s["dtype"], 12, false) + " non-null=" + str(series.s_valid_count(s)) + " nulls=" + str(series.s_null_count(s)))
+    return "\n".join(lines)
+
+# ==============================================================================
+# HTML / MARKDOWN / LATEX EXPORT
+# ==============================================================================
+
+fn _html_esc(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+pub fn to_html(df: map, classes: str = "dataframe", include_index: bool = false, precision: i64 = 4) -> str:
+    let lines = ["<table class=\"" + _html_esc(classes) + "\">", "  <thead><tr>"]
+    if include_index:
+        lines.push("    <th>" + _html_esc(index.index_name(df["index"])) + "</th>")
+    for c in df["columns"]:
+        lines.push("    <th>" + _html_esc(c) + "</th>")
+    lines.push("  </tr></thead>")
+    lines.push("  <tbody>")
+    let i = 0
+    while i < df["nrows"]:
+        lines.push("    <tr>")
+        if include_index:
+            lines.push("      <th>" + _html_esc(str(index.index_at(df["index"], i))) + "</th>")
+        for c in df["columns"]:
+            let s = df["series"][c]
+            lines.push("      <td>" + _html_esc(schema.format_cell(series.s_iloc(s, i), s["dtype"], precision)) + "</td>")
+        lines.push("    </tr>")
+        i = i + 1
+    lines.push("  </tbody>")
+    lines.push("</table>")
+    return "\n".join(lines)
+
+fn _strip_html_tags(s: str) -> str:
+    let txt = regex.replace_all("<[^>]+>", s, "")
+    return txt.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&").trim()
+
+pub fn read_html(html: str) -> list:
+    # Extracts all <table>...</table> elements as DataFrames
+    let tables = regex.find_all("(?is)<table[^>]*>.*?</table>", html)
+    let out = []
+    for tbl in tables:
+        let row_matches = regex.find_all("(?is)<tr[^>]*>.*?</tr>", tbl)
+        if len(row_matches) == 0:
+            continue
+        let parsed_rows = []
+        for rm in row_matches:
+            let cells = regex.find_all("(?is)<t[hd][^>]*>.*?</t[hd]>", rm)
+            let row = []
+            for cm in cells:
+                row.push(_strip_html_tags(cm))
+            if len(row) > 0:
+                parsed_rows.push(row)
+        if len(parsed_rows) == 0:
+            continue
+        let cols = parsed_rows[0]
+        let body = series.slice_list(parsed_rows, 1, len(parsed_rows))
+        let sm = {}
+        let ci = 0
+        while ci < len(cols):
+            let raw = []
+            for r in body:
+                if ci < len(r):
+                    raw.push(r[ci])
+                else:
+                    raw.push("")
+            let inf = schema.infer_column_from_strings(raw, ["", "null", "NA", "NaN"], false)
+            sm[cols[ci]] = series.make_series(cols[ci], inf["dtype"], inf["data"], inf["valid"], nil, [], false)
+            ci = ci + 1
+        out.push(dataframe.make_df(cols, sm, nil, {}))
+    return out
+
+pub fn to_markdown(df: map, precision: i64 = 4) -> str:
+    let cols = df["columns"]
+    if len(cols) == 0:
+        return ""
+    let hdr = []
+    let sep = []
+    for c in cols:
+        hdr.push(c)
+        if schema.is_numeric_dtype(df["series"][c]["dtype"]):
+            sep.push("---:")
+        else:
+            sep.push("---")
+    let lines = ["| " + " | ".join(hdr) + " |", "| " + " | ".join(sep) + " |"]
+    let i = 0
+    while i < df["nrows"]:
+        let row = []
+        for c in cols:
+            let s = df["series"][c]
+            row.push(schema.format_cell(series.s_iloc(s, i), s["dtype"], precision).replace("|", "\\|"))
+        lines.push("| " + " | ".join(row) + " |")
+        i = i + 1
+    return "\n".join(lines)
+
+fn _tex_esc(s: str) -> str:
+    return s.replace("\\", "\\textbackslash{}").replace("_", "\\_").replace("%", "\\%").replace("&", "\\&").replace("#", "\\#")
+
+pub fn to_latex(df: map, caption: str = "", label: str = "", precision: i64 = 4) -> str:
+    let cols = df["columns"]
+    let spec = ""
+    for c in cols:
+        if schema.is_numeric_dtype(df["series"][c]["dtype"]):
+            spec = spec + "r"
+        else:
+            spec = spec + "l"
+    let lines = ["\\begin{table}[ht]", "\\centering"]
+    if caption != "":
+        lines.push("\\caption{" + _tex_esc(caption) + "}")
+    if label != "":
+        lines.push("\\label{" + label + "}")
+    lines.push("\\begin{tabular}{" + spec + "}")
+    lines.push("\\toprule")
+    let hdr = []
+    for c in cols:
+        hdr.push(_tex_esc(c))
+    lines.push(" & ".join(hdr) + " \\\\")
+    lines.push("\\midrule")
+    let i = 0
+    while i < df["nrows"]:
+        let row = []
+        for c in cols:
+            let s = df["series"][c]
+            row.push(_tex_esc(schema.format_cell(series.s_iloc(s, i), s["dtype"], precision)))
+        lines.push(" & ".join(row) + " \\\\")
+        i = i + 1
+    lines.push("\\bottomrule")
+    lines.push("\\end{tabular}")
+    lines.push("\\end{table}")
+    return "\n".join(lines)
+
+# ==============================================================================
+# LUMEN_PLOT BRIDGE (zero hard dep; ready-to-plot numeric pairs & categories)
+# ==============================================================================
+
+pub fn to_plot_xy(df: map, x_col: str, y_col: str, drop_missing: bool = true) -> map:
+    let sx = dataframe.col(df, x_col)
+    let sy = dataframe.col(df, y_col)
+    let xs = []
+    let ys = []
+    let i = 0
+    while i < df["nrows"]:
+        let vx = series.s_iloc(sx, i)
+        let vy = series.s_iloc(sy, i)
+        if drop_missing and (schema.is_na_val(vx) or schema.is_na_val(vy)):
+            i = i + 1
+            continue
+        if vx != nil and vy != nil:
+            xs.push(float(vx))
+            ys.push(float(vy))
+        i = i + 1
+    return {"x": xs, "y": ys, "xlabel": x_col, "ylabel": y_col}
+
+pub fn to_plot_categories(df: map, label_col: str, value_col: str) -> map:
+    let sl = dataframe.col(df, label_col)
+    let sv = dataframe.col(df, value_col)
+    let labels = []
+    let values = []
+    let i = 0
+    while i < df["nrows"]:
+        let vl = series.s_iloc(sl, i)
+        let vv = series.s_iloc(sv, i)
+        if vl != nil and vv != nil and not schema.is_nan_val(vv):
+            labels.push(str(vl))
+            values.push(float(vv))
+        i = i + 1
+    return {"labels": labels, "values": values, "xlabel": label_col, "ylabel": value_col}

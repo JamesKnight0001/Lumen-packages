@@ -1,0 +1,265 @@
+# Row Index & MultiIndex for lumen_dataframe v0.1.0.
+# Compact RangeIndex (O(1) storage) and labeled Index / MultiIndex with O(1) lookup.
+
+import .schema
+
+pub fn range_index(start: i64, stop: i64, step: i64 = 1, name: str = "") -> map:
+    if step == 0:
+        raise "lumen_dataframe: RangeIndex step cannot be 0"
+    let n = 0
+    if step > 0 and stop > start:
+        n = int((stop - start + step - 1) / step)
+    else:
+        if step < 0 and stop < start:
+            n = int((start - stop - step - 1) / (-step))
+    return {"kind": "range", "start": start, "stop": stop, "step": step, "len": n, "name": name, "names": [name], "labels": [], "lookup": {}, "is_unique": true}
+
+pub fn default_index(n: i64) -> map:
+    return range_index(0, n, 1, "")
+
+fn _clone(xs: list) -> list:
+    let out = []
+    for x in xs:
+        out.push(x)
+    return out
+
+fn _slice(xs: list, s_in: i64, e_in: i64) -> list:
+    let n = len(xs)
+    let s = s_in
+    let e = e_in
+    if s < 0:
+        s = 0
+    if e > n:
+        e = n
+    if e < s:
+        e = s
+    let out = []
+    let i = s
+    while i < e:
+        out.push(xs[i])
+        i = i + 1
+    return out
+
+pub fn index_from_list(labels: list, name: str = "") -> map:
+    let lookup = {}
+    let unique = true
+    let i = 0
+    while i < len(labels):
+        let k = schema.hash_key(labels[i], "object")
+        if lookup.has(k):
+            unique = false
+            let existing = lookup[k]
+            if type(existing) == "list":
+                existing.push(i)
+            else:
+                lookup[k] = [existing, i]
+        else:
+            lookup[k] = i
+        i = i + 1
+    return {"kind": "labels", "start": 0, "stop": len(labels), "step": 1, "len": len(labels), "name": name, "names": [name], "labels": _clone(labels), "lookup": lookup, "is_unique": unique}
+
+pub fn multi_index_from_tuples(tuples: list, names: list = []) -> map:
+    let lookup = {}
+    let unique = true
+    let i = 0
+    while i < len(tuples):
+        let t = tuples[i]
+        let k = _tuple_key(t)
+        if lookup.has(k):
+            unique = false
+            let existing = lookup[k]
+            if type(existing) == "list":
+                existing.push(i)
+            else:
+                lookup[k] = [existing, i]
+        else:
+            lookup[k] = i
+        i = i + 1
+    return {"kind": "multi", "start": 0, "stop": len(tuples), "step": 1, "len": len(tuples), "name": "", "names": _clone(names), "labels": _clone(tuples), "lookup": lookup, "is_unique": unique}
+
+pub fn multi_index_from_arrays(arrays: list, names: list = []) -> map:
+    if len(arrays) == 0:
+        return multi_index_from_tuples([], names)
+    let n = len(arrays[0])
+    for arr in arrays:
+        if len(arr) != n:
+            raise "lumen_dataframe: MultiIndex arrays must have equal length"
+    let tuples = []
+    let i = 0
+    while i < n:
+        let tup = []
+        for arr in arrays:
+            tup.push(arr[i])
+        tuples.push(tup)
+        i = i + 1
+    return multi_index_from_tuples(tuples, names)
+
+fn _tuple_key(t) -> str:
+    if type(t) != "list":
+        return "T:" + schema.hash_key(t, "object")
+    let parts = []
+    for item in t:
+        parts.push(schema.hash_key(item, "object"))
+    return "T:[" + "|".join(parts) + "]"
+
+pub fn index_len(idx: map) -> i64:
+    return idx["len"]
+
+pub fn index_name(idx: map) -> str:
+    return idx["name"]
+
+pub fn index_is_unique(idx: map) -> bool:
+    return idx["is_unique"]
+
+pub fn index_at(idx: map, pos: i64):
+    let n = idx["len"]
+    let p = pos
+    if p < 0:
+        p = n + p
+    if p < 0 or p >= n:
+        raise "lumen_dataframe: index position " + str(pos) + " out of bounds (len=" + str(n) + ")"
+    if idx["kind"] == "range":
+        return idx["start"] + p * idx["step"]
+    return idx["labels"][p]
+
+pub fn index_to_list(idx: map) -> list:
+    if idx["kind"] == "range":
+        let out = []
+        let v = idx["start"]
+        let step = idx["step"]
+        let i = 0
+        let n = idx["len"]
+        while i < n:
+            out.push(v)
+            v = v + step
+            i = i + 1
+        return out
+    return _clone(idx["labels"])
+
+pub fn index_get_loc(idx: map, label) -> list:
+    if idx["kind"] == "range":
+        if type(label) != "i64":
+            return []
+        let diff = label - idx["start"]
+        let step = idx["step"]
+        if diff % step != 0:
+            return []
+        let pos = int(diff / step)
+        if pos < 0 or pos >= idx["len"]:
+            return []
+        return [pos]
+    let k = ""
+    if idx["kind"] == "multi":
+        k = _tuple_key(label)
+    else:
+        k = schema.hash_key(label, "object")
+    if not idx["lookup"].has(k):
+        return []
+    let hit = idx["lookup"][k]
+    if type(hit) == "list":
+        return _clone(hit)
+    return [hit]
+
+pub fn index_slice(idx: map, start_i: i64, stop_i: i64) -> map:
+    let n = idx["len"]
+    let s = start_i
+    let e = stop_i
+    if s < 0:
+        s = 0
+    if e > n:
+        e = n
+    if e < s:
+        e = s
+    if idx["kind"] == "range":
+        let step = idx["step"]
+        let ns = idx["start"] + s * step
+        let ne = idx["start"] + e * step
+        return range_index(ns, ne, step, idx["name"])
+    let sub = _slice(idx["labels"], s, e)
+    if idx["kind"] == "multi":
+        return multi_index_from_tuples(sub, idx["names"])
+    return index_from_list(sub, idx["name"])
+
+pub fn index_take(idx: map, positions: list) -> map:
+    if idx["kind"] == "range":
+        let labels = []
+        for p in positions:
+            labels.push(index_at(idx, p))
+        return index_from_list(labels, idx["name"])
+    let labels = []
+    for p in positions:
+        labels.push(index_at(idx, p))
+    if idx["kind"] == "multi":
+        return multi_index_from_tuples(labels, idx["names"])
+    return index_from_list(labels, idx["name"])
+
+pub fn index_rename(idx: map, name: str) -> map:
+    let cp = {}
+    for k in idx.keys():
+        cp[k] = idx[k]
+    cp["name"] = name
+    cp["names"] = [name]
+    return cp
+
+pub fn index_is_monotonic_increasing(idx: map) -> bool:
+    if idx["kind"] == "range":
+        return idx["step"] > 0
+    let labels = idx["labels"]
+    let i = 1
+    while i < len(labels):
+        if schema.val_cmp(labels[i - 1], labels[i]) > 0:
+            return false
+        i = i + 1
+    return true
+
+pub fn index_is_monotonic_decreasing(idx: map) -> bool:
+    if idx["kind"] == "range":
+        return idx["step"] < 0
+    let labels = idx["labels"]
+    let i = 1
+    while i < len(labels):
+        if schema.val_cmp(labels[i - 1], labels[i]) < 0:
+            return false
+        i = i + 1
+    return true
+
+pub fn index_union(a: map, b: map) -> map:
+    let seen = {}
+    let out = []
+    for v in index_to_list(a):
+        let k = schema.hash_key(v, "object")
+        if not seen.has(k):
+            seen[k] = true
+            out.push(v)
+    for v in index_to_list(b):
+        let k = schema.hash_key(v, "object")
+        if not seen.has(k):
+            seen[k] = true
+            out.push(v)
+    return index_from_list(out, a["name"])
+
+pub fn index_intersection(a: map, b: map) -> map:
+    let bset = {}
+    for v in index_to_list(b):
+        bset[schema.hash_key(v, "object")] = true
+    let seen = {}
+    let out = []
+    for v in index_to_list(a):
+        let k = schema.hash_key(v, "object")
+        if bset.has(k) and not seen.has(k):
+            seen[k] = true
+            out.push(v)
+    return index_from_list(out, a["name"])
+
+pub fn index_difference(a: map, b: map) -> map:
+    let bset = {}
+    for v in index_to_list(b):
+        bset[schema.hash_key(v, "object")] = true
+    let seen = {}
+    let out = []
+    for v in index_to_list(a):
+        let k = schema.hash_key(v, "object")
+        if not bset.has(k) and not seen.has(k):
+            seen[k] = true
+            out.push(v)
+    return index_from_list(out, a["name"])

@@ -1,0 +1,606 @@
+# Relational joins (inner/left/right/outer/cross/semi/anti/asof), concat,
+# pivot, pivot_table (with margins), melt, crosstab, update, and compare
+# for lumen_dataframe v0.1.0.
+
+import .schema
+import .index
+import .series
+import .series_ops
+import .series_stats
+import .dataframe
+import .df_ops
+import .groupby_window
+
+fn _join_row_key(df: map, cols: list, row_i: i64, nulls_equal: bool) -> str:
+    let parts = []
+    for c in cols:
+        let s = df["series"][c]
+        let part = ""
+        if s["valid"][row_i]:
+            if s["dtype"] == "categorical":
+                part = schema.join_hash_key(s["categories"][s["data"][row_i]], nulls_equal)
+            else:
+                part = schema.join_hash_key(s["data"][row_i], nulls_equal)
+        else:
+            part = schema.join_hash_key(nil, nulls_equal)
+        if part == "":
+            return ""
+        parts.push(part)
+    return "\x1f".join(parts)
+
+fn _validate_join(left: map, right: map, left_on: list, right_on: list, validate: str, nulls_equal: bool):
+    if validate == "":
+        return
+    let l_seen = {}
+    let l_dup = false
+    let i = 0
+    while i < left["nrows"]:
+        let k = _join_row_key(left, left_on, i, nulls_equal)
+        if k != "":
+            if l_seen.has(k):
+                l_dup = true
+                break
+            l_seen[k] = true
+        i = i + 1
+    let r_seen = {}
+    let r_dup = false
+    i = 0
+    while i < right["nrows"]:
+        let k = _join_row_key(right, right_on, i, nulls_equal)
+        if k != "":
+            if r_seen.has(k):
+                r_dup = true
+                break
+            r_seen[k] = true
+        i = i + 1
+    if (validate == "one_to_one" or validate == "1:1") and (l_dup or r_dup):
+        raise "lumen_dataframe: join validate='one_to_one' failed (duplicate keys)"
+    if (validate == "one_to_many" or validate == "1:m") and l_dup:
+        raise "lumen_dataframe: join validate='one_to_many' failed (duplicate left keys)"
+    if (validate == "many_to_one" or validate == "m:1") and r_dup:
+        raise "lumen_dataframe: join validate='many_to_one' failed (duplicate right keys)"
+
+pub fn merge(left: map, right: map, on: list = [], how: str = "inner", left_on: list = [], right_on: list = [], suffixes: list = ["_x", "_y"], indicator: bool = false, validate: str = "", nulls_equal: bool = true) -> map:
+    let l_keys = left_on
+    let r_keys = right_on
+    if len(on) > 0:
+        l_keys = on
+        r_keys = on
+    if how == "cross":
+        let nl = left["nrows"]
+        let nr = right["nrows"]
+        schema.check_shape_bounds(nl * nr, len(left["columns"]) + len(right["columns"]))
+        let l_idx = []
+        let r_idx = []
+        let i = 0
+        while i < nl:
+            let j = 0
+            while j < nr:
+                l_idx.push(i)
+                r_idx.push(j)
+                j = j + 1
+            i = i + 1
+        return _materialize_join(left, right, [], [], l_idx, r_idx, [], suffixes, false)
+    if len(l_keys) == 0 or len(l_keys) != len(r_keys):
+        raise "lumen_dataframe: merge requires matching non-empty join keys"
+    for c in l_keys:
+        if not dataframe.has_col(left, c):
+            raise "lumen_dataframe: left join key '" + c + "' not found"
+    for c in r_keys:
+        if not dataframe.has_col(right, c):
+            raise "lumen_dataframe: right join key '" + c + "' not found"
+    _validate_join(left, right, l_keys, r_keys, validate, nulls_equal)
+    # Build hash table on right side
+    let r_map = {}
+    let j = 0
+    while j < right["nrows"]:
+        let k = _join_row_key(right, r_keys, j, nulls_equal)
+        if k != "":
+            if r_map.has(k):
+                r_map[k].push(j)
+            else:
+                r_map[k] = [j]
+        j = j + 1
+    if how == "semi":
+        let keep = []
+        let i = 0
+        while i < left["nrows"]:
+            let k = _join_row_key(left, l_keys, i, nulls_equal)
+            if k != "" and r_map.has(k):
+                keep.push(i)
+            i = i + 1
+        return dataframe.reset_index(dataframe.take(left, keep), true)
+    if how == "anti":
+        let keep = []
+        let i = 0
+        while i < left["nrows"]:
+            let k = _join_row_key(left, l_keys, i, nulls_equal)
+            if k == "" or not r_map.has(k):
+                keep.push(i)
+            i = i + 1
+        return dataframe.reset_index(dataframe.take(left, keep), true)
+    let l_idx = []
+    let r_idx = []
+    let ind = []
+    let r_matched = {}
+    let i = 0
+    while i < left["nrows"]:
+        let k = _join_row_key(left, l_keys, i, nulls_equal)
+        if k != "" and r_map.has(k):
+            let hits = r_map[k]
+            for h in hits:
+                l_idx.push(i)
+                r_idx.push(h)
+                ind.push("both")
+                r_matched[str(h)] = true
+        else:
+            if how == "left" or how == "outer":
+                l_idx.push(i)
+                r_idx.push(-1)
+                ind.push("left_only")
+        i = i + 1
+    if how == "right" or how == "outer":
+        j = 0
+        while j < right["nrows"]:
+            if not r_matched.has(str(j)):
+                l_idx.push(-1)
+                r_idx.push(j)
+                ind.push("right_only")
+            j = j + 1
+    if how != "inner" and how != "left" and how != "right" and how != "outer":
+        raise "lumen_dataframe: unsupported join type '" + how + "'"
+    return _materialize_join(left, right, l_keys, r_keys, l_idx, r_idx, ind, suffixes, indicator)
+
+fn _materialize_join(left: map, right: map, l_keys: list, r_keys: list, l_idx: list, r_idx: list, ind: list, suffixes: list, indicator: bool) -> map:
+    let sfx_l = "_x"
+    let sfx_r = "_y"
+    if len(suffixes) >= 2:
+        sfx_l = suffixes[0]
+        sfx_r = suffixes[1]
+    let same_key = schema.list_eq(l_keys, r_keys)
+    let out_cols = []
+    let sm = {}
+    let n = len(l_idx)
+    for lc in left["columns"]:
+        let out_name = lc
+        if dataframe.has_col(right, lc) and not (same_key and schema.contains_str(l_keys, lc)):
+            out_name = lc + sfx_l
+        let ls = left["series"][lc]
+        let has_rs_same = same_key and schema.contains_str(l_keys, lc)
+        let vals = []
+        let i = 0
+        while i < n:
+            if l_idx[i] >= 0:
+                vals.push(series.s_iloc(ls, l_idx[i]))
+            else:
+                if has_rs_same and r_idx[i] >= 0:
+                    vals.push(series.s_iloc(right["series"][lc], r_idx[i]))
+                else:
+                    vals.push(nil)
+            i = i + 1
+        out_cols.push(out_name)
+        sm[out_name] = series.series(out_name, vals, ls["dtype"], nil)
+    for rc in right["columns"]:
+        if same_key and schema.contains_str(r_keys, rc):
+            continue
+        let out_name = rc
+        if dataframe.has_col(left, rc):
+            out_name = rc + sfx_r
+        let rs = right["series"][rc]
+        let vals = []
+        let i = 0
+        while i < n:
+            if r_idx[i] >= 0:
+                vals.push(series.s_iloc(rs, r_idx[i]))
+            else:
+                vals.push(nil)
+            i = i + 1
+        out_cols.push(out_name)
+        sm[out_name] = series.series(out_name, vals, rs["dtype"], nil)
+    if indicator:
+        out_cols.push("_merge")
+        sm["_merge"] = series.series("_merge", ind, "str", nil)
+    return dataframe.make_df(out_cols, sm, nil, {})
+
+pub fn merge_asof(left: map, right: map, on: str, direction: str = "backward", by: list = [], tolerance: f64 = -1.0, suffixes: list = ["_x", "_y"]) -> map:
+    let ls = dataframe.col(left, on)
+    let rs = dataframe.col(right, on)
+    let r_ord = df_ops.sort_values(right, [on], [true], "last", true)
+    let r_key_s = dataframe.col(r_ord, on)
+    let r_by_groups = {}
+    if len(by) > 0:
+        let gb = groupby_window.groupby(r_ord, by, true, false)
+        r_by_groups = gb["groups"]
+    let all_r = []
+    let jr = 0
+    while jr < r_ord["nrows"]:
+        all_r.push(jr)
+        jr = jr + 1
+    let l_idx = []
+    let r_idx = []
+    let i = 0
+    while i < left["nrows"]:
+        let lv = series.s_iloc(ls, i)
+        let candidates = all_r
+        if len(by) > 0:
+            let gk = df_ops.row_key(left, by, i)
+            if r_by_groups.has(gk):
+                candidates = r_by_groups[gk]
+            else:
+                candidates = []
+        let best = -1
+        let best_dist = 0.0
+        if lv != nil and len(candidates) > 0:
+            for ci in candidates:
+                let rv = series.s_iloc(r_key_s, ci)
+                if rv == nil:
+                    continue
+                let cmp = schema.val_cmp(rv, lv)
+                let dist = float(rv) - float(lv)
+                if dist < 0.0:
+                    dist = -dist
+                if tolerance >= 0.0 and dist > tolerance:
+                    continue
+                if direction == "backward":
+                    if cmp <= 0:
+                        best = ci
+                else:
+                    if direction == "forward":
+                        if cmp >= 0 and best < 0:
+                            best = ci
+                    else:
+                        if best < 0 or dist < best_dist:
+                            best = ci
+                            best_dist = dist
+        l_idx.push(i)
+        r_idx.push(best)
+        i = i + 1
+    return _materialize_join(left, r_ord, [on], [on], l_idx, r_idx, [], suffixes, false)
+
+# ==============================================================================
+# CONCATENATION
+# ==============================================================================
+
+pub fn concat(frames: list, axis: i64 = 0, how: str = "outer", ignore_index: bool = false) -> map:
+    if len(frames) == 0:
+        return dataframe.empty_df([])
+    if axis == 1:
+        let max_r = 0
+        for f in frames:
+            if f["nrows"] > max_r:
+                max_r = f["nrows"]
+        let cols = []
+        let sm = {}
+        for f in frames:
+            for c in f["columns"]:
+                if sm.has(c):
+                    raise "lumen_dataframe: horizontal concat duplicate column '" + c + "'"
+                let raw = series.s_to_list(f["series"][c])
+                while len(raw) < max_r:
+                    raw.push(nil)
+                cols.push(c)
+                sm[c] = series.series(c, raw, f["series"][c]["dtype"], nil)
+        return dataframe.make_df(cols, sm, nil, {})
+    let cols = []
+    if how == "inner":
+        for c in frames[0]["columns"]:
+            let ok = true
+            let fi = 1
+            while fi < len(frames):
+                if not dataframe.has_col(frames[fi], c):
+                    ok = false
+                    break
+                fi = fi + 1
+            if ok:
+                cols.push(c)
+    else:
+        let seen = {}
+        for f in frames:
+            for c in f["columns"]:
+                if not seen.has(c):
+                    seen[c] = true
+                    cols.push(c)
+    let sm = {}
+    for c in cols:
+        let vals = []
+        let dt = ""
+        for f in frames:
+            if dataframe.has_col(f, c):
+                let s = f["series"][c]
+                if dt == "":
+                    dt = s["dtype"]
+                else:
+                    dt = schema.common_dtype(dt, s["dtype"])
+                for v in series.s_to_list(s):
+                    vals.push(v)
+            else:
+                let k = 0
+                while k < f["nrows"]:
+                    vals.push(nil)
+                    k = k + 1
+        sm[c] = series.series(c, vals, dt, nil)
+    if not ignore_index:
+        let labels = []
+        for f in frames:
+            for lbl in index.index_to_list(f["index"]):
+                labels.push(lbl)
+        let idx = index.index_from_list(labels, index.index_name(frames[0]["index"]))
+        return dataframe.make_df(cols, sm, idx, {})
+    return dataframe.make_df(cols, sm, nil, {})
+
+# ==============================================================================
+# PIVOT, PIVOT_TABLE, MELT, CROSSTAB, UPDATE & COMPARE
+# ==============================================================================
+
+pub fn melt(df: map, id_vars: list, value_vars: list = [], var_name: str = "variable", value_name: str = "value") -> map:
+    let vcols = value_vars
+    if len(vcols) == 0:
+        vcols = []
+        for c in df["columns"]:
+            if not schema.contains_str(id_vars, c):
+                vcols.push(c)
+    let n = df["nrows"]
+    let out_cols = series.clone_list(id_vars)
+    out_cols.push(var_name)
+    out_cols.push(value_name)
+    let sm = {}
+    for ic in id_vars:
+        let vals = []
+        let src = series.s_to_list(dataframe.col(df, ic))
+        for _ in vcols:
+            for v in src:
+                vals.push(v)
+        sm[ic] = series.series(ic, vals, dataframe.col(df, ic)["dtype"], nil)
+    let var_vals = []
+    let val_vals = []
+    let val_dt = ""
+    for vc in vcols:
+        let s = dataframe.col(df, vc)
+        if val_dt == "":
+            val_dt = s["dtype"]
+        else:
+            val_dt = schema.common_dtype(val_dt, s["dtype"])
+        let raw = series.s_to_list(s)
+        let i = 0
+        while i < n:
+            var_vals.push(vc)
+            val_vals.push(raw[i])
+            i = i + 1
+    sm[var_name] = series.series(var_name, var_vals, "str", nil)
+    sm[value_name] = series.series(value_name, val_vals, val_dt, nil)
+    return dataframe.make_df(out_cols, sm, nil, {})
+
+pub fn pivot(df: map, index_col: str, columns_col: str, values_col: str) -> map:
+    let idx_s = dataframe.col(df, index_col)
+    let col_s = dataframe.col(df, columns_col)
+    let val_s = dataframe.col(df, values_col)
+    let row_keys = []
+    let row_pos = {}
+    let col_keys = []
+    let col_seen = {}
+    let cells = {}
+    let i = 0
+    while i < df["nrows"]:
+        let rv = series.s_iloc(idx_s, i)
+        let cv = series.s_iloc(col_s, i)
+        let vv = series.s_iloc(val_s, i)
+        let rk = schema.hash_key(rv, idx_s["dtype"])
+        let ck = str(cv)
+        if not row_pos.has(rk):
+            row_pos[rk] = len(row_keys)
+            row_keys.push(rv)
+        if not col_seen.has(ck):
+            col_seen[ck] = true
+            col_keys.push(ck)
+        let pair_k = rk + "\x1f" + ck
+        if cells.has(pair_k):
+            raise "lumen_dataframe: pivot index contains duplicate entries for (" + str(rv) + ", " + ck + ")"
+        cells[pair_k] = vv
+        i = i + 1
+    col_keys.sort()
+    let out_cols = [index_col]
+    let sm = {}
+    sm[index_col] = series.series(index_col, row_keys, idx_s["dtype"], nil)
+    for ck in col_keys:
+        let vals = []
+        for rv in row_keys:
+            let pk = schema.hash_key(rv, idx_s["dtype"]) + "\x1f" + ck
+            if cells.has(pk):
+                vals.push(cells[pk])
+            else:
+                vals.push(nil)
+        out_cols.push(ck)
+        sm[ck] = series.series(ck, vals, val_s["dtype"], nil)
+    return dataframe.make_df(out_cols, sm, nil, {})
+
+pub fn pivot_table(df: map, index_col: str, columns_col: str, values_col: str, aggfunc: str = "mean", fill_value = nil, margins: bool = false, margins_name: str = "All") -> map:
+    let idx_s = dataframe.col(df, index_col)
+    let col_s = dataframe.col(df, columns_col)
+    let val_s = dataframe.col(df, values_col)
+    let row_keys = []
+    let row_seen = {}
+    let col_keys = []
+    let col_seen = {}
+    let buckets = {}
+    let i = 0
+    while i < df["nrows"]:
+        let rv = series.s_iloc(idx_s, i)
+        let cv = series.s_iloc(col_s, i)
+        if rv == nil or cv == nil:
+            i = i + 1
+            continue
+        let rk = schema.hash_key(rv, idx_s["dtype"])
+        let ck = str(cv)
+        if not row_seen.has(rk):
+            row_seen[rk] = rv
+            row_keys.push(rv)
+        if not col_seen.has(ck):
+            col_seen[ck] = true
+            col_keys.push(ck)
+        let pk = rk + "\x1f" + ck
+        if buckets.has(pk):
+            buckets[pk].push(i)
+        else:
+            buckets[pk] = [i]
+        i = i + 1
+    row_keys.sort()
+    col_keys.sort()
+    let out_cols = [index_col]
+    let sm = {}
+    let idx_out = series.clone_list(row_keys)
+    if margins:
+        idx_out.push(margins_name)
+    sm[index_col] = series.series(index_col, idx_out, "", nil)
+    for ck in col_keys:
+        let vals = []
+        let all_for_col = []
+        for rv in row_keys:
+            let pk = schema.hash_key(rv, idx_s["dtype"]) + "\x1f" + ck
+            if buckets.has(pk):
+                let rs = buckets[pk]
+                for r in rs:
+                    all_for_col.push(r)
+                vals.push(_eval_pt_agg(val_s, rs, aggfunc))
+            else:
+                vals.push(fill_value)
+        if margins:
+            if len(all_for_col) > 0:
+                vals.push(_eval_pt_agg(val_s, all_for_col, aggfunc))
+            else:
+                vals.push(fill_value)
+        out_cols.push(ck)
+        sm[ck] = series.series(ck, vals, "", nil)
+    if margins:
+        let margin_vals = []
+        let grand_rows = []
+        for rv in row_keys:
+            let r_rows = []
+            for ck in col_keys:
+                let pk = schema.hash_key(rv, idx_s["dtype"]) + "\x1f" + ck
+                if buckets.has(pk):
+                    for r in buckets[pk]:
+                        r_rows.push(r)
+                        grand_rows.push(r)
+            if len(r_rows) > 0:
+                margin_vals.push(_eval_pt_agg(val_s, r_rows, aggfunc))
+            else:
+                margin_vals.push(fill_value)
+        if len(grand_rows) > 0:
+            margin_vals.push(_eval_pt_agg(val_s, grand_rows, aggfunc))
+        else:
+            margin_vals.push(fill_value)
+        out_cols.push(margins_name)
+        sm[margins_name] = series.series(margins_name, margin_vals, "", nil)
+    return dataframe.make_df(out_cols, sm, nil, {})
+
+fn _eval_pt_agg(s: map, rows: list, op: str):
+    let sub = series.s_take(s, rows)
+    if op == "sum":
+        return series_stats.s_sum(sub)
+    if op == "mean":
+        return series_stats.s_mean(sub)
+    if op == "count":
+        return series_stats.s_count(sub)
+    if op == "min":
+        return series_stats.s_min(sub)
+    if op == "max":
+        return series_stats.s_max(sub)
+    if op == "median":
+        return series_stats.s_median(sub)
+    if op == "std":
+        return series_stats.s_std(sub)
+    if op == "first":
+        return series.s_iloc(sub, 0)
+    if op == "last":
+        return series.s_iloc(sub, len(rows) - 1)
+    raise "lumen_dataframe: unknown pivot_table aggfunc '" + op + "'"
+
+pub fn crosstab(row_s: map, col_s: map, normalize: str = "", margins: bool = false) -> map:
+    let ones = []
+    let i = 0
+    while i < series.s_len(row_s):
+        ones.push(1)
+        i = i + 1
+    let tmp = dataframe.from_series_list([series.s_rename(row_s, "_r"), series.s_rename(col_s, "_c"), series.series("_v", ones, "i64", nil)])
+    let pt = pivot_table(tmp, "_r", "_c", "_v", "sum", 0, margins, "All")
+    if normalize == "":
+        return pt
+    let data_cols = []
+    for c in pt["columns"]:
+        if c != "_r":
+            data_cols.push(c)
+    let grand = 0.0
+    for c in data_cols:
+        if c != "All":
+            grand = grand + series_stats.s_sum(dataframe.col(pt, c))
+    if margins:
+        grand = grand / 2.0
+    if normalize == "all" and grand > 0.0:
+        for c in data_cols:
+            pt = dataframe.with_column(pt, c, series_ops.s_div(dataframe.col(pt, c), grand), "")
+    return pt
+
+pub fn compare(a: map, b: map) -> map:
+    if a["nrows"] != b["nrows"] or not schema.list_eq(a["columns"], b["columns"]):
+        raise "lumen_dataframe: compare requires identical shape and columns"
+    let diff_rows = []
+    let diff_cols = []
+    let col_has_diff = {}
+    for c in a["columns"]:
+        col_has_diff[c] = false
+    let i = 0
+    while i < a["nrows"]:
+        let row_diff = false
+        for c in a["columns"]:
+            let av = series.s_iloc(a["series"][c], i)
+            let bv = series.s_iloc(b["series"][c], i)
+            if not schema.val_eq(av, bv):
+                row_diff = true
+                col_has_diff[c] = true
+        if row_diff:
+            diff_rows.push(i)
+        i = i + 1
+    for c in a["columns"]:
+        if col_has_diff[c]:
+            diff_cols.push(c)
+    let out_cols = ["_row"]
+    let sm = {"_row": series.series("_row", diff_rows, "i64", nil)}
+    for c in diff_cols:
+        let self_v = []
+        let other_v = []
+        for r in diff_rows:
+            let av = series.s_iloc(a["series"][c], r)
+            let bv = series.s_iloc(b["series"][c], r)
+            if schema.val_eq(av, bv):
+                self_v.push(nil)
+                other_v.push(nil)
+            else:
+                self_v.push(av)
+                other_v.push(bv)
+        out_cols.push(c + "_self")
+        out_cols.push(c + "_other")
+        sm[c + "_self"] = series.series(c + "_self", self_v, "", nil)
+        sm[c + "_other"] = series.series(c + "_other", other_v, "", nil)
+    return dataframe.make_df(out_cols, sm, nil, {})
+
+pub fn update_df(base: map, other: map, on: str) -> map:
+    let m = merge(base, other, [on], "left", [], [], ["", "__upd"], false, "", true)
+    let out_cols = base["columns"]
+    let sm = {}
+    for c in out_cols:
+        let uc = c + "__upd"
+        if dataframe.has_col(m, uc):
+            let s_b = m["series"][c]
+            let s_u = m["series"][uc]
+            let vals = []
+            let i = 0
+            while i < m["nrows"]:
+                if s_u["valid"][i]:
+                    vals.push(series.s_iloc(s_u, i))
+                else:
+                    vals.push(series.s_iloc(s_b, i))
+                i = i + 1
+            sm[c] = series.series(c, vals, s_b["dtype"], nil)
+        else:
+            sm[c] = m["series"][c]
+    return dataframe.make_df(out_cols, sm, base["index"], base["attrs"])

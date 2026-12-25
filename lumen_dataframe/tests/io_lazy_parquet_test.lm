@@ -1,0 +1,170 @@
+# I/O (CSV/TSV, JSON/NDJSON, json_normalize, SQLite, MsgPack, Apache Parquet),
+# Expression AST / query parser / LazyFrame optimizer, formatting, and hostile inputs.
+
+import math
+import bytes
+import fs
+import lumen_dataframe as df
+
+fn assert_eq(actual, expected, label: str):
+    if actual != expected:
+        raise "FAIL " + label + ": expected " + str(expected) + ", got " + str(actual)
+
+fn assert_near(actual: f64, expected: f64, tol: f64, label: str):
+    if math.abs(actual - expected) > tol:
+        raise "FAIL " + label + ": expected " + str(expected) + ", got " + str(actual)
+
+@test
+fn test_csv_json_sqlite_msgpack_roundtrip():
+    # CSV with UTF-8 BOM, quoted comma, escaped quote, embedded newline, comments, nulls
+    let bom = bytes.to_str([239, 187, 191])
+    let raw_csv = bom + "# header comment\nname,note,score,active\n\"Alice, A.\",\"line1\nline2\",9.5,true\n\"Bob \"\"B\"\"\",NA,,false\n"
+    let t = df.read_csv(raw_csv, ",", true, [], [], 0, -1, ["", "NA"], {}, false, "#")
+    assert_eq(df.nrows(t), 2, "csv nrows")
+    assert_eq(df.s_iloc(df.col(t, "name"), 0), "Alice, A.", "csv quoted comma")
+    assert_eq(df.s_iloc(df.col(t, "note"), 0), "line1\nline2", "csv embedded newline")
+    assert_eq(df.s_iloc(df.col(t, "name"), 1), "Bob \"B\"", "csv escaped quote")
+    assert_eq(df.s_iloc(df.col(t, "note"), 1), nil, "csv NA null")
+    assert_eq(df.s_iloc(df.col(t, "score"), 1), nil, "csv empty null")
+    assert_eq(df.s_iloc(df.col(t, "active"), 0), true, "csv bool")
+
+    # Round-trip CSV
+    let out_csv = df.to_csv(t)
+    let t2 = df.read_csv(out_csv)
+    assert_eq(df.equals(t, t2), true, "csv roundtrip")
+
+    # JSON (records, split, NDJSON, json_normalize)
+    let jr = df.read_json(df.to_json(t, "records"))
+    assert_eq(df.nrows(jr), 2, "json records")
+    let js = df.read_json(df.to_json(t, "split"), "split")
+    assert_eq(df.nrows(js), 2, "json split")
+    let nd = df.read_json(df.to_json(t, "records", true), "records", true)
+    assert_eq(df.nrows(nd), 2, "ndjson roundtrip")
+    let norm = df.json_normalize([{"id": 1, "user": {"name": "A", "city": "NYC"}}, {"id": 2, "user": {"name": "B"}}])
+    assert_eq(df.has_col(norm, "user.city"), true, "json_normalize nested key")
+    assert_eq(df.s_iloc(df.col(norm, "user.city"), 1), nil, "json_normalize missing null")
+
+    # SQLite in-memory/temp file round-trip + SQL identifier quoting
+    let tmp_db = fs.mkstemp("lumen_df_test_")
+    let sql_df = df.from_columns({"id": [1, 2, 3], "label": ["a'b", "c", nil], "val": [1.25, -2.5, 0.0]})
+    df.to_sql(sql_df, tmp_db, "my \"table\"", "replace")
+    let loaded = df.read_sql_table(tmp_db, "my \"table\"")
+    assert_eq(df.nrows(loaded), 3, "sqlite nrows")
+    assert_eq(df.s_iloc(df.col(loaded, "label"), 0), "a'b", "sqlite quote safe")
+    assert_eq(df.s_iloc(df.col(loaded, "label"), 2), nil, "sqlite null")
+    let filt = df.read_sql_query(tmp_db, "SELECT id, val FROM \"my \"\"table\"\"\" WHERE id >= ?", [2])
+    assert_eq(df.nrows(filt), 2, "sqlite query params")
+    fs.remove(tmp_db)
+
+    # MsgPack lossless binary snapshot
+    let mp = df.to_msgpack(sql_df)
+    let mp_back = df.read_msgpack(mp)
+    assert_eq(df.equals(sql_df, mp_back), true, "msgpack roundtrip")
+
+@test
+fn test_parquet_roundtrip_all_types_and_projection():
+    let src = df.from_columns({
+        "id": [1, 2, nil, 4, -99],
+        "score": [3.5, -1.25, 0.0, nil, 1000.0625],
+        "flag": [true, false, nil, true, false],
+        "name": ["alice", "bob", nil, "diana", "eve"],
+        "d": ["2020-01-01", "2024-02-29", nil, "2025-12-31", "1970-01-01"],
+        "ts": ["2024-01-01T00:00:00Z", nil, "2025-06-15T12:30:45.250Z", "1970-01-01T00:00:00Z", "2030-03-04T05:06:07Z"],
+    }, {"d": "date", "ts": "datetime"})
+    let raw_none = df.parquet_encode(src, "uncompressed")
+    let raw_gz = df.parquet_encode(src, "gzip")
+    assert_eq(df.equals(src, df.parquet_decode(raw_none)), true, "parquet none roundtrip")
+    assert_eq(df.equals(src, df.parquet_decode(raw_gz)), true, "parquet gzip roundtrip")
+    let proj = df.parquet_decode(raw_gz, ["name", "d"])
+    assert_eq(df.ncols(proj), 2, "parquet column projection")
+    assert_eq(df.s_iloc(df.col(proj, "name"), 3), "diana", "parquet projected value")
+
+    # Empty DataFrame Parquet round-trip
+    let empty_t = df.from_columns({"a": [], "b": []}, {"a": "i64", "b": "str"})
+    let e_back = df.parquet_decode(df.parquet_encode(empty_t, "uncompressed"))
+    assert_eq(df.nrows(e_back), 0, "empty parquet nrows")
+    assert_eq(df.ncols(e_back), 2, "empty parquet ncols")
+
+@test
+fn test_expr_query_lazy_optimizer_and_formatting():
+    let t = df.from_columns({
+        "name": ["Alice", "Bob", "Carol", "Dave"],
+        "dept": ["Eng", "Sales", "Eng", "HR"],
+        "age": [32, 24, 41, 29],
+        "salary": [120.0, 80.0, 150.0, 95.0],
+        "unused": [1, 2, 3, 4],
+    })
+    let q = df.query(t, "dept == 'Eng' and age >= 35")
+    assert_eq(df.nrows(q), 1, "query rows")
+    assert_eq(df.s_iloc(df.col(q, "name"), 0), "Carol", "query match")
+
+    let bonus = df.eval_col(t, "salary * 0.1 + 5", "bonus")
+    assert_near(df.s_iloc(bonus, 0), 17.0, 1e-12, "eval_col")
+
+    # LazyFrame: predicate pushdown + projection pushdown + constant folding
+    let lf = df.lazy(t)
+    lf = df.lf_with_columns(lf, [df.e_alias(df.e_mul(df.e_col("salary"), df.e_add(df.e_lit(1.0), df.e_lit(0.5))), "scaled")])
+    lf = df.lf_filter(lf, df.e_ge(df.e_col("age"), 30))
+    lf = df.lf_select(lf, [df.e_col("name"), df.e_col("scaled")])
+    let plan = df.explain(lf, true)
+    assert_eq(plan.contains("PROJECT: [name, salary, age]"), true, "projection pushdown")
+    assert_eq(plan.contains("SELECTION:"), true, "predicate pushdown")
+    assert_eq(plan.contains("1.5"), true, "constant folding")
+    let out = df.collect(lf, true)
+    assert_eq(df.nrows(out), 2, "lazy collect rows")
+    assert_near(df.s_iloc(df.col(out, "scaled"), 1), 225.0, 1e-12, "lazy collect val")
+
+    # Formatting, HTML round-trip, Markdown, LaTeX, plot bridge
+    let box_s = df.to_string(t, 10, 20, 2, true, true)
+    assert_eq(box_s.contains("shape: (4, 5)"), true, "to_string shape")
+    let html = df.to_html(df.select(t, ["name", "age"]))
+    let parsed_tables = df.read_html(html)
+    assert_eq(len(parsed_tables), 1, "read_html count")
+    assert_eq(df.nrows(parsed_tables[0]), 4, "read_html nrows")
+    assert_eq(df.to_markdown(t).contains("| --- |"), true, "to_markdown")
+    assert_eq(df.to_latex(t, "Staff").contains("\\toprule"), true, "to_latex")
+    let xy = df.to_plot_xy(t, "age", "salary")
+    assert_eq(len(xy["x"]), 4, "to_plot_xy")
+    let cats = df.to_plot_categories(t, "name", "salary")
+    assert_eq(len(cats["labels"]), 4, "to_plot_categories")
+
+@test
+fn test_hostile_and_empty_inputs():
+    # Unterminated CSV quote raises
+    let bad_csv = false
+    try:
+        let _ = df.read_csv("a,b\n\"unterminated,1")
+    catch _:
+        bad_csv = true
+    assert_eq(bad_csv, true, "bad csv raises")
+
+    # Corrupt Parquet magic raises
+    let bad_pq = false
+    try:
+        let _ = df.parquet_decode([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    catch _:
+        bad_pq = true
+    assert_eq(bad_pq, true, "bad parquet raises")
+
+    # Invalid JSON raises
+    let bad_js = false
+    try:
+        let _ = df.read_json("{broken")
+    catch _:
+        bad_js = true
+    assert_eq(bad_js, true, "bad json raises")
+
+    # Query syntax error raises
+    let bad_q = false
+    try:
+        let _ = df.parse_expr("a == (1 + 2")
+    catch _:
+        bad_q = true
+    assert_eq(bad_q, true, "bad query raises")
+
+    # Empty DataFrame safety
+    let e = df.empty_df(["x", "y"])
+    assert_eq(df.is_empty(e), true, "empty is_empty")
+    assert_eq(df.nrows(df.dropna(e)), 0, "empty dropna")
+    assert_eq(df.nrows(df.sort_values(e, ["x"])), 0, "empty sort")
+    assert_eq(df.to_string(e).contains("shape: (0, 2)"), true, "empty to_string")

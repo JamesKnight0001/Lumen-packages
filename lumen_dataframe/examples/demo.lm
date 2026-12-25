@@ -1,0 +1,53 @@
+# Lumen DataFrame v0.1.0 — End-to-End Analytics Demo
+import lumen_dataframe as df
+
+fn main():
+    print("=== Lumen DataFrame v0.1.0 Demo ===")
+    let csv_lines = [
+        "date,region,product,units,price",
+        "2025-01-01,North,Widget,12,19.50",
+        "2025-01-01,South,Gadget,8,45.00",
+        "2025-01-02,North,Widget,15,19.50",
+        "2025-01-02,West,Gizmo,5,120.00",
+        "2025-01-03,South,Widget,20,19.50",
+        "2025-01-03,North,Gadget,6,45.00",
+        "2025-01-04,West,Widget,9,19.50",
+    ]
+    let csv_text = "\n".join(csv_lines) + "\n"
+
+    let sales = df.read_csv(csv_text, ",", true, [], [], 0, -1, ["", "NA", "null"], {}, true)
+    let revenue = df.s_mul(df.col(sales, "units"), df.col(sales, "price"))
+    sales = df.with_column(sales, "revenue", revenue, "f64")
+    sales = df.with_column(sales, "weekday", df.dt_day_name(df.col(sales, "date")), "str")
+    print(df.to_string(sales, 10, 28, 2, true, true))
+
+    # LazyFrame query with predicate + projection pushdown & constant folding
+    let lf = df.lazy(sales)
+    lf = df.lf_with_columns(lf, [df.e_alias(df.e_mul(df.e_col("revenue"), df.e_add(df.e_lit(1.0), df.e_lit(0.1))), "rev_with_tax")])
+    lf = df.lf_filter(lf, df.e_ge(df.e_col("revenue"), 200.0))
+    lf = df.lf_select(lf, [df.e_col("region"), df.e_col("product"), df.e_col("rev_with_tax")])
+    print("\n--- Optimized Query Plan ---")
+    print(df.explain(lf, true))
+    print("\n--- High-Revenue Orders (incl. 10% tax) ---")
+    print(df.to_string(df.collect(lf, true), 10, 28, 2, false, true))
+
+    # GroupBy + Pivot Table with margins
+    let gb = df.groupby(sales, ["region"])
+    let by_reg = df.gb_agg_named(gb, {"total_rev": ["revenue", "sum"], "avg_units": ["units", "mean"], "orders": ["product", "count"]})
+    print("\n--- Revenue by Region ---")
+    print(df.to_markdown(by_reg, 2))
+
+    let pt = df.pivot_table(sales, "region", "product", "revenue", "sum", 0.0, true, "All")
+    print("\n--- Pivot Table (with Margins) ---")
+    print(df.to_string(pt, 10, 28, 2, false, true))
+
+    # SQL/Polars window function + EWM
+    let ranked = df.with_column(sales, "reg_rank", df.window_over(sales, ["region"], ["revenue"], "row_number"), "i64")
+    let ewm = df.ewm_mean(df.col(sales, "revenue"), 3.0)
+    print("\n--- First EWM(span=3) & Last ---")
+    print("ewm[0]=" + str(df.s_iloc(ewm, 0)) + " ewm[last]=" + str(df.s_iloc(ewm, df.nrows(ranked) - 1)))
+
+    # In-memory Apache Parquet round-trip
+    let pq_bytes = df.parquet_encode(by_reg, "gzip")
+    let back = df.parquet_decode(pq_bytes)
+    print("\nParquet GZIP bytes=" + str(len(pq_bytes)) + " roundtrip_eq=" + str(df.equals(by_reg, back)))

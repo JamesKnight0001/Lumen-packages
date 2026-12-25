@@ -1,0 +1,430 @@
+# Low-level Parquet binary codecs: Thrift Compact Protocol, pure-Lumen Snappy
+# decompressor, and hybrid RLE/bit-packed encoder/decoder.
+
+import bits
+import bytes
+import compress
+import .schema
+
+const MAX_PARQUET_BYTES = 134217728
+const CT_BOOL_TRUE = 1
+const CT_BOOL_FALSE = 2
+const CT_I8 = 3
+const CT_I16 = 4
+const CT_I32 = 5
+const CT_I64 = 6
+const CT_DOUBLE = 7
+const CT_BINARY = 8
+const CT_LIST = 9
+const CT_SET = 10
+const CT_MAP = 11
+const CT_STRUCT = 12
+
+# ==============================================================================
+# LOW-LEVEL BINARY & THRIFT COMPACT HELPERS
+# ==============================================================================
+
+pub fn _push_uvarint(buf: list, v_in: i64):
+    let v = v_in
+    while true:
+        let b = v & 127
+        v = (v >> 7) & 144115188075855871
+        if v == 0:
+            buf.push(b)
+            return
+        buf.push(b | 128)
+
+pub fn _push_zigzag(buf: list, n: i64):
+    let zz = 0
+    if n >= 0:
+        zz = n * 2
+    else:
+        zz = (-n) * 2 - 1
+    _push_uvarint(buf, zz)
+
+pub fn _push_u32_le(buf: list, n: i64):
+    for b in bytes.pack_u32_le(n):
+        buf.push(b)
+
+pub fn _push_u64_le(buf: list, n: i64):
+    let lo = n & 4294967295
+    let hi = (n >> 32) & 4294967295
+    _push_u32_le(buf, lo)
+    _push_u32_le(buf, hi)
+
+pub fn _push_f64_le(buf: list, x: f64):
+    _push_u64_le(buf, bits.f64_to_u64(x))
+
+pub fn _push_str_raw(buf: list, s: str):
+    for b in bytes.from_str(s):
+        buf.push(b)
+
+pub fn _push_field_hdr(buf: list, last_id: i64, field_id: i64, wire_type: i64) -> i64:
+    let delta = field_id - last_id
+    if delta > 0 and delta <= 15:
+        buf.push((delta << 4) | wire_type)
+    else:
+        buf.push(wire_type)
+        _push_zigzag(buf, field_id)
+    return field_id
+
+pub fn _push_t_binary(buf: list, bs: list):
+    _push_uvarint(buf, len(bs))
+    for b in bs:
+        buf.push(b)
+
+pub fn _push_t_str(buf: list, s: str):
+    _push_t_binary(buf, bytes.from_str(s))
+
+pub fn _push_list_hdr(buf: list, count: i64, elem_type: i64):
+    if count < 15:
+        buf.push((count << 4) | elem_type)
+    else:
+        buf.push(240 | elem_type)
+        _push_uvarint(buf, count)
+
+pub fn _read_uvarint(bs: list, pos: i64) -> map:
+    let res = 0
+    let shift = 0
+    let p = pos
+    while p < len(bs):
+        let b = bs[p]
+        p = p + 1
+        res = res | ((b & 127) << shift)
+        if (b & 128) == 0:
+            return {"v": res, "pos": p}
+        shift = shift + 7
+        if shift > 63:
+            raise "lumen_dataframe: parquet varint overflow"
+    raise "lumen_dataframe: parquet unexpected EOF reading varint"
+
+pub fn _zz_decode(u: i64) -> i64:
+    let half = (u >> 1) & 4611686018427387903
+    if (u & 1) == 0:
+        return half
+    return -(half + 1)
+
+pub fn _read_u32_le(bs: list, pos: i64) -> i64:
+    if pos + 4 > len(bs):
+        raise "lumen_dataframe: parquet unexpected EOF reading u32"
+    return bs[pos] | (bs[pos + 1] << 8) | (bs[pos + 2] << 16) | (bs[pos + 3] << 24)
+
+pub fn _read_i32_le(bs: list, pos: i64) -> i64:
+    let u = _read_u32_le(bs, pos)
+    if u >= 2147483648:
+        return u - 4294967296
+    return u
+
+pub fn _read_u64_le(bs: list, pos: i64) -> i64:
+    if pos + 8 > len(bs):
+        raise "lumen_dataframe: parquet unexpected EOF reading u64"
+    let lo = _read_u32_le(bs, pos)
+    let hi = _read_u32_le(bs, pos + 4)
+    return lo | (hi << 32)
+
+pub fn _read_f32_le(bs: list, pos: i64) -> f64:
+    let u = _read_u32_le(bs, pos)
+    let sign = 1.0
+    if (u & 2147483648) != 0:
+        sign = -1.0
+    let exp = (u >> 23) & 255
+    let mant = u & 8388607
+    if exp == 0 and mant == 0:
+        return sign * 0.0
+    if exp == 255:
+        if mant != 0:
+            return schema.nan_f64()
+        return sign * (1.0 / 0.0)
+    if exp == 0:
+        return sign * float(mant) * 1.1920928955078125e-7 * 1.1754943508222875e-38
+    let p = exp - 127
+    let scale = 1.0
+    if p > 0:
+        let i = 0
+        while i < p:
+            scale = scale * 2.0
+            i = i + 1
+    else:
+        let i = 0
+        while i < -p:
+            scale = scale * 0.5
+            i = i + 1
+    return sign * (1.0 + float(mant) / 8388608.0) * scale
+
+pub fn _read_f64_le(bs: list, pos: i64) -> f64:
+    return bits.u64_to_f64(_read_u64_le(bs, pos))
+
+pub fn _slice_bytes(bs: list, start_i: i64, count: i64) -> list:
+    if start_i < 0 or count < 0 or start_i + count > len(bs):
+        raise "lumen_dataframe: parquet slice out of bounds"
+    let out = []
+    let i = start_i
+    let stop_i = start_i + count
+    while i < stop_i:
+        out.push(bs[i])
+        i = i + 1
+    return out
+
+pub fn _read_bytes_str(bs: list, start_i: i64, count: i64) -> str:
+    return bytes.to_str(_slice_bytes(bs, start_i, count))
+
+# Generic Thrift Compact Protocol struct decoder -> map of {"1": val, "2": val, ...}
+pub fn _read_t_value(bs: list, pos_in: i64, wt: i64) -> map:
+    let p = pos_in
+    if wt == CT_BOOL_TRUE:
+        return {"v": true, "pos": p}
+    if wt == CT_BOOL_FALSE:
+        return {"v": false, "pos": p}
+    if wt == CT_I8:
+        if p >= len(bs):
+            raise "lumen_dataframe: parquet EOF i8"
+        let b = bs[p]
+        if b >= 128:
+            b = b - 256
+        return {"v": b, "pos": p + 1}
+    if wt == CT_I16 or wt == CT_I32 or wt == CT_I64:
+        let r = _read_uvarint(bs, p)
+        return {"v": _zz_decode(r["v"]), "pos": r["pos"]}
+    if wt == CT_DOUBLE:
+        return {"v": _read_f64_le(bs, p), "pos": p + 8}
+    if wt == CT_BINARY:
+        let r = _read_uvarint(bs, p)
+        let ln = r["v"]
+        let raw = _slice_bytes(bs, r["pos"], ln)
+        return {"v": raw, "pos": r["pos"] + ln}
+    if wt == CT_LIST or wt == CT_SET:
+        if p >= len(bs):
+            raise "lumen_dataframe: parquet EOF list hdr"
+        let hdr = bs[p]
+        p = p + 1
+        let sz = (hdr >> 4) & 15
+        let et = hdr & 15
+        if sz == 15:
+            let r = _read_uvarint(bs, p)
+            sz = r["v"]
+            p = r["pos"]
+        let items = []
+        let k = 0
+        while k < sz:
+            let item = _read_t_value(bs, p, et)
+            items.push(item["v"])
+            p = item["pos"]
+            k = k + 1
+        return {"v": items, "pos": p}
+    if wt == CT_MAP:
+        let r = _read_uvarint(bs, p)
+        let sz = r["v"]
+        p = r["pos"]
+        if sz == 0:
+            return {"v": {}, "pos": p}
+        let kv = bs[p]
+        p = p + 1
+        let kt = (kv >> 4) & 15
+        let vt = kv & 15
+        let out = {}
+        let k = 0
+        while k < sz:
+            let rk = _read_t_value(bs, p, kt)
+            let rv = _read_t_value(bs, rk["pos"], vt)
+            let key_s = ""
+            if type(rk["v"]) == "list":
+                key_s = bytes.to_str(rk["v"])
+            else:
+                key_s = str(rk["v"])
+            out[key_s] = rv["v"]
+            p = rv["pos"]
+            k = k + 1
+        return {"v": out, "pos": p}
+    if wt == CT_STRUCT:
+        let out = {}
+        let last_id = 0
+        while true:
+            if p >= len(bs):
+                raise "lumen_dataframe: parquet EOF inside struct"
+            let hdr = bs[p]
+            p = p + 1
+            if hdr == 0:
+                return {"v": out, "pos": p}
+            let wt2 = hdr & 15
+            let delta = (hdr >> 4) & 15
+            let fid = 0
+            if delta == 0:
+                let r = _read_uvarint(bs, p)
+                fid = _zz_decode(r["v"])
+                p = r["pos"]
+            else:
+                fid = last_id + delta
+            last_id = fid
+            let val = _read_t_value(bs, p, wt2)
+            out[str(fid)] = val["v"]
+            p = val["pos"]
+    raise "lumen_dataframe: unknown thrift compact wire type " + str(wt)
+
+# ==============================================================================
+# SNAPPY DECOMPRESSOR (pure Lumen, for reading default pandas/polars/pyarrow)
+# ==============================================================================
+
+pub fn _snappy_decompress(src: list, max_bytes: i64) -> list:
+    let r = _read_uvarint(src, 0)
+    let out_len = r["v"]
+    if out_len < 0 or out_len > max_bytes:
+        raise "lumen_dataframe: snappy uncompressed size exceeds limit"
+    let pos = r["pos"]
+    let n = len(src)
+    let out = []
+    while pos < n:
+        let tag = src[pos]
+        pos = pos + 1
+        let kind = tag & 3
+        if kind == 0:
+            let lcode = (tag >> 2) & 63
+            let lit_len = 0
+            if lcode < 60:
+                lit_len = lcode + 1
+            else:
+                let extra = lcode - 59
+                let acc = 0
+                let k = 0
+                while k < extra:
+                    if pos >= n:
+                        raise "lumen_dataframe: truncated snappy literal length"
+                    acc = acc | (src[pos] << (8 * k))
+                    pos = pos + 1
+                    k = k + 1
+                lit_len = acc + 1
+            if pos + lit_len > n or len(out) + lit_len > out_len:
+                raise "lumen_dataframe: corrupted snappy literal"
+            let j = 0
+            while j < lit_len:
+                out.push(src[pos + j])
+                j = j + 1
+            pos = pos + lit_len
+        else:
+            let copy_len = 0
+            let offset = 0
+            if kind == 1:
+                if pos >= n:
+                    raise "lumen_dataframe: truncated snappy copy1"
+                copy_len = ((tag >> 2) & 7) + 4
+                offset = (((tag >> 5) & 7) << 8) | src[pos]
+                pos = pos + 1
+            else:
+                if kind == 2:
+                    if pos + 2 > n:
+                        raise "lumen_dataframe: truncated snappy copy2"
+                    copy_len = ((tag >> 2) & 63) + 1
+                    offset = src[pos] | (src[pos + 1] << 8)
+                    pos = pos + 2
+                else:
+                    if pos + 4 > n:
+                        raise "lumen_dataframe: truncated snappy copy4"
+                    copy_len = ((tag >> 2) & 63) + 1
+                    offset = _read_u32_le(src, pos)
+                    pos = pos + 4
+            if offset <= 0 or offset > len(out) or len(out) + copy_len > out_len:
+                raise "lumen_dataframe: corrupted snappy copy offset"
+            let j = 0
+            while j < copy_len:
+                out.push(out[len(out) - offset])
+                j = j + 1
+    if len(out) != out_len:
+        raise "lumen_dataframe: snappy length mismatch"
+    return out
+
+pub fn _decompress_page(comp: list, codec: i64, uncomp_size: i64) -> list:
+    if uncomp_size < 0 or uncomp_size > MAX_PARQUET_BYTES:
+        raise "lumen_dataframe: parquet page exceeds size limit"
+    if codec == 0:
+        return comp
+    if codec == 1:
+        return _snappy_decompress(comp, MAX_PARQUET_BYTES)
+    if codec == 2:
+        return compress.gunzip_max(comp, MAX_PARQUET_BYTES)
+    if codec == 6:
+        raise "lumen_dataframe: ZSTD-compressed parquet pages are not supported on Lumen 0.90.0 (stdlib compress.zstd_decompress only supports stored blocks); re-save with snappy, gzip, or uncompressed"
+    raise "lumen_dataframe: unsupported parquet compression codec " + str(codec)
+
+# ==============================================================================
+# RLE / BIT-PACKED HYBRID CODEC (definition levels & dictionary indices)
+# ==============================================================================
+
+pub fn _decode_rle_hybrid(bs: list, pos_in: i64, bit_width: i64, count: i64, end_pos: i64) -> list:
+    let out = []
+    if bit_width == 0:
+        let i = 0
+        while i < count:
+            out.push(0)
+            i = i + 1
+        return out
+    let p = pos_in
+    let byte_w = int((bit_width + 7) / 8)
+    let mask = (1 << bit_width) - 1
+    while len(out) < count and p < end_pos:
+        let rh = _read_uvarint(bs, p)
+        let hdr = rh["v"]
+        p = rh["pos"]
+        if (hdr & 1) == 0:
+            let run_len = (hdr >> 1) & 9223372036854775807
+            let val = 0
+            let k = 0
+            while k < byte_w:
+                if p < end_pos:
+                    val = val | (bs[p] << (8 * k))
+                    p = p + 1
+                k = k + 1
+            let j = 0
+            while j < run_len and len(out) < count:
+                out.push(val)
+                j = j + 1
+        else:
+            let num_groups = (hdr >> 1) & 9223372036854775807
+            let total_vals = num_groups * 8
+            let total_bits = total_vals * bit_width
+            let total_bytes = int((total_bits + 7) / 8)
+            let bit_pos = 0
+            let j = 0
+            while j < total_vals and len(out) < count:
+                let acc = 0
+                let b_written = 0
+                while b_written < bit_width:
+                    let bi = p + int(bit_pos / 8)
+                    let bo = bit_pos % 8
+                    let byte_v = 0
+                    if bi < end_pos:
+                        byte_v = bs[bi]
+                    let avail = 8 - bo
+                    let take = bit_width - b_written
+                    if take > avail:
+                        take = avail
+                    let piece = (byte_v >> bo) & ((1 << take) - 1)
+                    acc = acc | (piece << b_written)
+                    b_written = b_written + take
+                    bit_pos = bit_pos + take
+                out.push(acc & mask)
+                j = j + 1
+            p = p + total_bytes
+    return out
+
+pub fn _encode_rle_bools_def(valid: list) -> list:
+    # Encodes 1-bit definition levels using RLE runs (valid=true->1, false->0)
+    let out = []
+    let n = len(valid)
+    let i = 0
+    while i < n:
+        let v = 0
+        if valid[i]:
+            v = 1
+        let j = i + 1
+        while j < n:
+            let vj = 0
+            if valid[j]:
+                vj = 1
+            if vj != v:
+                break
+            j = j + 1
+        let run = j - i
+        _push_uvarint(out, run << 1)
+        out.push(v)
+        i = j
+    return out
+

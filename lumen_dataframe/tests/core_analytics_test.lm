@@ -1,0 +1,204 @@
+# Core Series, Accessors, DataFrame, GroupBy, Windows & Joins test suite.
+# Expected numeric outputs cross-verified directly against Python pandas 2.3.3.
+
+import math
+import lumen_dataframe as df
+
+fn assert_near(actual: f64, expected: f64, tol: f64, label: str):
+    if math.abs(actual - expected) > tol:
+        raise "FAIL " + label + ": expected " + str(expected) + ", got " + str(actual)
+
+fn assert_eq(actual, expected, label: str):
+    if actual != expected:
+        raise "FAIL " + label + ": expected " + str(expected) + ", got " + str(actual)
+
+fn assert_opt_list_near(s: map, expected: list, tol: f64, label: str):
+    assert_eq(df.s_len(s), len(expected), label + " len")
+    let got = df.s_to_list(s)
+    let i = 0
+    while i < len(expected):
+        if expected[i] == nil:
+            assert_eq(got[i], nil, label + "[" + str(i) + "] nil")
+        else:
+            if got[i] == nil:
+                raise "FAIL " + label + "[" + str(i) + "]: got nil"
+            assert_near(float(got[i]), float(expected[i]), tol, label + "[" + str(i) + "]")
+        i = i + 1
+
+fn assert_list_eq(actual: list, expected: list, label: str):
+    assert_eq(len(actual), len(expected), label + " len")
+    let i = 0
+    while i < len(expected):
+        assert_eq(actual[i], expected[i], label + "[" + str(i) + "]")
+        i = i + 1
+
+@test
+fn test_series_stats_and_ranks_match_pandas():
+    # Matches pandas 2.3.3 ground_truth.json on [1, 2, NaN, 4, 5, 10]
+    let s = df.series("x", [1.0, 2.0, df.nan_f64(), 4.0, 5.0, 10.0], "f64")
+    assert_eq(df.s_count(s), 5, "count skips NaN")
+    assert_eq(df.s_null_count(s), 0, "NaN distinct from null")
+    assert_eq(df.s_sum(df.s_is_nan(s)), 1.0, "is_nan count")
+    assert_eq(df.s_sum(df.s_isna(s)), 1.0, "isna count")
+    assert_near(df.s_sum(s), 22.0, 1e-12, "sum")
+    assert_near(df.s_mean(s), 4.4, 1e-12, "mean")
+    assert_near(df.s_median(s), 4.0, 1e-12, "median")
+    assert_near(df.s_var(s, 1), 12.3, 1e-12, "var ddof=1")
+    assert_near(df.s_std(s, 1), 3.5071355833500366, 1e-12, "std ddof=1")
+    assert_near(df.s_var(s, 0), 9.84, 1e-12, "var ddof=0")
+    assert_near(df.s_skew(s), 1.184576828007051, 1e-12, "skew")
+    assert_near(df.s_kurt(s), 1.5050565139797687, 1e-12, "kurt")
+    assert_near(df.s_sem(s, 1), 1.5684387141358123, 1e-12, "sem")
+    for m in ["linear", "lower", "higher", "midpoint", "nearest"]:
+        assert_near(df.s_quantile(s, 0.25, m), 2.0, 1e-12, "q25 " + m)
+
+    # Dense arithmetic fast path (tensor.nd_* >= 64 elements)
+    let big_a = df.series_range("a", 0, 128)
+    let big_b = df.series_repeat("b", 2, 128, "i64")
+    let big_sum = df.s_add(big_a, big_b)
+    assert_eq(df.s_iloc(big_sum, 0), 2, "tensor add[0]")
+    assert_eq(df.s_iloc(big_sum, 127), 129, "tensor add[127]")
+    assert_near(df.s_sum(big_a), 8128.0, 1e-9, "tensor sum")
+
+    # Ranking (5 methods) vs pandas 2.3.3
+    let rs = df.series("r", [10.0, 20.0, 20.0, 40.0, df.nan_f64(), 5.0], "f64")
+    assert_opt_list_near(df.s_rank(rs, "average"), [2.0, 3.5, 3.5, 5.0, nil, 1.0], 1e-12, "rank average")
+    assert_opt_list_near(df.s_rank(rs, "min"), [2.0, 3.0, 3.0, 5.0, nil, 1.0], 1e-12, "rank min")
+    assert_opt_list_near(df.s_rank(rs, "max"), [2.0, 4.0, 4.0, 5.0, nil, 1.0], 1e-12, "rank max")
+    assert_opt_list_near(df.s_rank(rs, "first"), [2.0, 3.0, 4.0, 5.0, nil, 1.0], 1e-12, "rank first")
+    assert_opt_list_near(df.s_rank(rs, "dense"), [2.0, 3.0, 3.0, 4.0, nil, 1.0], 1e-12, "rank dense")
+
+    # Correlations vs pandas 2.3.3
+    let ca = df.series("a", [1.0, 2.0, 3.0, 4.0, 5.0], "f64")
+    let cb = df.series("b", [2.0, 1.0, 4.0, 3.0, 8.0], "f64")
+    assert_near(df.s_corr(ca, cb, "pearson"), 0.819288030372914, 1e-12, "pearson")
+    assert_near(df.s_corr(ca, cb, "spearman"), 0.7999999999999999, 1e-12, "spearman")
+    assert_near(df.s_corr(ca, cb, "kendall"), 0.6, 1e-12, "kendall")
+    assert_near(df.s_cov(ca, cb, 1), 3.5, 1e-12, "cov")
+
+    # Binning (cut & qcut) & interpolation
+    let raw = df.series("v", [1.0, nil, 3.0, nil, nil, 9.0], "f64")
+    assert_opt_list_near(df.s_interpolate(raw, "linear"), [1.0, 2.0, 3.0, 5.0, 7.0, 9.0], 1e-12, "interp linear")
+    let binned = df.s_cut(df.series("age", [5, 18, 35, 70], "i64"), [0, 17, 64, 100], ["child", "adult", "senior"])
+    assert_list_eq(df.s_to_list(binned), ["child", "adult", "adult", "senior"], "cut labels")
+    let qb = df.s_qcut(df.series("q", [1, 2, 3, 4], "i64"), 2, ["low", "high"])
+    assert_list_eq(df.s_to_list(qb), ["low", "low", "high", "high"], "qcut")
+
+@test
+fn test_accessors_str_dt_cat():
+    # String accessor (literal & regex)
+    let names = df.series("s", ["  Alice_01 ", "bob_22", nil, "CHARLIE_303"], "str")
+    let clean = df.str_lower(df.str_strip(names))
+    assert_list_eq(df.s_to_list(clean), ["alice_01", "bob_22", nil, "charlie_303"], "str strip+lower")
+    assert_list_eq(df.s_to_list(df.str_contains(clean, "^[a-z]+_\\d{2}$", true)), [true, true, nil, false], "str regex contains")
+    assert_list_eq(df.s_to_list(df.str_extract(clean, "_(\\d+)", 1)), ["01", "22", nil, "303"], "str extract")
+    assert_list_eq(df.s_to_list(df.str_replace(clean, "\\d+", "#", true)), ["alice_#", "bob_#", nil, "charlie_#"], "str replace regex")
+    assert_list_eq(df.s_to_list(df.str_zfill(df.series("z", ["7", "42"], "str"), 4)), ["0007", "0042"], "str zfill")
+
+    # Datetime accessor vs pandas 2.3.3 ground_truth.json
+    let dts = df.str_to_date(df.series("d", ["2024-02-29", "2024-12-31", "2023-01-01"], "str"))
+    assert_list_eq(df.s_to_list(df.dt_dayofweek(dts)), [3, 1, 6], "dt dayofweek")
+    assert_list_eq(df.s_to_list(df.dt_week(dts)), [9, 1, 52], "dt isoweek")
+    assert_list_eq(df.s_to_list(df.dt_quarter(dts)), [1, 4, 1], "dt quarter")
+    assert_list_eq(df.s_to_list(df.dt_days_in_month(dts)), [29, 31, 31], "dt days_in_month")
+    assert_list_eq(df.s_to_list(df.dt_is_month_end(dts)), [true, true, false], "dt is_month_end")
+    assert_list_eq(df.s_to_list(df.dt_is_leap_year(dts)), [true, true, false], "dt is_leap_year")
+    let dr = df.date_range("bd", "2025-01-03", 3, "B")
+    assert_list_eq(df.s_to_list(df.dt_strftime(dr, "%Y-%m-%d")), ["2025-01-03", "2025-01-06", "2025-01-07"], "date_range business days")
+
+    # Categorical accessor
+    let cat = df.categorical("c", ["sm", "lg", "md", "sm"], ["sm", "md", "lg", "xl"], true)
+    assert_list_eq(df.cat_categories(cat), ["sm", "md", "lg", "xl"], "cat cats")
+    assert_eq(df.cat_ordered(cat), true, "cat ordered")
+    let pruned = df.cat_remove_unused_categories(cat)
+    assert_list_eq(df.cat_categories(pruned), ["sm", "md", "lg"], "cat pruned")
+    assert_list_eq(df.s_to_list(df.cat_codes(pruned)), [0, 2, 1, 0], "cat codes")
+
+@test
+fn test_dataframe_groupby_windows_and_ewm_match_pandas():
+    # EWM / rolling / expanding vs pandas 2.3.3 ground_truth.json
+    let es = df.series("e", [1.0, df.nan_f64(), 3.0, 4.0, 5.0], "f64")
+    assert_opt_list_near(df.ewm_mean(es, 3.0, 0.0, -1.0, 0.0, true, false, 0), [1.0, 1.0, 2.6, 3.4615384615384617, 4.310344827586207], 1e-12, "ewm adjT")
+    assert_opt_list_near(df.ewm_mean(es, 3.0, 0.0, -1.0, 0.0, false, false, 0), [1.0, 1.0, 2.3333333333333335, 3.166666666666667, 4.083333333333334], 1e-12, "ewm adjF")
+    assert_opt_list_near(df.ewm_mean(es, 0.0, 0.5, -1.0, 0.0, true, true, 0), [1.0, 1.0, 2.3333333333333335, 3.2857142857142856, 4.2], 1e-12, "ewm ignore_na")
+    assert_opt_list_near(df.ewm_var(es, 3.0), [nil, nil, 2.0, 1.3636363636363635, 1.507936507936508], 1e-12, "ewm var")
+    assert_opt_list_near(df.rolling(es, 3, "mean", 1, false), [1.0, 1.0, 2.0, 3.5, 4.0], 1e-12, "roll3 mp1")
+    assert_opt_list_near(df.rolling(es, 3, "mean", 1, true), [1.0, 2.0, 3.5, 4.0, 4.5], 1e-12, "roll3 center")
+    assert_opt_list_near(df.expanding(es, "std", 2), [nil, nil, 1.4142135623730951, 1.5275252316519468, 1.707825127659933], 1e-12, "exp2 std")
+
+    # GroupBy with dropna=false vs pandas 2.3.3
+    let t = df.from_columns({"k": ["a", "b", "a", nil, "b", "a"], "v": [10.0, 20.0, 30.0, 5.0, df.nan_f64(), 40.0]})
+    let gb = df.groupby(t, ["k"], false, true)
+    let agg = df.gb_agg_named(gb, {"sum": ["v", "sum"], "mean": ["v", "mean"], "count": ["v", "count"]})
+    assert_eq(df.nrows(agg), 3, "gb dropna=false groups")
+    assert_near(df.s_iloc(df.col(agg, "sum"), 0), 80.0, 1e-12, "gb a sum")
+    assert_near(df.s_iloc(df.col(agg, "mean"), 0), 26.666666666666668, 1e-12, "gb a mean")
+    assert_eq(df.s_iloc(df.col(agg, "count"), 0), 3, "gb a count")
+    assert_near(df.s_iloc(df.col(agg, "sum"), 1), 20.0, 1e-12, "gb b sum")
+    assert_eq(df.s_iloc(df.col(agg, "count"), 1), 1, "gb b count")
+    assert_near(df.s_iloc(df.col(agg, "sum"), 2), 5.0, 1e-12, "gb null sum")
+
+    # SQL/Polars over() window functions
+    let rn = df.window_over(t, ["k"], ["v"], "row_number")
+    assert_eq(df.s_len(rn), 6, "window row_number len")
+    let tr = df.gb_transform(gb, "v", "sum")
+    assert_near(df.s_iloc(tr, 0), 80.0, 1e-12, "gb transform[0]")
+    assert_near(df.s_iloc(tr, 3), 5.0, 1e-12, "gb transform[3]")
+
+    # Explode, unnest, get_dummies, transpose, sort, dedup, compare
+    let ex = df.explode(df.from_columns({"id": [1, 2], "tags": [["x", "y"], ["z"]]}), "tags")
+    assert_eq(df.nrows(ex), 3, "explode rows")
+    assert_list_eq(df.s_to_list(df.col(ex, "tags")), ["x", "y", "z"], "explode vals")
+    let gd = df.get_dummies(df.from_columns({"c": ["b", "a", "b"]}), ["c"])
+    assert_list_eq(df.columns(gd), ["c_a", "c_b"], "get_dummies cols")
+    let cmp = df.compare(df.from_columns({"a": [1, 2, 3]}), df.from_columns({"a": [1, 9, 3]}))
+    assert_eq(df.nrows(cmp), 1, "compare diff rows")
+    assert_eq(df.s_iloc(df.col(cmp, "a_other"), 0), 9, "compare val")
+
+@test
+fn test_joins_asof_pivot_melt_crosstab():
+    let left = df.from_columns({"k": [1, 2, 3], "lv": ["a", "b", "c"]})
+    let right = df.from_columns({"k": [2, 3, 4], "rv": [20, 30, 40]})
+    assert_eq(df.nrows(df.merge(left, right, ["k"], "inner")), 2, "inner join")
+    assert_eq(df.nrows(df.merge(left, right, ["k"], "left")), 3, "left join")
+    assert_eq(df.nrows(df.merge(left, right, ["k"], "right")), 3, "right join")
+    let outer = df.merge(left, right, ["k"], "outer", [], [], ["_x", "_y"], true)
+    assert_eq(df.nrows(outer), 4, "outer join")
+    assert_list_eq(df.s_to_list(df.col(outer, "_merge")), ["left_only", "both", "both", "right_only"], "join indicator")
+    assert_eq(df.nrows(df.merge(left, right, ["k"], "semi")), 2, "semi join")
+    assert_eq(df.nrows(df.merge(left, right, ["k"], "anti")), 1, "anti join")
+    assert_eq(df.nrows(df.merge(left, right, [], "cross")), 9, "cross join")
+
+    # Join validation must raise on duplicate keys
+    let dup = df.from_columns({"k": [1, 1], "x": [1, 2]})
+    let failed = false
+    try:
+        let _ = df.merge(dup, right, ["k"], "inner", [], [], ["_x", "_y"], false, "one_to_one")
+    catch _:
+        failed = true
+    assert_eq(failed, true, "validate one_to_one raises")
+
+    # merge_asof vs pandas 2.3.3 ground_truth.json
+    let al = df.from_columns({"t": [1, 5, 10, 15], "lv": ["a", "b", "c", "d"]})
+    let ar = df.from_columns({"t": [2, 5, 12], "rv": [20, 50, 120]})
+    assert_list_eq(df.s_to_list(df.col(df.merge_asof(al, ar, "t", "backward"), "rv")), [nil, 50, 50, 120], "asof backward")
+    assert_list_eq(df.s_to_list(df.col(df.merge_asof(al, ar, "t", "forward"), "rv")), [20, 50, 120, nil], "asof forward")
+    assert_list_eq(df.s_to_list(df.col(df.merge_asof(al, ar, "t", "nearest", [], 2.0), "rv")), [20, 50, 120, nil], "asof nearest tol2")
+
+    # pivot_table with margins vs pandas 2.3.3
+    let pt_src = df.from_columns({"r": ["x", "x", "y", "y"], "c": ["p", "q", "p", "p"], "v": [10, 20, 30, 40]})
+    let pt = df.pivot_table(pt_src, "r", "c", "v", "sum", 0, true, "All")
+    assert_list_eq(df.s_to_list(df.col(pt, "r")), ["x", "y", "All"], "pivot index")
+    assert_opt_list_near(df.col(pt, "p"), [10, 70, 80], 1e-12, "pivot p")
+    assert_opt_list_near(df.col(pt, "q"), [20, 0, 20], 1e-12, "pivot q")
+    assert_opt_list_near(df.col(pt, "All"), [30, 70, 100], 1e-12, "pivot All")
+
+    # melt + resample_ohlc
+    let wide = df.from_columns({"id": ["A", "B"], "q1": [10, 20], "q2": [30, 40]})
+    let long = df.melt(wide, ["id"])
+    assert_eq(df.nrows(long), 4, "melt rows")
+    let ticks = df.from_columns({"ts": ["2025-01-01T00:00:10Z", "2025-01-01T00:00:40Z", "2025-01-01T00:01:05Z"], "px": [100.0, 105.0, 102.0]}, {"ts": "datetime"})
+    let ohlc = df.resample_ohlc(ticks, "ts", "px", "1min")
+    assert_eq(df.nrows(ohlc), 2, "ohlc buckets")
+    assert_near(df.s_iloc(df.col(ohlc, "high"), 0), 105.0, 1e-12, "ohlc high")
+    assert_near(df.s_iloc(df.col(ohlc, "open"), 0), 100.0, 1e-12, "ohlc open")

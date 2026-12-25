@@ -1,0 +1,715 @@
+# Polars-style Expression AST, safe recursive-descent query/eval parser,
+# and LazyFrame optimizer (constant folding, predicate pushdown, projection pushdown,
+# explain, collect) for lumen_dataframe v0.1.0.
+
+import .schema
+import .series
+import .series_ops
+import .series_stats
+import .acc_str
+import .acc_dt_cat
+import .dataframe
+import .df_ops
+import .groupby_window
+import .joins_reshape
+import .io_text
+import .io_parquet
+
+# ==============================================================================
+# EXPRESSION AST CONSTRUCTORS
+# ==============================================================================
+
+pub fn e_col(name: str) -> map = {"op": "col", "name": name, "alias": ""}
+pub fn e_lit(val) -> map = {"op": "lit", "val": val, "alias": ""}
+
+pub fn e_alias(expr: map, name: str) -> map:
+    let cp = {}
+    for k in expr.keys():
+        cp[k] = expr[k]
+    cp["alias"] = name
+    return cp
+
+fn _bin_expr(op: str, a: map, b) -> map:
+    let rhs = b
+    if not (type(b) == "map" and b.has("op")):
+        rhs = e_lit(b)
+    return {"op": op, "a": a, "b": rhs, "alias": a["alias"]}
+
+pub fn e_add(a: map, b) -> map = _bin_expr("add", a, b)
+pub fn e_sub(a: map, b) -> map = _bin_expr("sub", a, b)
+pub fn e_mul(a: map, b) -> map = _bin_expr("mul", a, b)
+pub fn e_div(a: map, b) -> map = _bin_expr("div", a, b)
+pub fn e_floordiv(a: map, b) -> map = _bin_expr("floordiv", a, b)
+pub fn e_mod(a: map, b) -> map = _bin_expr("mod", a, b)
+pub fn e_pow(a: map, b) -> map = _bin_expr("pow", a, b)
+
+pub fn e_eq(a: map, b) -> map = _bin_expr("eq", a, b)
+pub fn e_ne(a: map, b) -> map = _bin_expr("ne", a, b)
+pub fn e_lt(a: map, b) -> map = _bin_expr("lt", a, b)
+pub fn e_le(a: map, b) -> map = _bin_expr("le", a, b)
+pub fn e_gt(a: map, b) -> map = _bin_expr("gt", a, b)
+pub fn e_ge(a: map, b) -> map = _bin_expr("ge", a, b)
+pub fn e_and(a: map, b: map) -> map = _bin_expr("and", a, b)
+pub fn e_or(a: map, b: map) -> map = _bin_expr("or", a, b)
+
+pub fn e_not(a: map) -> map = {"op": "not", "a": a, "alias": a["alias"]}
+pub fn e_neg(a: map) -> map = {"op": "neg", "a": a, "alias": a["alias"]}
+pub fn e_abs(a: map) -> map = {"op": "abs", "a": a, "alias": a["alias"]}
+pub fn e_is_null(a: map) -> map = {"op": "is_null", "a": a, "alias": a["alias"]}
+pub fn e_is_not_null(a: map) -> map = {"op": "is_not_null", "a": a, "alias": a["alias"]}
+pub fn e_is_in(a: map, vals: list) -> map = {"op": "is_in", "a": a, "vals": vals, "alias": a["alias"]}
+pub fn e_fill_null(a: map, val) -> map = {"op": "fill_null", "a": a, "val": val, "alias": a["alias"]}
+pub fn e_cast(a: map, dt: str) -> map = {"op": "cast", "a": a, "dt": dt, "alias": a["alias"]}
+pub fn e_str_lower(a: map) -> map = {"op": "str_lower", "a": a, "alias": a["alias"]}
+pub fn e_str_upper(a: map) -> map = {"op": "str_upper", "a": a, "alias": a["alias"]}
+pub fn e_str_len(a: map) -> map = {"op": "str_len", "a": a, "alias": a["alias"]}
+pub fn e_str_contains(a: map, pat: str, use_regex: bool = false) -> map = {"op": "str_contains", "a": a, "pat": pat, "regex": use_regex, "alias": a["alias"]}
+pub fn e_dt_year(a: map) -> map = {"op": "dt_year", "a": a, "alias": a["alias"]}
+pub fn e_dt_month(a: map) -> map = {"op": "dt_month", "a": a, "alias": a["alias"]}
+pub fn e_dt_day(a: map) -> map = {"op": "dt_day", "a": a, "alias": a["alias"]}
+pub fn e_when(cond: map, then_e, else_e) -> map:
+    let te = then_e
+    let ee = else_e
+    if not (type(te) == "map" and te.has("op")):
+        te = e_lit(te)
+    if not (type(ee) == "map" and ee.has("op")):
+        ee = e_lit(ee)
+    return {"op": "when", "cond": cond, "then": te, "else": ee, "alias": ""}
+
+pub fn expr_output_name(expr: map) -> str:
+    if expr.has("alias") and expr["alias"] != "":
+        return expr["alias"]
+    if expr["op"] == "col":
+        return expr["name"]
+    if expr.has("a"):
+        return expr_output_name(expr["a"])
+    return "expr"
+
+pub fn expr_deps(expr: map) -> list:
+    let seen = {}
+    let out = []
+    _collect_deps(expr, seen, out)
+    return out
+
+fn _collect_deps(expr: map, seen: map, out: list):
+    let op = expr["op"]
+    if op == "col":
+        let nm = expr["name"]
+        if not seen.has(nm):
+            seen[nm] = true
+            out.push(nm)
+        return
+    if expr.has("a"):
+        _collect_deps(expr["a"], seen, out)
+    if expr.has("b"):
+        _collect_deps(expr["b"], seen, out)
+    if expr.has("cond"):
+        _collect_deps(expr["cond"], seen, out)
+    if expr.has("then"):
+        _collect_deps(expr["then"], seen, out)
+    if expr.has("else"):
+        _collect_deps(expr["else"], seen, out)
+
+pub fn eval_expr(df: map, expr: map) -> map:
+    let op = expr["op"]
+    let n = df["nrows"]
+    if op == "col":
+        return dataframe.col(df, expr["name"])
+    if op == "lit":
+        return series.series_repeat(expr_output_name(expr), expr["val"], n, "")
+    if op == "add":
+        return series_ops.s_add(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "sub":
+        return series_ops.s_sub(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "mul":
+        return series_ops.s_mul(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "div":
+        return series_ops.s_div(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "floordiv":
+        return series_ops.s_floordiv(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "mod":
+        return series_ops.s_mod(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "pow":
+        return series_ops.s_pow(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "eq":
+        return series_ops.s_eq(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "ne":
+        return series_ops.s_ne(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "lt":
+        return series_ops.s_lt(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "le":
+        return series_ops.s_le(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "gt":
+        return series_ops.s_gt(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "ge":
+        return series_ops.s_ge(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "and":
+        return series_ops.s_and(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "or":
+        return series_ops.s_or(eval_expr(df, expr["a"]), eval_expr(df, expr["b"]))
+    if op == "not":
+        return series_ops.s_not(eval_expr(df, expr["a"]))
+    if op == "neg":
+        return series_ops.s_neg(eval_expr(df, expr["a"]))
+    if op == "abs":
+        return series_ops.s_abs(eval_expr(df, expr["a"]))
+    if op == "is_null":
+        return series.s_is_null(eval_expr(df, expr["a"]))
+    if op == "is_not_null":
+        return series.s_is_not_null(eval_expr(df, expr["a"]))
+    if op == "is_in":
+        return series_ops.s_is_in(eval_expr(df, expr["a"]), expr["vals"])
+    if op == "fill_null":
+        return series.s_fillna(eval_expr(df, expr["a"]), expr["val"])
+    if op == "cast":
+        return series.s_astype(eval_expr(df, expr["a"]), expr["dt"])
+    if op == "str_lower":
+        return acc_str.str_lower(eval_expr(df, expr["a"]))
+    if op == "str_upper":
+        return acc_str.str_upper(eval_expr(df, expr["a"]))
+    if op == "str_len":
+        return acc_str.str_len(eval_expr(df, expr["a"]))
+    if op == "str_contains":
+        return acc_str.str_contains(eval_expr(df, expr["a"]), expr["pat"], expr["regex"], true)
+    if op == "dt_year":
+        return acc_dt_cat.dt_year(eval_expr(df, expr["a"]))
+    if op == "dt_month":
+        return acc_dt_cat.dt_month(eval_expr(df, expr["a"]))
+    if op == "dt_day":
+        return acc_dt_cat.dt_day(eval_expr(df, expr["a"]))
+    if op == "when":
+        let cm = eval_expr(df, expr["cond"])
+        let ts = eval_expr(df, expr["then"])
+        let es = eval_expr(df, expr["else"])
+        return series.s_where(ts, cm, es)
+    raise "lumen_dataframe: unknown expression op '" + op + "'"
+
+fn _fold_constants(expr: map) -> map:
+    let op = expr["op"]
+    if op == "col" or op == "lit":
+        return expr
+    let cp = {}
+    for k in expr.keys():
+        cp[k] = expr[k]
+    if cp.has("a"):
+        cp["a"] = _fold_constants(cp["a"])
+    if cp.has("b"):
+        cp["b"] = _fold_constants(cp["b"])
+    if cp.has("cond"):
+        cp["cond"] = _fold_constants(cp["cond"])
+    if cp.has("then"):
+        cp["then"] = _fold_constants(cp["then"])
+    if cp.has("else"):
+        cp["else"] = _fold_constants(cp["else"])
+    if cp.has("a") and cp.has("b") and cp["a"]["op"] == "lit" and cp["b"]["op"] == "lit":
+        let av = cp["a"]["val"]
+        let bv = cp["b"]["val"]
+        if (type(av) == "i64" or type(av) == "f64") and (type(bv) == "i64" or type(bv) == "f64"):
+            if op == "add":
+                return e_alias(e_lit(float(av) + float(bv)), expr["alias"])
+            if op == "sub":
+                return e_alias(e_lit(float(av) - float(bv)), expr["alias"])
+            if op == "mul":
+                return e_alias(e_lit(float(av) * float(bv)), expr["alias"])
+            if op == "div" and float(bv) != 0.0:
+                return e_alias(e_lit(float(av) / float(bv)), expr["alias"])
+    return cp
+
+fn _expr_to_str(expr: map) -> str:
+    let op = expr["op"]
+    if op == "col":
+        return "col(" + expr["name"] + ")"
+    if op == "lit":
+        return str(expr["val"])
+    if expr.has("a") and expr.has("b"):
+        return "(" + _expr_to_str(expr["a"]) + " " + op + " " + _expr_to_str(expr["b"]) + ")"
+    if expr.has("a"):
+        return op + "(" + _expr_to_str(expr["a"]) + ")"
+    return op
+
+# ==============================================================================
+# SAFE STRING QUERY PARSER (recursive descent — zero eval/code injection)
+# ==============================================================================
+
+fn _tokenize(src: str) -> list:
+    let toks = []
+    let i = 0
+    let n = len(src)
+    while i < n:
+        let ch = src[i]
+        if is_space(ch):
+            i = i + 1
+            continue
+        if ch == "\"" or ch == "'":
+            let q = ch
+            i = i + 1
+            let s = ""
+            while i < n and src[i] != q:
+                if src[i] == "\\" and i + 1 < n:
+                    s = s + src[i + 1]
+                    i = i + 2
+                else:
+                    s = s + src[i]
+                    i = i + 1
+            if i >= n:
+                raise "lumen_dataframe: unterminated string literal in query"
+            i = i + 1
+            toks.push({"t": "str", "v": s})
+            continue
+        if is_digit(ch):
+            let start = i
+            let is_fl = false
+            while i < n and (is_digit(src[i]) or src[i] == "."):
+                if src[i] == ".":
+                    is_fl = true
+                i = i + 1
+            let raw = src[start:i]
+            if is_fl:
+                toks.push({"t": "num", "v": float(raw)})
+            else:
+                toks.push({"t": "num", "v": schema.parse_digits_int(raw)})
+            continue
+        if is_alpha(ch) or ch == "_":
+            let start = i
+            while i < n and (is_alpha(src[i]) or is_digit(src[i]) or src[i] == "_"):
+                i = i + 1
+            let w = src[start:i]
+            if w == "and" or w == "or" or w == "not":
+                toks.push({"t": "kw", "v": w})
+            else:
+                if w == "true" or w == "True":
+                    toks.push({"t": "bool", "v": true})
+                else:
+                    if w == "false" or w == "False":
+                        toks.push({"t": "bool", "v": false})
+                    else:
+                        if w == "null" or w == "None" or w == "nil":
+                            toks.push({"t": "nil", "v": nil})
+                        else:
+                            toks.push({"t": "id", "v": w})
+            continue
+        if i + 1 < n:
+            let two = src[i:i + 2]
+            if two == "==" or two == "!=" or two == "<=" or two == ">=" or two == "&&" or two == "||" or two == "//":
+                toks.push({"t": "op", "v": two})
+                i = i + 2
+                continue
+        if ch == "(" or ch == ")" or ch == "+" or ch == "-" or ch == "*" or ch == "/" or ch == "%" or ch == "<" or ch == ">" or ch == "!":
+            toks.push({"t": "op", "v": ch})
+            i = i + 1
+            continue
+        raise "lumen_dataframe: unexpected character '" + ch + "' in query"
+    return toks
+
+fn _peek(st: map) -> map:
+    if st["pos"] >= len(st["toks"]):
+        return {"t": "eof", "v": ""}
+    return st["toks"][st["pos"]]
+
+fn _parse_or(st: map, depth: i64) -> map:
+    if depth > schema.MAX_EXPR_DEPTH:
+        raise "lumen_dataframe: query nesting too deep"
+    let left = _parse_and(st, depth + 1)
+    while true:
+        let tok = _peek(st)
+        if (tok["t"] == "kw" and tok["v"] == "or") or (tok["t"] == "op" and tok["v"] == "||"):
+            st["pos"] = st["pos"] + 1
+            left = e_or(left, _parse_and(st, depth + 1))
+        else:
+            return left
+
+fn _parse_and(st: map, depth: i64) -> map:
+    let left = _parse_not(st, depth + 1)
+    while true:
+        let tok = _peek(st)
+        if (tok["t"] == "kw" and tok["v"] == "and") or (tok["t"] == "op" and tok["v"] == "&&"):
+            st["pos"] = st["pos"] + 1
+            left = e_and(left, _parse_not(st, depth + 1))
+        else:
+            return left
+
+fn _parse_not(st: map, depth: i64) -> map:
+    let tok = _peek(st)
+    if (tok["t"] == "kw" and tok["v"] == "not") or (tok["t"] == "op" and tok["v"] == "!"):
+        st["pos"] = st["pos"] + 1
+        return e_not(_parse_not(st, depth + 1))
+    return _parse_cmp(st, depth + 1)
+
+fn _parse_cmp(st: map, depth: i64) -> map:
+    let left = _parse_add(st, depth + 1)
+    let tok = _peek(st)
+    if tok["t"] == "op":
+        let op = tok["v"]
+        if op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">=":
+            st["pos"] = st["pos"] + 1
+            let right = _parse_add(st, depth + 1)
+            if op == "==":
+                return e_eq(left, right)
+            if op == "!=":
+                return e_ne(left, right)
+            if op == "<":
+                return e_lt(left, right)
+            if op == "<=":
+                return e_le(left, right)
+            if op == ">":
+                return e_gt(left, right)
+            return e_ge(left, right)
+    return left
+
+fn _parse_add(st: map, depth: i64) -> map:
+    let left = _parse_mul(st, depth + 1)
+    while true:
+        let tok = _peek(st)
+        if tok["t"] == "op" and (tok["v"] == "+" or tok["v"] == "-"):
+            st["pos"] = st["pos"] + 1
+            let right = _parse_mul(st, depth + 1)
+            if tok["v"] == "+":
+                left = e_add(left, right)
+            else:
+                left = e_sub(left, right)
+        else:
+            return left
+
+fn _parse_mul(st: map, depth: i64) -> map:
+    let left = _parse_primary(st, depth + 1)
+    while true:
+        let tok = _peek(st)
+        if tok["t"] == "op" and (tok["v"] == "*" or tok["v"] == "/" or tok["v"] == "//" or tok["v"] == "%"):
+            st["pos"] = st["pos"] + 1
+            let right = _parse_primary(st, depth + 1)
+            if tok["v"] == "*":
+                left = e_mul(left, right)
+            else:
+                if tok["v"] == "/":
+                    left = e_div(left, right)
+                else:
+                    if tok["v"] == "//":
+                        left = e_floordiv(left, right)
+                    else:
+                        left = e_mod(left, right)
+        else:
+            return left
+
+fn _parse_primary(st: map, depth: i64) -> map:
+    let tok = _peek(st)
+    if tok["t"] == "op" and tok["v"] == "(":
+        st["pos"] = st["pos"] + 1
+        let inner = _parse_or(st, depth + 1)
+        let close = _peek(st)
+        if close["t"] != "op" or close["v"] != ")":
+            raise "lumen_dataframe: missing ')' in query"
+        st["pos"] = st["pos"] + 1
+        return inner
+    if tok["t"] == "op" and tok["v"] == "-":
+        st["pos"] = st["pos"] + 1
+        return e_neg(_parse_primary(st, depth + 1))
+    if tok["t"] == "num" or tok["t"] == "str" or tok["t"] == "bool" or tok["t"] == "nil":
+        st["pos"] = st["pos"] + 1
+        return e_lit(tok["v"])
+    if tok["t"] == "id":
+        st["pos"] = st["pos"] + 1
+        return e_col(tok["v"])
+    raise "lumen_dataframe: unexpected token in query: " + tok["v"]
+
+pub fn parse_expr(src: str) -> map:
+    let toks = _tokenize(src)
+    if len(toks) == 0:
+        raise "lumen_dataframe: empty query expression"
+    let st = {"toks": toks, "pos": 0}
+    let expr = _parse_or(st, 0)
+    if st["pos"] < len(toks):
+        raise "lumen_dataframe: trailing token in query: " + toks[st["pos"]]["v"]
+    return expr
+
+pub fn query(df: map, expr_str: str) -> map:
+    let mask = eval_expr(df, parse_expr(expr_str))
+    return dataframe.filter_mask(df, mask)
+
+pub fn eval_col(df: map, expr_str: str, out_name: str = "expr") -> map:
+    return series.s_rename(eval_expr(df, parse_expr(expr_str)), out_name)
+
+# ==============================================================================
+# LAZYFRAME & QUERY OPTIMIZER (predicate + projection pushdown, const folding)
+# ==============================================================================
+
+pub fn lazy(df: map) -> map:
+    return {"kind": "lazy", "node": {"op": "scan_df", "df": df, "proj": [], "preds": []}}
+
+pub fn scan_csv(file_path: str, sep: str = ",") -> map:
+    return {"kind": "lazy", "node": {"op": "scan_csv", "path": file_path, "sep": sep, "proj": [], "preds": []}}
+
+pub fn scan_parquet(file_path: str) -> map:
+    return {"kind": "lazy", "node": {"op": "scan_parquet", "path": file_path, "proj": [], "preds": []}}
+
+pub fn lf_filter(lf: map, expr: map) -> map:
+    return {"kind": "lazy", "node": {"op": "filter", "in": lf["node"], "expr": expr}}
+
+pub fn lf_select(lf: map, exprs: list) -> map:
+    return {"kind": "lazy", "node": {"op": "select", "in": lf["node"], "exprs": exprs}}
+
+pub fn lf_with_columns(lf: map, exprs: list) -> map:
+    return {"kind": "lazy", "node": {"op": "with_columns", "in": lf["node"], "exprs": exprs}}
+
+pub fn lf_sort(lf: map, by: list, ascending: list = []) -> map:
+    return {"kind": "lazy", "node": {"op": "sort", "in": lf["node"], "by": by, "asc": ascending}}
+
+pub fn lf_limit(lf: map, n: i64) -> map:
+    return {"kind": "lazy", "node": {"op": "limit", "in": lf["node"], "n": n}}
+
+pub fn lf_group_by_agg(lf: map, by: list, specs: map) -> map:
+    return {"kind": "lazy", "node": {"op": "groupby_agg", "in": lf["node"], "by": by, "specs": specs}}
+
+pub fn lf_join(left: map, right: map, on: list, how: str = "inner") -> map:
+    return {"kind": "lazy", "node": {"op": "join", "left": left["node"], "right": right["node"], "on": on, "how": how}}
+
+fn _push_preds_and_fold(node: map, pending_preds: list) -> map:
+    let op = node["op"]
+    if op == "scan_df" or op == "scan_csv" or op == "scan_parquet":
+        let cp = {}
+        for k in node.keys():
+            cp[k] = node[k]
+        let all_p = series.clone_list(node["preds"])
+        for p in pending_preds:
+            all_p.push(_fold_constants(p))
+        cp["preds"] = all_p
+        return cp
+    if op == "filter":
+        let next_p = series.clone_list(pending_preds)
+        next_p.push(_fold_constants(node["expr"]))
+        return _push_preds_and_fold(node["in"], next_p)
+    if op == "select":
+        let folded_exprs = []
+        let produced_by_alias = {}
+        for e in node["exprs"]:
+            let fe = _fold_constants(e)
+            folded_exprs.push(fe)
+            if fe["op"] != "col":
+                produced_by_alias[expr_output_name(fe)] = true
+        let pushable = []
+        let keep_above = []
+        for p in pending_preds:
+            let deps = expr_deps(p)
+            let ok = true
+            for d in deps:
+                if produced_by_alias.has(d):
+                    ok = false
+                    break
+            if ok:
+                pushable.push(p)
+            else:
+                keep_above.push(p)
+        let res = {"op": "select", "in": _push_preds_and_fold(node["in"], pushable), "exprs": folded_exprs}
+        for kp in keep_above:
+            res = {"op": "filter", "in": res, "expr": kp}
+        return res
+    if op == "with_columns":
+        let folded_exprs = []
+        let overwritten = {}
+        for e in node["exprs"]:
+            let fe = _fold_constants(e)
+            folded_exprs.push(fe)
+            overwritten[expr_output_name(fe)] = true
+        let pushable = []
+        let keep_above = []
+        for p in pending_preds:
+            let ok = true
+            for d in expr_deps(p):
+                if overwritten.has(d):
+                    ok = false
+                    break
+            if ok:
+                pushable.push(p)
+            else:
+                keep_above.push(p)
+        let res = {"op": "with_columns", "in": _push_preds_and_fold(node["in"], pushable), "exprs": folded_exprs}
+        for kp in keep_above:
+            res = {"op": "filter", "in": res, "expr": kp}
+        return res
+    if op == "sort":
+        return {"op": "sort", "in": _push_preds_and_fold(node["in"], pending_preds), "by": node["by"], "asc": node["asc"]}
+    if op == "limit":
+        let inner = _push_preds_and_fold(node["in"], [])
+        let res = {"op": "limit", "in": inner, "n": node["n"]}
+        for p in pending_preds:
+            res = {"op": "filter", "in": res, "expr": p}
+        return res
+    if op == "groupby_agg":
+        let res = {"op": "groupby_agg", "in": _push_preds_and_fold(node["in"], []), "by": node["by"], "specs": node["specs"]}
+        for p in pending_preds:
+            res = {"op": "filter", "in": res, "expr": p}
+        return res
+    if op == "join":
+        let res = {"op": "join", "left": _push_preds_and_fold(node["left"], []), "right": _push_preds_and_fold(node["right"], []), "on": node["on"], "how": node["how"]}
+        for p in pending_preds:
+            res = {"op": "filter", "in": res, "expr": p}
+        return res
+    return node
+
+fn _push_projection(node: map, needed: list, track: bool) -> map:
+    let op = node["op"]
+    if op == "scan_df" or op == "scan_csv" or op == "scan_parquet":
+        let cp = {}
+        for k in node.keys():
+            cp[k] = node[k]
+        if track:
+            let req = series.clone_list(needed)
+            for p in node["preds"]:
+                for d in expr_deps(p):
+                    if not schema.contains_str(req, d):
+                        req.push(d)
+            cp["proj"] = req
+        return cp
+    if op == "select":
+        let child_need = []
+        for e in node["exprs"]:
+            for d in expr_deps(e):
+                if not schema.contains_str(child_need, d):
+                    child_need.push(d)
+        return {"op": "select", "in": _push_projection(node["in"], child_need, true), "exprs": node["exprs"]}
+    if op == "filter":
+        let child_need = series.clone_list(needed)
+        if track:
+            for d in expr_deps(node["expr"]):
+                if not schema.contains_str(child_need, d):
+                    child_need.push(d)
+        return {"op": "filter", "in": _push_projection(node["in"], child_need, track), "expr": node["expr"]}
+    if op == "with_columns":
+        let produced = {}
+        for e in node["exprs"]:
+            produced[expr_output_name(e)] = true
+        let child_need = []
+        if track:
+            for nm in needed:
+                if not produced.has(nm):
+                    child_need.push(nm)
+            for e in node["exprs"]:
+                for d in expr_deps(e):
+                    if not schema.contains_str(child_need, d):
+                        child_need.push(d)
+        return {"op": "with_columns", "in": _push_projection(node["in"], child_need, track), "exprs": node["exprs"]}
+    if op == "sort":
+        let child_need = series.clone_list(needed)
+        if track:
+            for bc in node["by"]:
+                if not schema.contains_str(child_need, bc):
+                    child_need.push(bc)
+        return {"op": "sort", "in": _push_projection(node["in"], child_need, track), "by": node["by"], "asc": node["asc"]}
+    if op == "limit":
+        return {"op": "limit", "in": _push_projection(node["in"], needed, track), "n": node["n"]}
+    if op == "groupby_agg":
+        let child_need = series.clone_list(node["by"])
+        for ok in node["specs"].keys():
+            let sc = node["specs"][ok][0]
+            if not schema.contains_str(child_need, sc):
+                child_need.push(sc)
+        return {"op": "groupby_agg", "in": _push_projection(node["in"], child_need, true), "by": node["by"], "specs": node["specs"]}
+    if op == "join":
+        return {"op": "join", "left": _push_projection(node["left"], [], false), "right": _push_projection(node["right"], [], false), "on": node["on"], "how": node["how"]}
+    return node
+
+pub fn lf_optimize(lf: map) -> map:
+    let n1 = _push_preds_and_fold(lf["node"], [])
+    let n2 = _push_projection(n1, [], false)
+    return {"kind": "lazy", "node": n2}
+
+fn _explain_node(node: map, indent: str) -> str:
+    let op = node["op"]
+    if op == "scan_df" or op == "scan_csv" or op == "scan_parquet":
+        let pstr = "*"
+        if len(node["proj"]) > 0:
+            pstr = "[" + ", ".join(node["proj"]) + "]"
+        let fstr = ""
+        if len(node["preds"]) > 0:
+            let ps = []
+            for p in node["preds"]:
+                ps.push(_expr_to_str(p))
+            fstr = " | SELECTION: " + " AND ".join(ps)
+        return indent + op.upper() + " | PROJECT: " + pstr + fstr
+    if op == "select":
+        let names = []
+        for e in node["exprs"]:
+            names.push(expr_output_name(e))
+        return indent + "SELECT [" + ", ".join(names) + "]\n" + _explain_node(node["in"], indent + "  ")
+    if op == "with_columns":
+        let items = []
+        for e in node["exprs"]:
+            items.push(expr_output_name(e) + " = " + _expr_to_str(e))
+        return indent + "WITH_COLUMNS [" + ", ".join(items) + "]\n" + _explain_node(node["in"], indent + "  ")
+    if op == "filter":
+        return indent + "FILTER " + _expr_to_str(node["expr"]) + "\n" + _explain_node(node["in"], indent + "  ")
+    if op == "sort":
+        return indent + "SORT [" + ", ".join(node["by"]) + "]\n" + _explain_node(node["in"], indent + "  ")
+    if op == "limit":
+        return indent + "LIMIT " + str(node["n"]) + "\n" + _explain_node(node["in"], indent + "  ")
+    if op == "groupby_agg":
+        return indent + "GROUPBY [" + ", ".join(node["by"]) + "] AGG\n" + _explain_node(node["in"], indent + "  ")
+    if op == "join":
+        return indent + "JOIN " + node["how"].upper() + " ON [" + ", ".join(node["on"]) + "]\n" + _explain_node(node["left"], indent + "  ") + "\n" + _explain_node(node["right"], indent + "  ")
+    return indent + op
+
+pub fn explain(lf: map, optimized: bool = true) -> str:
+    let target = lf
+    if optimized:
+        target = lf_optimize(lf)
+    return _explain_node(target["node"], "")
+
+fn _exec_node(node: map) -> map:
+    let op = node["op"]
+    if op == "scan_df":
+        let df = node["df"]
+        if len(node["proj"]) > 0:
+            let keep = []
+            for c in node["proj"]:
+                if dataframe.has_col(df, c):
+                    keep.push(c)
+            df = dataframe.select(df, keep)
+        for p in node["preds"]:
+            df = dataframe.filter_mask(df, eval_expr(df, p))
+        return df
+    if op == "scan_csv":
+        let df = io_text.read_csv_file(node["path"], node["sep"], true, node["proj"])
+        for p in node["preds"]:
+            df = dataframe.filter_mask(df, eval_expr(df, p))
+        return df
+    if op == "scan_parquet":
+        let df = io_parquet.read_parquet(node["path"], node["proj"])
+        for p in node["preds"]:
+            df = dataframe.filter_mask(df, eval_expr(df, p))
+        return df
+    if op == "select":
+        let df = _exec_node(node["in"])
+        let sl = []
+        for e in node["exprs"]:
+            let nm = expr_output_name(e)
+            sl.push(series.s_rename(eval_expr(df, e), nm))
+        return dataframe.from_series_list(sl, df["index"])
+    if op == "with_columns":
+        let df = _exec_node(node["in"])
+        for e in node["exprs"]:
+            let nm = expr_output_name(e)
+            df = dataframe.with_column(df, nm, eval_expr(df, e), "")
+        return df
+    if op == "filter":
+        let df = _exec_node(node["in"])
+        return dataframe.filter_mask(df, eval_expr(df, node["expr"]))
+    if op == "sort":
+        let df = _exec_node(node["in"])
+        return df_ops.sort_values(df, node["by"], node["asc"])
+    if op == "limit":
+        let df = _exec_node(node["in"])
+        return dataframe.head(df, node["n"])
+    if op == "groupby_agg":
+        let df = _exec_node(node["in"])
+        let gb = groupby_window.groupby(df, node["by"], true, true)
+        return groupby_window.gb_agg_named(gb, node["specs"], 1)
+    if op == "join":
+        let l = _exec_node(node["left"])
+        let r = _exec_node(node["right"])
+        return joins_reshape.merge(l, r, node["on"], node["how"])
+    raise "lumen_dataframe: unknown LazyFrame node '" + op + "'"
+
+pub fn collect(lf: map, optimize: bool = true) -> map:
+    let target = lf
+    if optimize:
+        target = lf_optimize(lf)
+    return _exec_node(target["node"])

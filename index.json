@@ -225,6 +225,15 @@
       "files": ["src/lib.lm", "src/core.lm", "src/dtypes.lm", "src/creation.lm", "src/shape_ops.lm", "src/ops.lm", "src/stats_signal.lm", "src/linalg.lm", "src/linalg_decomp.lm", "src/fft.lm", "src/random.lm", "src/polynomial.lm", "src/einsum.lm", "src/io.lm"],
       "sha256": "c2db0f55e0cddefb48101ca805032795360015cba3f0bb90cba2d2e93f2567f6",
       "keywords": ["numpy", "array", "ndarray", "complex", "linalg", "eig", "svd", "fft", "polynomial", "einsum", "npy", "npz", "scientific"]
+    },
+    {
+      "name": "lumen_dataframe",
+      "version": "0.1.0",
+      "description": "Professional pure-Lumen columnar Series & DataFrame library modeled after Pandas 2.x and Polars 1.x (10 nullable dtypes, str/dt/cat accessors, GroupBy, window/EWM/resample analytics, SQL/asof joins, pivot/melt/crosstab, expression AST & LazyFrame optimizer, CSV/JSON/NDJSON/SQLite/MsgPack/Apache Parquet I/O, and HTML/Markdown/LaTeX/plot integration)",
+      "entry": "src/lib.lm",
+      "files": ["src/lib.lm", "src/calendar.lm", "src/schema.lm", "src/index.lm", "src/series.lm", "src/series_ops.lm", "src/series_stats.lm", "src/acc_str.lm", "src/acc_dt_cat.lm", "src/dataframe.lm", "src/df_ops.lm", "src/groupby_window.lm", "src/joins_reshape.lm", "src/expr_lazy.lm", "src/io_text.lm", "src/parquet_codec.lm", "src/io_parquet.lm", "src/format_plot.lm"],
+      "sha256": "348cb6d8c52aff9b927181ce6aeaf840defe73e919dcecbea28bab524fc849e3",
+      "keywords": ["dataframe", "series", "pandas", "polars", "parquet", "csv", "sqlite", "groupby", "join", "lazy", "analytics", "timeseries"]
     }
   ]
 }

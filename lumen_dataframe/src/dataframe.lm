@@ -1,0 +1,401 @@
+# Core columnar DataFrame API for lumen_dataframe v0.1.0.
+# Construction, inspection, loc/iloc selection, sorting, dedup, missing data,
+# explode/unnest/get_dummies, correlations, comparison, and tensor/matrix bridges.
+
+import math
+import tensor
+import .schema
+import .index
+import .series
+
+pub fn make_df(columns: list, ser_map: map, idx_opt = nil, attrs: map = {}) -> map:
+    let seen = {}
+    let ncols = len(columns)
+    let nrows = 0
+    let first = true
+    for cname in columns:
+        if seen.has(cname):
+            raise "lumen_dataframe: duplicate column name '" + cname + "'"
+        seen[cname] = true
+        if not ser_map.has(cname):
+            raise "lumen_dataframe: missing Series for column '" + cname + "'"
+        let s = ser_map[cname]
+        let sl = series.s_len(s)
+        if first:
+            nrows = sl
+            first = false
+        else:
+            if sl != nrows:
+                raise "lumen_dataframe: column '" + cname + "' length " + str(sl) + " != " + str(nrows)
+    if first and idx_opt != nil:
+        nrows = index.index_len(idx_opt)
+    schema.check_shape_bounds(nrows, ncols)
+    let idx = index.default_index(nrows)
+    if idx_opt != nil:
+        if index.index_len(idx_opt) != nrows:
+            raise "lumen_dataframe: DataFrame index length mismatch"
+        idx = idx_opt
+    let clean_map = {}
+    for cname in columns:
+        let s = ser_map[cname]
+        clean_map[cname] = series.make_series(cname, s["dtype"], s["data"], s["valid"], idx, s["categories"], s["ordered"])
+    return {"kind": "dataframe", "columns": series.clone_list(columns), "series": clean_map, "nrows": nrows, "index": idx, "attrs": attrs}
+
+pub fn empty_df(columns: list = []) -> map:
+    let sm = {}
+    for c in columns:
+        sm[c] = series.series_empty(c, "f64")
+    return make_df(columns, sm, index.default_index(0), {})
+
+pub fn from_columns(cols_map: map, schema_map: map = {}, idx_opt = nil) -> map:
+    let names = cols_map.keys()
+    let sm = {}
+    for k in names:
+        let v = cols_map[k]
+        if type(v) == "map" and v.has("kind") and v["kind"] == "series":
+            sm[k] = series.s_rename(v, k)
+        else:
+            let dt = ""
+            if schema_map.has(k):
+                dt = schema_map[k]
+            sm[k] = series.series(k, v, dt, nil)
+    return make_df(names, sm, idx_opt, {})
+
+pub fn from_series_list(series_list: list, idx_opt = nil) -> map:
+    let names = []
+    let sm = {}
+    for s in series_list:
+        let nm = s["name"]
+        names.push(nm)
+        sm[nm] = s
+    return make_df(names, sm, idx_opt, {})
+
+pub fn from_rows(rows: list, columns: list, schema_map: map = {}) -> map:
+    let ncols = len(columns)
+    let buf = []
+    let c = 0
+    while c < ncols:
+        buf.push([])
+        c = c + 1
+    let ri = 0
+    for row in rows:
+        if len(row) != ncols:
+            raise "lumen_dataframe: row " + str(ri) + " has " + str(len(row)) + " values, expected " + str(ncols)
+        c = 0
+        while c < ncols:
+            buf[c].push(row[c])
+            c = c + 1
+        ri = ri + 1
+    let sm = {}
+    c = 0
+    while c < ncols:
+        let nm = columns[c]
+        let dt = ""
+        if schema_map.has(nm):
+            dt = schema_map[nm]
+        sm[nm] = series.series(nm, buf[c], dt, nil)
+        c = c + 1
+    return make_df(columns, sm, nil, {})
+
+pub fn from_records(records: list, columns_opt: list = [], schema_map: map = {}) -> map:
+    let cols = series.clone_list(columns_opt)
+    if len(cols) == 0:
+        let seen = {}
+        for rec in records:
+            for k in rec.keys():
+                if not seen.has(k):
+                    seen[k] = true
+                    cols.push(k)
+    let sm = {}
+    for c in cols:
+        let vals = []
+        for rec in records:
+            if rec.has(c):
+                vals.push(rec[c])
+            else:
+                vals.push(nil)
+        let dt = ""
+        if schema_map.has(c):
+            dt = schema_map[c]
+        sm[c] = series.series(c, vals, dt, nil)
+    return make_df(cols, sm, nil, {})
+
+pub fn copy_df(df: map) -> map:
+    let sm = {}
+    for c in df["columns"]:
+        sm[c] = series.s_copy(df["series"][c])
+    let attrs_cp = {}
+    for k in df["attrs"].keys():
+        attrs_cp[k] = df["attrs"][k]
+    return make_df(df["columns"], sm, df["index"], attrs_cp)
+
+# --- Inspection & Metadata ---
+
+pub fn nrows(df: map) -> i64 = df["nrows"]
+pub fn height(df: map) -> i64 = df["nrows"]
+pub fn ncols(df: map) -> i64 = len(df["columns"])
+pub fn width(df: map) -> i64 = len(df["columns"])
+pub fn shape(df: map) -> list = [df["nrows"], len(df["columns"])]
+pub fn columns(df: map) -> list = series.clone_list(df["columns"])
+pub fn is_empty(df: map) -> bool = df["nrows"] == 0
+pub fn has_col(df: map, name: str) -> bool = df["series"].has(name)
+pub fn df_index(df: map) -> map = df["index"]
+
+pub fn dtypes(df: map) -> map:
+    let out = {}
+    for c in df["columns"]:
+        out[c] = df["series"][c]["dtype"]
+    return out
+
+pub fn schema_of(df: map) -> map = dtypes(df)
+
+pub fn nbytes(df: map) -> i64:
+    let total = 0
+    for c in df["columns"]:
+        total = total + series.s_nbytes(df["series"][c])
+    return total
+
+pub fn null_counts(df: map) -> map:
+    let out = {}
+    for c in df["columns"]:
+        out[c] = df["series"][c]["null_count"]
+    return out
+
+pub fn col(df: map, name: str) -> map:
+    if not df["series"].has(name):
+        raise "lumen_dataframe: column '" + name + "' not found"
+    return df["series"][name]
+
+pub fn select(df: map, cols: list) -> map:
+    let sm = {}
+    for c in cols:
+        sm[c] = col(df, c)
+    return make_df(cols, sm, df["index"], df["attrs"])
+
+pub fn drop(df: map, drop_cols: list, errors: str = "raise") -> map:
+    if errors == "raise":
+        for dc in drop_cols:
+            if not df["series"].has(dc):
+                raise "lumen_dataframe: drop column '" + dc + "' not found"
+    let keep = []
+    let sm = {}
+    for c in df["columns"]:
+        if not schema.contains_str(drop_cols, c):
+            keep.push(c)
+            sm[c] = df["series"][c]
+    return make_df(keep, sm, df["index"], df["attrs"])
+
+pub fn rename(df: map, mapping: map) -> map:
+    let new_cols = []
+    let sm = {}
+    for c in df["columns"]:
+        let nc = c
+        if mapping.has(c):
+            nc = mapping[c]
+        new_cols.push(nc)
+        sm[nc] = series.s_rename(df["series"][c], nc)
+    return make_df(new_cols, sm, df["index"], df["attrs"])
+
+fn _coerce_col(df: map, name: str, values_or_series, dt_raw: str) -> map:
+    if type(values_or_series) == "map" and values_or_series.has("kind") and values_or_series["kind"] == "series":
+        return series.s_rename(values_or_series, name)
+    if type(values_or_series) == "list":
+        return series.series(name, values_or_series, dt_raw, df["index"])
+    return series.series_repeat(name, values_or_series, df["nrows"], dt_raw)
+
+pub fn with_column(df: map, name: str, values_or_series, dt_raw: str = "") -> map:
+    let s = _coerce_col(df, name, values_or_series, dt_raw)
+    if series.s_len(s) != df["nrows"]:
+        raise "lumen_dataframe: with_column '" + name + "' length mismatch"
+    let cols = series.clone_list(df["columns"])
+    let sm = {}
+    for c in cols:
+        sm[c] = df["series"][c]
+    if not sm.has(name):
+        cols.push(name)
+    sm[name] = s
+    return make_df(cols, sm, df["index"], df["attrs"])
+
+pub fn with_columns(df: map, cols_map: map) -> map:
+    let out = df
+    for k in cols_map.keys():
+        out = with_column(out, k, cols_map[k], "")
+    return out
+
+pub fn insert_col(df: map, pos: i64, name: str, values_or_series) -> map:
+    if df["series"].has(name):
+        raise "lumen_dataframe: column '" + name + "' already exists"
+    let s = _coerce_col(df, name, values_or_series, "")
+    let cols = []
+    let inserted = false
+    let i = 0
+    for c in df["columns"]:
+        if i == pos:
+            cols.push(name)
+            inserted = true
+        cols.push(c)
+        i = i + 1
+    if not inserted:
+        cols.push(name)
+    let sm = {}
+    for c in df["columns"]:
+        sm[c] = df["series"][c]
+    sm[name] = s
+    return make_df(cols, sm, df["index"], df["attrs"])
+
+pub fn set_index(df: map, col_name: str, drop_col: bool = true) -> map:
+    let s = col(df, col_name)
+    let idx = index.index_from_list(series.s_to_list(s), col_name)
+    let keep = []
+    let sm = {}
+    for c in df["columns"]:
+        if drop_col and c == col_name:
+            continue
+        keep.push(c)
+        sm[c] = df["series"][c]
+    return make_df(keep, sm, idx, df["attrs"])
+
+pub fn reset_index(df: map, drop_idx: bool = false, name_override: str = "") -> map:
+    let n = df["nrows"]
+    let ni = index.default_index(n)
+    if drop_idx:
+        let sm = {}
+        for c in df["columns"]:
+            sm[c] = df["series"][c]
+        return make_df(df["columns"], sm, ni, df["attrs"])
+    let idx_name = name_override
+    if idx_name == "":
+        idx_name = index.index_name(df["index"])
+        if idx_name == "":
+            idx_name = "index"
+    let idx_vals = index.index_to_list(df["index"])
+    return insert_col(df, 0, idx_name, series.series(idx_name, idx_vals, "", ni))
+
+# --- Row Selection, Slicing, Sampling ---
+
+pub fn take(df: map, positions: list) -> map:
+    let ni = index.index_take(df["index"], positions)
+    let sm = {}
+    for c in df["columns"]:
+        let s = df["series"][c]
+        let nd = []
+        let nv = []
+        for p_raw in positions:
+            let p = p_raw
+            if p < 0:
+                p = df["nrows"] + p
+            if p < 0 or p >= df["nrows"]:
+                raise "lumen_dataframe: take row " + str(p_raw) + " out of bounds"
+            nd.push(s["data"][p])
+            nv.push(s["valid"][p])
+        sm[c] = series.make_series(c, s["dtype"], nd, nv, ni, series.clone_list(s["categories"]), s["ordered"])
+    return make_df(df["columns"], sm, ni, df["attrs"])
+
+pub fn slice_rows(df: map, start_i: i64, stop_i: i64) -> map:
+    let ni = index.index_slice(df["index"], start_i, stop_i)
+    let sm = {}
+    for c in df["columns"]:
+        let s = df["series"][c]
+        let nd = series.slice_list(s["data"], start_i, stop_i)
+        let nv = series.slice_list(s["valid"], start_i, stop_i)
+        sm[c] = series.make_series(c, s["dtype"], nd, nv, ni, series.clone_list(s["categories"]), s["ordered"])
+    return make_df(df["columns"], sm, ni, df["attrs"])
+
+pub fn head(df: map, n: i64 = 5) -> map = slice_rows(df, 0, n)
+
+pub fn tail(df: map, n: i64 = 5) -> map:
+    let nr = df["nrows"]
+    let st = nr - n
+    if st < 0:
+        st = 0
+    return slice_rows(df, st, nr)
+
+pub fn iloc(df: map, row_positions: list, col_positions: list = []) -> map:
+    let sub = take(df, row_positions)
+    if len(col_positions) == 0:
+        return sub
+    let sel = []
+    for cp in col_positions:
+        let p = cp
+        if p < 0:
+            p = len(df["columns"]) + p
+        if p < 0 or p >= len(df["columns"]):
+            raise "lumen_dataframe: iloc col " + str(cp) + " out of bounds"
+        sel.push(df["columns"][p])
+    return select(sub, sel)
+
+pub fn iat(df: map, row_pos: i64, col_pos: i64):
+    if col_pos < 0 or col_pos >= len(df["columns"]):
+        raise "lumen_dataframe: iat col out of bounds"
+    return series.s_iloc(df["series"][df["columns"][col_pos]], row_pos)
+
+pub fn loc(df: map, row_labels: list, col_names: list = []) -> map:
+    let pos = []
+    for lbl in row_labels:
+        let hits = index.index_get_loc(df["index"], lbl)
+        if len(hits) == 0:
+            raise "lumen_dataframe: label not found in index: " + str(lbl)
+        for h in hits:
+            pos.push(h)
+    let sub = take(df, pos)
+    if len(col_names) == 0:
+        return sub
+    return select(sub, col_names)
+
+pub fn at(df: map, row_label, col_name: str):
+    let hits = index.index_get_loc(df["index"], row_label)
+    if len(hits) == 0:
+        raise "lumen_dataframe: label not found: " + str(row_label)
+    return series.s_iloc(col(df, col_name), hits[0])
+
+pub fn filter_mask(df: map, mask: map) -> map:
+    if series.s_len(mask) != df["nrows"]:
+        raise "lumen_dataframe: filter_mask length mismatch"
+    let pos = []
+    let i = 0
+    while i < df["nrows"]:
+        if mask["valid"][i] and mask["data"][i] == true:
+            pos.push(i)
+        i = i + 1
+    return take(df, pos)
+
+
+pub fn sample(df: map, n: i64, seed: i64 = 42, replace: bool = false) -> map:
+    let nr = df["nrows"]
+    if n < 0:
+        raise "lumen_dataframe: sample n must be >= 0"
+    if not replace and n > nr:
+        raise "lumen_dataframe: sample n > nrows without replace"
+    if n == 0 or nr == 0:
+        return slice_rows(df, 0, 0)
+    let state = (seed * 6364136223846793005 + 1442695040888963407)
+    let pool = []
+    let i = 0
+    while i < nr:
+        pool.push(i)
+        i = i + 1
+    let chosen = []
+    if replace:
+        i = 0
+        while i < n:
+            state = (state * 6364136223846793005 + 1442695040888963407)
+            let r = state
+            if r < 0:
+                r = -r
+            chosen.push(r % nr)
+            i = i + 1
+    else:
+        i = 0
+        while i < n:
+            state = (state * 6364136223846793005 + 1442695040888963407)
+            let r = state
+            if r < 0:
+                r = -r
+            let j = i + (r % (nr - i))
+            let tmp = pool[i]
+            pool[i] = pool[j]
+            pool[j] = tmp
+            chosen.push(pool[i])
+            i = i + 1
+    return take(df, chosen)
+

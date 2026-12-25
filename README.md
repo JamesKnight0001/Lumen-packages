@@ -33,6 +33,7 @@ With scoped module namespaces (`pub fn`) and `lumen.toml`, independent packages 
 | `lumen_plot` | `0.1.0` | Pure Lumen 2D/3D math graphing & scientific visualization (expr parser, calculus/ODE/PDE/vector calc, complex domain coloring, fractals, stats, 3D surfaces & FEM meshes, LaTeX-style math text, real-time ring buffers, GIF/APNG animation, PNG/BMP/SVG/EPS/PGF/PDF/HTML export) | `lumen add lumen_plot` |
 | `lumen_view` | `0.1.0` | Interactive desktop window viewer (Win32 + OpenGL3 via Dear ImGui) and headless preview for `lumen_image` and `lumen_plot` (pan/zoom, pixel/data inspectors, gallery mode, Save PNG/SVG/HTML) | `lumen add stb_rect_pack stb_truetype imgui lumen_image lumen_plot lumen_view` |
 | `lumen_numpy` | `0.2.0` | Comprehensive pure-Lumen NumPy 2.x-compatible N-D arrays on stdlib `tensor.nd_*` (13 dtypes incl. `bool`/`c128`, strided slicing, setops, bitwise, nan-stats, histograms, interp, `eig`/`svd`/`matrix_exp`/`tensorsolve`, Bluestein complex FFT, polynomials, RNG, ellipsis `einsum`/`tensordot`, `.npy`/`.npz`/text I/O) | `lumen add lumen_numpy` |
+| `lumen_dataframe` | `0.1.0` | Professional pure-Lumen columnar `Series` & `DataFrame` modeled after Pandas 2.x and Polars 1.x (10 nullable dtypes, `.str`/`.dt`/`.cat`, `GroupBy`, `over()` windows, rolling/EWM/OHLC, 7 join types + `merge_asof`, pivot/melt/crosstab, expression AST & `LazyFrame` optimizer, CSV/JSON/NDJSON/SQLite/MsgPack/Apache Parquet I/O, HTML/Markdown/LaTeX/plot bridge) | `lumen add lumen_dataframe` |
 
 ## Search & Install
 

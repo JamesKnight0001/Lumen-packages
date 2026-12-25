@@ -1,0 +1,634 @@
+# DataFrame sorting, deduplication, missing-data cleaning, stats/corr/cov,
+# explode/unnest/get_dummies/transpose, conversions, equals, and hashing.
+
+import math
+import tensor
+import .schema
+import .index
+import .series
+import .series_ops
+import .series_stats
+import .dataframe
+
+# --- Multi-Key Stable Sorting & Deduplication ---
+
+pub fn multi_argsort(df: map, by: list, ascending: list = [], na_position: str = "last") -> list:
+    let n = df["nrows"]
+    let ord = []
+    let i = 0
+    while i < n:
+        ord.push(i)
+        i = i + 1
+    if n <= 1 or len(by) == 0:
+        return ord
+    let k = len(by) - 1
+    while k >= 0:
+        let s = dataframe.col(df, by[k])
+        let asc = true
+        if k < len(ascending):
+            asc = ascending[k]
+        let na_last = na_position != "first"
+        ord = _stable_sort_with_order(ord, s["data"], s["valid"], s["dtype"], asc, na_last)
+        k = k - 1
+    return ord
+
+fn _stable_sort_with_order(ord: list, data: list, valid: list, dt: str, asc: bool, na_last: bool) -> list:
+    let n = len(ord)
+    let idxs = series.clone_list(ord)
+    let buf = []
+    let i = 0
+    while i < n:
+        buf.push(0)
+        i = i + 1
+    let is_f64 = dt == "f64"
+    let is_i64 = dt == "i64" or dt == "date" or dt == "datetime" or dt == "duration" or dt == "categorical"
+    let width = 1
+    while width < n:
+        let left = 0
+        while left < n:
+            let mid = left + width
+            let right = left + 2 * width
+            if mid > n:
+                mid = n
+            if right > n:
+                right = n
+            let p = left
+            let q = mid
+            let out_i = left
+            while p < mid and q < right:
+                let pi = idxs[p]
+                let qi = idxs[q]
+                let cmp = 0
+                if is_f64 and valid[pi] and valid[qi]:
+                    let fa = data[pi]
+                    let fb = data[qi]
+                    if fa == fa and fb == fb:
+                        if fa < fb:
+                            cmp = -1
+                        else:
+                            if fa > fb:
+                                cmp = 1
+                        if not asc:
+                            cmp = -cmp
+                    else:
+                        cmp = series_ops.compare_rows_at(data, valid, pi, qi, asc, na_last)
+                else:
+                    if is_i64 and valid[pi] and valid[qi]:
+                        let ia = data[pi]
+                        let ib = data[qi]
+                        if ia < ib:
+                            cmp = -1
+                        else:
+                            if ia > ib:
+                                cmp = 1
+                        if not asc:
+                            cmp = -cmp
+                    else:
+                        cmp = series_ops.compare_rows_at(data, valid, pi, qi, asc, na_last)
+                if cmp <= 0:
+                    buf[out_i] = pi
+                    p = p + 1
+                else:
+                    buf[out_i] = qi
+                    q = q + 1
+                out_i = out_i + 1
+            while p < mid:
+                buf[out_i] = idxs[p]
+                p = p + 1
+                out_i = out_i + 1
+            while q < right:
+                buf[out_i] = idxs[q]
+                q = q + 1
+                out_i = out_i + 1
+            left = left + 2 * width
+        let tmp = idxs
+        idxs = buf
+        buf = tmp
+        width = width * 2
+    return idxs
+
+pub fn sort_values(df: map, by: list, ascending: list = [], na_position: str = "last", ignore_index: bool = false) -> map:
+    let ord = multi_argsort(df, by, ascending, na_position)
+    let out = dataframe.take(df, ord)
+    if ignore_index:
+        return dataframe.reset_index(out, true)
+    return out
+
+pub fn sort_index(df: map, ascending: bool = true) -> map:
+    let labels = index.index_to_list(df["index"])
+    let valid = []
+    for _ in labels:
+        valid.push(true)
+    let ord = series_ops.argsort_raw(labels, valid, ascending, "last")
+    return dataframe.take(df, ord)
+
+pub fn nlargest(df: map, n: i64, by: list) -> map:
+    let asc = []
+    for _ in by:
+        asc.push(false)
+    return dataframe.head(sort_values(df, by, asc, "last"), n)
+
+pub fn nsmallest(df: map, n: i64, by: list) -> map:
+    let asc = []
+    for _ in by:
+        asc.push(true)
+    return dataframe.head(sort_values(df, by, asc, "last"), n)
+
+pub fn row_key(df: map, cols: list, row_i: i64) -> str:
+    let parts = []
+    for c in cols:
+        let s = df["series"][c]
+        if s["valid"][row_i]:
+            if s["dtype"] == "categorical":
+                parts.push(schema.hash_key(s["categories"][s["data"][row_i]], s["dtype"]))
+            else:
+                parts.push(schema.hash_key(s["data"][row_i], s["dtype"]))
+        else:
+            parts.push(schema.hash_key(nil, s["dtype"]))
+    return "\x1f".join(parts)
+
+pub fn duplicated(df: map, subset: list = [], keep: str = "first") -> map:
+    let keys_cols = subset
+    if len(keys_cols) == 0:
+        keys_cols = df["columns"]
+    let n = df["nrows"]
+    let dup = []
+    let vout = []
+    let i = 0
+    while i < n:
+        dup.push(false)
+        vout.push(true)
+        i = i + 1
+    if keep == "first":
+        let seen = {}
+        i = 0
+        while i < n:
+            let k = row_key(df, keys_cols, i)
+            if seen.has(k):
+                dup[i] = true
+            else:
+                seen[k] = true
+            i = i + 1
+    else:
+        if keep == "last":
+            let seen = {}
+            i = n - 1
+            while i >= 0:
+                let k = row_key(df, keys_cols, i)
+                if seen.has(k):
+                    dup[i] = true
+                else:
+                    seen[k] = true
+                i = i - 1
+        else:
+            let counts = {}
+            i = 0
+            while i < n:
+                let k = row_key(df, keys_cols, i)
+                if counts.has(k):
+                    counts[k] = counts[k] + 1
+                else:
+                    counts[k] = 1
+                i = i + 1
+            i = 0
+            while i < n:
+                let k = row_key(df, keys_cols, i)
+                dup[i] = counts[k] > 1
+                i = i + 1
+    return series.make_series("duplicated", "bool", dup, vout, df["index"], [], false)
+
+pub fn drop_duplicates(df: map, subset: list = [], keep: str = "first", ignore_index: bool = false) -> map:
+    let dup = duplicated(df, subset, keep)
+    let out = dataframe.filter_mask(df, series_ops.s_not(dup))
+    if ignore_index:
+        return dataframe.reset_index(out, true)
+    return out
+
+pub fn value_counts(df: map, subset: list = [], normalize: bool = false) -> map:
+    let cols = subset
+    if len(cols) == 0:
+        cols = df["columns"]
+    let counts = {}
+    let first_row = {}
+    let order = []
+    let n = df["nrows"]
+    let i = 0
+    while i < n:
+        let k = row_key(df, cols, i)
+        if counts.has(k):
+            counts[k] = counts[k] + 1
+        else:
+            counts[k] = 1
+            first_row[k] = i
+            order.push(k)
+        i = i + 1
+    let row_pos = []
+    let cnts = []
+    for k in order:
+        row_pos.push(first_row[k])
+        if normalize and n > 0:
+            cnts.push(float(counts[k]) / float(n))
+        else:
+            cnts.push(counts[k])
+    let base = dataframe.select(dataframe.take(df, row_pos), cols)
+    let out = dataframe.with_column(base, "count", cnts, "")
+    return sort_values(out, ["count"], [false], "last", true)
+
+# --- Missing Data & Cleaning ---
+
+pub fn dropna(df: map, subset: list = [], how: str = "any", thresh: i64 = -1, nan_as_null: bool = true) -> map:
+    let cols = subset
+    if len(cols) == 0:
+        cols = df["columns"]
+    let n = df["nrows"]
+    let pos = []
+    let i = 0
+    while i < n:
+        let valid_cnt = 0
+        for c in cols:
+            let s = df["series"][c]
+            let miss = (not s["valid"][i]) or (nan_as_null and s["dtype"] == "f64" and schema.is_nan_val(s["data"][i]))
+            if not miss:
+                valid_cnt = valid_cnt + 1
+        let keep = false
+        if thresh >= 0:
+            keep = valid_cnt >= thresh
+        else:
+            if how == "all":
+                keep = valid_cnt > 0 or len(cols) == 0
+            else:
+                keep = valid_cnt == len(cols)
+        if keep:
+            pos.push(i)
+        i = i + 1
+    return dataframe.take(df, pos)
+
+pub fn fillna(df: map, value, nan_as_null: bool = true) -> map:
+    let sm = {}
+    let is_map = type(value) == "map"
+    for c in df["columns"]:
+        let s = df["series"][c]
+        if is_map:
+            if value.has(c):
+                sm[c] = series.s_fillna(s, value[c], nan_as_null)
+            else:
+                sm[c] = s
+        else:
+            sm[c] = series.s_fillna(s, value, nan_as_null)
+    return dataframe.make_df(df["columns"], sm, df["index"], df["attrs"])
+
+pub fn ffill(df: map, limit: i64 = -1) -> map:
+    let sm = {}
+    for c in df["columns"]:
+        sm[c] = series.s_ffill(df["series"][c], limit)
+    return dataframe.make_df(df["columns"], sm, df["index"], df["attrs"])
+
+pub fn bfill(df: map, limit: i64 = -1) -> map:
+    let sm = {}
+    for c in df["columns"]:
+        sm[c] = series.s_bfill(df["series"][c], limit)
+    return dataframe.make_df(df["columns"], sm, df["index"], df["attrs"])
+
+pub fn cast_cols(df: map, schema_map: map) -> map:
+    let sm = {}
+    for c in df["columns"]:
+        if schema_map.has(c):
+            sm[c] = series.s_astype(df["series"][c], schema_map[c])
+        else:
+            sm[c] = df["series"][c]
+    return dataframe.make_df(df["columns"], sm, df["index"], df["attrs"])
+
+pub fn replace_vals(df: map, mapping: map) -> map:
+    let sm = {}
+    for c in df["columns"]:
+        sm[c] = series.s_replace(df["series"][c], mapping)
+    return dataframe.make_df(df["columns"], sm, df["index"], df["attrs"])
+
+# --- Structural Transforms & Analytics ---
+
+pub fn describe(df: map, include_all: bool = false) -> map:
+    let stats_order = ["count", "mean", "std", "min", "25%", "50%", "75%", "max"]
+    let target_cols = []
+    for c in df["columns"]:
+        let s = df["series"][c]
+        if include_all or schema.is_numeric_dtype(s["dtype"]):
+            target_cols.push(c)
+    if include_all:
+        stats_order = ["count", "unique", "top", "freq", "mean", "std", "min", "25%", "50%", "75%", "max"]
+    let sm = {}
+    for c in target_cols:
+        let d = series_stats.s_describe(df["series"][c])
+        let col_vals = []
+        for st in stats_order:
+            if d.has(st):
+                col_vals.push(d[st])
+            else:
+                col_vals.push(nil)
+        let dt = "f64"
+        if include_all:
+            dt = "object"
+        sm[c] = series.series(c, col_vals, dt, nil)
+    return dataframe.make_df(target_cols, sm, index.index_from_list(stats_order, "stat"), {})
+
+pub fn corr(df: map, method: str = "pearson") -> map:
+    let num_cols = []
+    for c in df["columns"]:
+        if schema.is_numeric_dtype(df["series"][c]["dtype"]):
+            num_cols.push(c)
+    let sm = {}
+    for c2 in num_cols:
+        let vals = []
+        for c1 in num_cols:
+            vals.push(series_stats.s_corr(df["series"][c1], df["series"][c2], method))
+        sm[c2] = series.series(c2, vals, "f64", nil)
+    return dataframe.make_df(num_cols, sm, index.index_from_list(num_cols, "col"), {})
+
+pub fn cov(df: map, ddof: i64 = 1) -> map:
+    let num_cols = []
+    for c in df["columns"]:
+        if schema.is_numeric_dtype(df["series"][c]["dtype"]):
+            num_cols.push(c)
+    let sm = {}
+    for c2 in num_cols:
+        let vals = []
+        for c1 in num_cols:
+            vals.push(series_stats.s_cov(df["series"][c1], df["series"][c2], ddof))
+        sm[c2] = series.series(c2, vals, "f64", nil)
+    return dataframe.make_df(num_cols, sm, index.index_from_list(num_cols, "col"), {})
+
+pub fn explode(df: map, col_name: str, ignore_index: bool = true) -> map:
+    let target = dataframe.col(df, col_name)
+    let out_pos = []
+    let out_vals = []
+    let i = 0
+    while i < df["nrows"]:
+        if not target["valid"][i]:
+            out_pos.push(i)
+            out_vals.push(nil)
+        else:
+            let item = target["data"][i]
+            if type(item) == "list":
+                if len(item) == 0:
+                    out_pos.push(i)
+                    out_vals.push(nil)
+                else:
+                    for elem in item:
+                        out_pos.push(i)
+                        out_vals.push(elem)
+            else:
+                out_pos.push(i)
+                out_vals.push(item)
+        i = i + 1
+    let taken = dataframe.take(df, out_pos)
+    let res = dataframe.with_column(taken, col_name, out_vals, "")
+    if ignore_index:
+        return dataframe.reset_index(res, true)
+    return res
+
+pub fn unnest(df: map, col_name: str, sep: str = ".") -> map:
+    let target = dataframe.col(df, col_name)
+    let keys = []
+    let seen = {}
+    let i = 0
+    while i < df["nrows"]:
+        if target["valid"][i] and type(target["data"][i]) == "map":
+            for k in target["data"][i].keys():
+                if not seen.has(k):
+                    seen[k] = true
+                    keys.push(k)
+        i = i + 1
+    let out = dataframe.drop(df, [col_name])
+    for k in keys:
+        let vals = []
+        i = 0
+        while i < df["nrows"]:
+            if target["valid"][i] and type(target["data"][i]) == "map" and target["data"][i].has(k):
+                vals.push(target["data"][i][k])
+            else:
+                vals.push(nil)
+            i = i + 1
+        let cname = k
+        if sep != "":
+            cname = col_name + sep + k
+        out = dataframe.with_column(out, cname, vals, "")
+    return out
+
+pub fn get_dummies(df: map, cols: list = [], prefix_sep: str = "_", drop_first: bool = false) -> map:
+    let targets = cols
+    if len(targets) == 0:
+        targets = []
+        for c in df["columns"]:
+            let dt = df["series"][c]["dtype"]
+            if dt == "str" or dt == "categorical":
+                targets.push(c)
+    let out = dataframe.drop(df, targets)
+    for c in targets:
+        let s = dataframe.col(df, c)
+        let raw = series.s_to_list(s)
+        let uniq = []
+        let seen = {}
+        for v in raw:
+            if v != nil:
+                let sv = str(v)
+                if not seen.has(sv):
+                    seen[sv] = true
+                    uniq.push(sv)
+        uniq.sort()
+        let start_k = 0
+        if drop_first:
+            start_k = 1
+        let k = start_k
+        while k < len(uniq):
+            let cat = uniq[k]
+            let flag = []
+            for v in raw:
+                if v != nil and str(v) == cat:
+                    flag.push(1)
+                else:
+                    flag.push(0)
+            out = dataframe.with_column(out, c + prefix_sep + cat, flag, "i64")
+            k = k + 1
+    return out
+
+pub fn transpose(df: map) -> map:
+    let idx_labels = index.index_to_list(df["index"])
+    let new_cols = []
+    let i = 0
+    while i < len(idx_labels):
+        new_cols.push(str(idx_labels[i]))
+        i = i + 1
+    let sm = {}
+    i = 0
+    while i < len(new_cols):
+        let col_vals = []
+        for c in df["columns"]:
+            col_vals.push(series.s_iloc(df["series"][c], i))
+        sm[new_cols[i]] = series.series(new_cols[i], col_vals, "", nil)
+        i = i + 1
+    return dataframe.make_df(new_cols, sm, index.index_from_list(df["columns"], "column"), {})
+
+pub fn pipe(df: map, fn_cb):
+    return fn_cb(df)
+
+pub fn apply_col(df: map, fn_cb) -> map:
+    let out = {}
+    for c in df["columns"]:
+        out[c] = fn_cb(df["series"][c])
+    return out
+
+pub fn apply_row(df: map, fn_cb, name: str = "apply", out_dtype: str = "") -> map:
+    let recs = to_records(df)
+    let out = []
+    for rec in recs:
+        out.push(fn_cb(rec))
+    return series.series(name, out, out_dtype, df["index"])
+
+# --- Conversion & Equality ---
+
+pub fn to_records(df: map) -> list:
+    let out = []
+    let n = df["nrows"]
+    let cols = df["columns"]
+    let i = 0
+    while i < n:
+        let rec = {}
+        for c in cols:
+            rec[c] = series.s_iloc(df["series"][c], i)
+        out.push(rec)
+        i = i + 1
+    return out
+
+pub fn to_rows(df: map) -> list:
+    let out = []
+    let n = df["nrows"]
+    let cols = df["columns"]
+    let i = 0
+    while i < n:
+        let row = []
+        for c in cols:
+            row.push(series.s_iloc(df["series"][c], i))
+        out.push(row)
+        i = i + 1
+    return out
+
+pub fn to_dict(df: map, orient: str = "columns"):
+    if orient == "records":
+        return to_records(df)
+    if orient == "split":
+        return {"index": index.index_to_list(df["index"]), "columns": dataframe.columns(df), "data": to_rows(df)}
+    if orient == "values":
+        return to_rows(df)
+    if orient == "series":
+        let out = {}
+        for c in df["columns"]:
+            out[c] = df["series"][c]
+        return out
+    if orient == "index":
+        let out = {}
+        let idx = index.index_to_list(df["index"])
+        let recs = to_records(df)
+        let i = 0
+        while i < len(idx):
+            out[str(idx[i])] = recs[i]
+            i = i + 1
+        return out
+    let out = {}
+    for c in df["columns"]:
+        out[c] = series.s_to_list(df["series"][c])
+    return out
+
+pub fn to_numeric_matrix(df: map, cols: list = []) -> list:
+    let targets = cols
+    if len(targets) == 0:
+        for c in df["columns"]:
+            if schema.is_numeric_dtype(df["series"][c]["dtype"]):
+                targets.push(c)
+    let out = []
+    let i = 0
+    while i < df["nrows"]:
+        let row = []
+        for c in targets:
+            let s = dataframe.col(df, c)
+            if not s["valid"][i]:
+                row.push(schema.nan_f64())
+            else:
+                row.push(float(s["data"][i]))
+        out.push(row)
+        i = i + 1
+    return out
+
+pub fn from_numeric_matrix(mat: list, columns: list) -> map:
+    return dataframe.from_rows(mat, columns, {})
+
+pub fn to_tensors(df: map, cols: list = []) -> map:
+    let targets = cols
+    if len(targets) == 0:
+        for c in df["columns"]:
+            if schema.is_numeric_dtype(df["series"][c]["dtype"]):
+                targets.push(c)
+    let out = {}
+    for c in targets:
+        out[c] = series.s_to_tensor(dataframe.col(df, c))
+    return out
+
+pub fn to_numpy_dict(df: map, cols: list = []) -> map:
+    # Duck-typed interop with lumen_numpy ndarray maps (zero circular dep)
+    let targets = cols
+    if len(targets) == 0:
+        targets = df["columns"]
+    let out = {}
+    for c in targets:
+        let s = dataframe.col(df, c)
+        let dt = s["dtype"]
+        if schema.is_numeric_dtype(dt) and s["null_count"] == 0 and df["nrows"] > 0:
+            let t = tensor.nd_from_list([df["nrows"]], dt, s["data"])
+            out[c] = {"t": t, "im_t": nil, "data": series.s_to_list(s), "shape": [df["nrows"]], "dtype": dt, "order": "C"}
+        else:
+            out[c] = {"t": nil, "im_t": nil, "data": series.s_to_list(s), "shape": [df["nrows"]], "dtype": dt, "order": "C"}
+    return out
+
+pub fn equals(a: map, b: map) -> bool:
+    if a["nrows"] != b["nrows"]:
+        return false
+    if not schema.list_eq(a["columns"], b["columns"]):
+        return false
+    for c in a["columns"]:
+        let sa = a["series"][c]
+        let sb = b["series"][c]
+        if sa["dtype"] != sb["dtype"]:
+            return false
+        let i = 0
+        while i < a["nrows"]:
+            if sa["valid"][i] != sb["valid"][i]:
+                return false
+            if sa["valid"][i] and not schema.val_eq(sa["data"][i], sb["data"][i]):
+                return false
+            i = i + 1
+    return true
+
+pub fn hash_rows(df: map) -> list:
+    # Deterministic FNV-1a 64-bit row hash (portable across backends)
+    let out = []
+    let cols = df["columns"]
+    let i = 0
+    while i < df["nrows"]:
+        let k = row_key(df, cols, i)
+        let h = 1469598103934665603
+        let j = 0
+        while j < len(k):
+            h = h ^ ord(k[j])
+            h = h * 1099511628211
+            j = j + 1
+        out.push(h)
+        i = i + 1
+    return out
+
+pub fn filter_rows(df: map, pred_fn) -> map:
+    let pos = []
+    let recs = to_records(df)
+    let i = 0
+    while i < len(recs):
+        if pred_fn(recs[i]):
+            pos.push(i)
+        i = i + 1
+    return dataframe.take(df, pos)
